@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" role="img" aria-label="TDengine">
+  <path fill="#0041ce" d="M4 4.1h16v3.1h-6.25v12.7h-3.5V7.2H4V4.1Z"/>
+  <path fill="#0a7cff" d="M5.1 12.2a2.15 2.15 0 1 1 0 4.3 2.15 2.15 0 0 1 0-4.3Zm13.8 0a2.15 2.15 0 1 1 0 4.3 2.15 2.15 0 0 1 0-4.3Z"/>
+  <path fill="none" stroke="#66b3ff" stroke-linecap="round" stroke-width="1.8" d="M7.2 14.35h3.05m3.5 0h3.05"/>
+  <circle cx="12" cy="14.35" r="2.3" fill="#0041ce"/>
+  <circle cx="12" cy="14.35" r=".85" fill="#fff"/>
+</svg>

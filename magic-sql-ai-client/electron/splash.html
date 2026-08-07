@@ -1,0 +1,424 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>MagicDB Studio</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #05070f;
+      --text: #eef1ff;
+      --muted: #6b7394;
+      --violet: #8b5cf6;
+      --cyan: #22d3ee;
+      --danger: #f87171;
+    }
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    /* ===== 科技背景层 ===== */
+    .bg-grid,
+    .bg-glow,
+    .bg-scan {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+    }
+    .bg-grid {
+      background-image:
+        linear-gradient(rgba(139, 92, 246, 0.07) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(139, 92, 246, 0.07) 1px, transparent 1px);
+      background-size: 32px 32px;
+      mask-image: radial-gradient(ellipse 75% 70% at 50% 42%, #000 30%, transparent 78%);
+      -webkit-mask-image: radial-gradient(ellipse 75% 70% at 50% 42%, #000 30%, transparent 78%);
+    }
+    .bg-glow {
+      background:
+        radial-gradient(circle at 18% 12%, rgba(139, 92, 246, 0.22), transparent 42%),
+        radial-gradient(circle at 84% 88%, rgba(34, 211, 238, 0.14), transparent 46%);
+    }
+    .bg-scan {
+      background: linear-gradient(to bottom, transparent, rgba(139, 92, 246, 0.06) 48%, rgba(34, 211, 238, 0.1) 50%, rgba(139, 92, 246, 0.06) 52%, transparent);
+      background-size: 100% 240px;
+      background-repeat: no-repeat;
+      animation: scan 4.5s linear infinite;
+    }
+    @keyframes scan {
+      from { background-position: 0 -240px; }
+      to { background-position: 0 640px; }
+    }
+
+    /* HUD 四角边框 */
+    .hud-corner {
+      position: absolute;
+      width: 22px;
+      height: 22px;
+      border: 1px solid rgba(139, 92, 246, 0.55);
+      pointer-events: none;
+    }
+    .hud-corner.tl { top: 12px; left: 12px; border-right: none; border-bottom: none; }
+    .hud-corner.tr { top: 12px; right: 12px; border-left: none; border-bottom: none; }
+    .hud-corner.bl { bottom: 12px; left: 12px; border-right: none; border-top: none; }
+    .hud-corner.br { bottom: 12px; right: 12px; border-left: none; border-top: none; }
+
+    .stage {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      width: 100%;
+      height: 100%;
+      padding: 56px 48px 34px;
+      -webkit-app-region: drag;
+    }
+
+    /* ===== 品牌区 ===== */
+    .logo-wrap {
+      position: relative;
+      display: grid;
+      place-items: center;
+      width: 84px;
+      height: 84px;
+    }
+    .logo-ring {
+      position: absolute;
+      inset: 0;
+      border-radius: 50%;
+      border: 1px solid rgba(139, 92, 246, 0.45);
+      animation: ring-pulse 2.6s ease-in-out infinite;
+    }
+    .logo-ring.r2 {
+      inset: -9px;
+      border-color: rgba(34, 211, 238, 0.22);
+      animation-delay: 0.9s;
+    }
+    @keyframes ring-pulse {
+      0%, 100% { transform: scale(1); opacity: 0.9; }
+      50% { transform: scale(1.07); opacity: 0.35; }
+    }
+    .logo-wrap img {
+      width: 58px;
+      height: 58px;
+      object-fit: contain;
+      filter: drop-shadow(0 0 18px rgba(139, 92, 246, 0.65));
+    }
+    .brand-name {
+      margin-top: 22px;
+      font-size: 26px;
+      font-weight: 700;
+      letter-spacing: 3px;
+      background: linear-gradient(100deg, #c4b5fd 10%, #f4f2ff 45%, #67e8f9 90%);
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+    }
+    .brand-tag {
+      margin-top: 8px;
+      color: var(--muted);
+      font-size: 12px;
+      letter-spacing: 5px;
+    }
+    .brand-version {
+      margin-top: 6px;
+      color: rgba(107, 115, 148, 0.75);
+      font-size: 10px;
+      letter-spacing: 1px;
+    }
+
+    /* ===== 进度区 ===== */
+    .progress-zone {
+      width: 100%;
+      margin-top: auto;
+      -webkit-app-region: no-drag;
+    }
+    .progress-meta {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      margin-bottom: 10px;
+    }
+    .stage-label {
+      font-size: 13px;
+      font-weight: 600;
+      letter-spacing: 1px;
+      color: #d8dcf5;
+    }
+    .stage-label::after {
+      content: "";
+      display: inline-block;
+      width: 18px;
+      text-align: left;
+      animation: dots 1.4s steps(4) infinite;
+    }
+    @keyframes dots {
+      0% { content: ""; }
+      25% { content: "."; }
+      50% { content: ".."; }
+      75% { content: "..."; }
+    }
+    body.error .stage-label::after { animation: none; content: ""; }
+    .progress-percent {
+      font-size: 15px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      color: var(--cyan);
+      text-shadow: 0 0 12px rgba(34, 211, 238, 0.5);
+    }
+    .progress-track {
+      position: relative;
+      height: 6px;
+      border-radius: 3px;
+      background: rgba(139, 92, 246, 0.12);
+      box-shadow: inset 0 0 0 1px rgba(139, 92, 246, 0.18);
+      overflow: hidden;
+    }
+    .progress-fill {
+      position: absolute;
+      inset: 0 auto 0 0;
+      width: 0%;
+      border-radius: 3px;
+      background: linear-gradient(90deg, var(--violet), var(--cyan));
+      box-shadow: 0 0 14px rgba(139, 92, 246, 0.75);
+      transition: width 0.5s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .progress-fill::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.45), transparent);
+      transform: translateX(-100%);
+      animation: shimmer 1.8s ease-in-out infinite;
+    }
+    @keyframes shimmer {
+      60%, 100% { transform: translateX(100%); }
+    }
+    body.error .progress-fill {
+      background: linear-gradient(90deg, #b91c1c, var(--danger));
+      box-shadow: 0 0 14px rgba(248, 113, 113, 0.55);
+    }
+    body.error .progress-fill::after { animation: none; }
+    .progress-sub {
+      display: flex;
+      justify-content: space-between;
+      gap: 16px;
+      margin-top: 9px;
+      color: var(--muted);
+      font-size: 10.5px;
+    }
+    .sub-message {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .sub-stats {
+      flex-shrink: 0;
+      font-variant-numeric: tabular-nums;
+      letter-spacing: 0.5px;
+    }
+
+    /* ===== 错误区 ===== */
+    .startup-error {
+      display: none;
+      width: 100%;
+      max-height: 96px;
+      margin-top: 14px;
+      padding: 10px 12px;
+      overflow: auto;
+      border: 1px solid rgba(248, 113, 113, 0.35);
+      border-radius: 8px;
+      background: rgba(127, 29, 29, 0.16);
+      color: #fecaca;
+      font-size: 10.5px;
+      line-height: 1.55;
+      white-space: pre-wrap;
+      user-select: text;
+      -webkit-user-select: text;
+    }
+    .startup-actions {
+      display: none;
+      gap: 10px;
+      margin-top: 14px;
+    }
+    .startup-actions button {
+      height: 28px;
+      padding: 0 14px;
+      border: 1px solid rgba(139, 92, 246, 0.45);
+      border-radius: 6px;
+      background: rgba(139, 92, 246, 0.14);
+      color: var(--text);
+      font-size: 11.5px;
+      letter-spacing: 1px;
+      cursor: pointer;
+    }
+    .startup-actions button:hover { background: rgba(139, 92, 246, 0.28); }
+    body.error .startup-error { display: block; }
+    body.error .startup-actions { display: flex; }
+  </style>
+</head>
+<body>
+  <div class="bg-grid"></div>
+  <div class="bg-glow"></div>
+  <div class="bg-scan"></div>
+  <div class="hud-corner tl"></div>
+  <div class="hud-corner tr"></div>
+  <div class="hud-corner bl"></div>
+  <div class="hud-corner br"></div>
+
+  <main class="stage">
+    <div class="logo-wrap">
+      <div class="logo-ring"></div>
+      <div class="logo-ring r2"></div>
+      <img src="./assets/logo.png" alt="MagicDB Studio">
+    </div>
+    <div class="brand-name">MagicDB Studio</div>
+    <div class="brand-tag">AI 驱动的智能数据库工作台</div>
+    <div class="brand-version" id="brand-version"></div>
+
+    <section class="progress-zone">
+      <div class="progress-meta">
+        <span class="stage-label" id="stage-label">正在初始化</span>
+        <span class="progress-percent" id="progress-percent">0%</span>
+      </div>
+      <div class="progress-track">
+        <div class="progress-fill" id="progress-fill"></div>
+      </div>
+      <div class="progress-sub">
+        <span class="sub-message" id="sub-message">正在启动本地服务并准备工作台...</span>
+        <span class="sub-stats" id="sub-stats">耗时 0ms</span>
+      </div>
+      <div class="startup-error" id="startup-error"></div>
+      <div class="startup-actions" id="startup-actions">
+        <button id="retry-startup">重试</button>
+        <button id="open-log">打开日志</button>
+        <button id="open-install">打开安装目录</button>
+        <button id="exit-app">退出</button>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    // 启动阶段 -> 目标进度百分比 / 中文阶段说明
+    const STAGE_PROGRESS = {
+      'app-ready': 6,
+      'check-jre': 14,
+      'find-port': 24,
+      'locate-jar': 34,
+      'start-backend': 48,
+      'wait-port': 66,
+      'verify-instance': 80,
+      'backend-ready': 90,
+      'prepare-workbench': 96,
+      'retry-cleanup': 30,
+      'retry': 48,
+      'ready': 100,
+    }
+    const STAGE_LABELS = {
+      'app-ready': '正在初始化应用',
+      'check-jre': '检查 Java 运行环境',
+      'find-port': '检测可用端口',
+      'locate-jar': '定位后端服务',
+      'start-backend': '启动后端服务',
+      'wait-port': '等待后端服务就绪',
+      'verify-instance': '校验服务实例',
+      'backend-ready': '后端服务已就绪',
+      'prepare-workbench': '正在准备工作台',
+      'retry-cleanup': '清理失败的后端进程',
+      'retry': '重新启动后端服务',
+      'ready': '启动完成',
+    }
+
+    const stageLabel = document.getElementById('stage-label')
+    const percentText = document.getElementById('progress-percent')
+    const progressFill = document.getElementById('progress-fill')
+    const subMessage = document.getElementById('sub-message')
+    const subStats = document.getElementById('sub-stats')
+    const errorBox = document.getElementById('startup-error')
+    const brandVersion = document.getElementById('brand-version')
+
+    const version = new URLSearchParams(location.search).get('v')
+    if (version) brandVersion.textContent = `v${version}`
+
+    let shownProgress = 0
+    let targetProgress = 0
+    let elapsedBase = 0
+    let elapsedAt = 0
+    let backendPort = 0
+
+    function formatElapsed(ms) {
+      const value = Number(ms || 0)
+      return value < 1000 ? `${value}ms` : `${(value / 1000).toFixed(1)}s`
+    }
+
+    function renderStats() {
+      const elapsed = elapsedBase + (elapsedAt ? Date.now() - elapsedAt : 0)
+      const stats = [`耗时 ${formatElapsed(elapsed)}`]
+      if (backendPort) stats.push(`端口 ${backendPort}`)
+      subStats.textContent = stats.join(' · ')
+    }
+
+    // 缓慢爬升，避免长时间停留在同一阶段时进度条显得卡死；耗时同步实时跳动
+    setInterval(() => {
+      if (document.body.classList.contains('error')) return
+      const cap = Math.min(targetProgress + 6, 99)
+      if (shownProgress < cap) {
+        shownProgress = Math.min(shownProgress + 0.5, cap)
+        applyProgress(shownProgress)
+      }
+      renderStats()
+    }, 300)
+
+    function applyProgress(value) {
+      const rounded = Math.floor(value)
+      progressFill.style.width = `${value}%`
+      percentText.textContent = `${rounded}%`
+    }
+
+    function renderStartupState(state) {
+      if (!state) return
+      const failed = state.status === 'error'
+      document.body.classList.toggle('error', failed)
+
+      stageLabel.textContent = failed
+        ? '启动遇到问题'
+        : (STAGE_LABELS[state.stage] || state.stage || '正在初始化')
+      subMessage.textContent = state.message || '正在启动本地服务并准备工作台...'
+
+      elapsedBase = Number(state.elapsedMs || 0)
+      elapsedAt = Date.now()
+      backendPort = Number(state.backendPort || 0)
+      renderStats()
+
+      const mapped = STAGE_PROGRESS[state.stage]
+      if (typeof mapped === 'number') targetProgress = mapped
+      if (failed || targetProgress < shownProgress) {
+        shownProgress = targetProgress
+      }
+      applyProgress(Math.max(shownProgress, targetProgress))
+      shownProgress = Math.max(shownProgress, targetProgress)
+
+      if (failed) {
+        errorBox.textContent = state.detail || state.message || '启动失败'
+      }
+    }
+
+    if (window.startupSplash) {
+      window.startupSplash.onState(renderStartupState)
+      document.getElementById('retry-startup').addEventListener('click', () => window.startupSplash.retry())
+      document.getElementById('open-log').addEventListener('click', () => window.startupSplash.openLogDir())
+      document.getElementById('open-install').addEventListener('click', () => window.startupSplash.openInstallDir())
+      document.getElementById('exit-app').addEventListener('click', () => window.startupSplash.exit())
+    }
+  </script>
+</body>
+</html>

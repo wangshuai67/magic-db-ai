@@ -1,0 +1,259 @@
+{
+  "name": "magic-sql-ai-client",
+  "version": "2026.8.601",
+  "private": true,
+  "description": "MagicDB Studio - AI-powered database management tool",
+  "author": "MagicDB Studio",
+  "homepage": "https://github.com/magic-db-ai/magic-db-ai",
+  "type": "module",
+  "main": "electron/main.cjs",
+  "scripts": {
+    "dev": "vite",
+    "typecheck": "vue-tsc --noEmit",
+    "build": "vue-tsc && vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:coverage": "vitest run --coverage",
+    "benchmark:local": "node benchmarks/runner/launch.mjs",
+    "test:e2e": "npx playwright test",
+    "test:e2e:hermetic": "playwright test --config=playwright.hermetic.config.ts",
+    "test:e2e:hermetic:gate": "node scripts/validate-playwright-json.mjs e2e/report-hermetic/results.json",
+    "test:e2e:ui": "npx playwright test --ui",
+    "test:e2e:headed": "npx playwright test --headed",
+    "test:e2e:visual": "npx playwright test --config=playwright.visual.config.ts",
+    "test:e2e:visual:update": "npx playwright test --config=playwright.visual.config.ts --update-snapshots",
+    "test:e2e:workspace": "npx playwright test 02-workspace",
+    "test:e2e:connection": "npx playwright test 01-connection",
+    "test:e2e:ai": "npx playwright test 03-ai-assistant",
+    "test:e2e:report": "npx playwright show-report e2e/report",
+    "test:e2e:screenshots": "npx playwright test --config=playwright.screenshots.config.ts",
+    "test:e2e:screenshots:update": "npx playwright test --config=playwright.screenshots.config.ts --update-snapshots",
+    "test:e2e:official-screenshots": "npx playwright test --config=playwright.official-screenshots.config.ts",
+    "test:e2e:official-screenshots:ci": "cross-env CI=true npm run test:e2e:official-screenshots",
+    "test:e2e:official-screenshots:connection": "npx playwright test --config=playwright.official-screenshots.config.ts 01-connection",
+    "test:e2e:official-screenshots:workbench": "npx playwright test --config=playwright.official-screenshots.config.ts 02-workbench",
+    "test:e2e:official-screenshots:tools": "npx playwright test --config=playwright.official-screenshots.config.ts 04-data-tools 05-structure-tools 06-ops-tools",
+    "electron:dev": "concurrently \"vite\" \"wait-on http://localhost:3000 && electron .\"",
+    "stage:backend": "node electron/stage-backend-jar.cjs",
+    "version:bump": "node scripts/version-bump.mjs",
+    "jre:fetch": "node scripts/fetch-jre.mjs",
+    "jre:build": "node scripts/build-jre.mjs",
+    "jre:probe": "node scripts/probe-jre.mjs",
+    "jre:package": "node scripts/package-jre.mjs",
+    "jre:release": "npm run jre:build && npm run jre:probe && npm run jre:package",
+    "electron:build": "vue-tsc && npm run stage:backend && cross-env ELECTRON=true vite build && electron-builder",
+    "electron:build:full": "cd ../magic-sql-ai-server && mvn package -Dmaven.test.skip=true && cd ../magic-sql-ai-client && npm run stage:backend && cross-env ELECTRON=true vite build && electron-builder",
+    "test:api:smoke": "node scripts/api-smoke.mjs",
+    "test:smoke:installed": "node e2e/scripts/installed-electron-smoke.mjs",
+    "test:smoke:installed:setup": "cross-env TEST_ELECTRON_PHASE=setup node e2e/scripts/installed-electron-smoke.mjs",
+    "test:smoke:installed:syntax-coldstart": "node e2e/scripts/installed-syntax-check-coldstart.mjs",
+    "test:smoke:installed:mcp-bridge": "node e2e/scripts/installed-mcp-bridge-smoke.mjs",
+    "verify:bundle": "node e2e/scripts/verify-packaged-bundle.mjs",
+    "verify:packaging": "npm run electron:build:full && npm run verify:bundle && npm run test:smoke:installed",
+    "test:e2e:core-real": "playwright test e2e/tests/05-tool-real-sync-hardening.spec.ts e2e/tests/05-tool-real-import-hardening.spec.ts e2e/tests/05-tool-real-export-hardening.spec.ts e2e/tests/05-tool-real-data-generator.spec.ts e2e/tests/05-tool-real-data-dictionary.spec.ts e2e/tests/05-tool-real-er-modeling.spec.ts e2e/tests/20-server-monitor-real-execution.spec.ts e2e/tests/20-server-monitor-recovery.spec.ts --project=chromium --workers=1 --retries=0",
+    "verify:bundle:linux": "node e2e/scripts/verify-linux-packages.mjs",
+    "test:e2e:gbase8s-ui": "playwright test --config=playwright.gbase8s.config.ts",
+    "test:official-site:ui": "node e2e/scripts/official-site-download-ui.mjs"
+  },
+  "dependencies": {
+    "@element-plus/icons-vue": "^2.3.1",
+    "@vue-flow/background": "^1.3.2",
+    "@vue-flow/controls": "^1.1.3",
+    "@vue-flow/core": "^1.48.2",
+    "@xmldom/xmldom": "^0.8.13",
+    "ag-grid-community": "^34.0.0",
+    "ag-grid-vue3": "^34.0.0",
+    "axios": "^1.6.8",
+    "dagre": "^0.8.5",
+    "dayjs": "^1.11.21",
+    "dt-sql-parser": "^4.5.0",
+    "element-plus": "^2.7.3",
+    "fflate": "^0.8.3",
+    "html-to-image": "^1.11.13",
+    "marked": "^18.0.5",
+    "monaco-editor": "^0.48.0",
+    "papaparse": "^5.5.4",
+    "pinia": "^2.1.7",
+    "prismjs": "^1.30.0",
+    "sql-formatter": "^15.7.3",
+    "vue": "^3.4.27",
+    "vue-i18n": "^11.4.6",
+    "vue-router": "^4.3.2",
+    "xlsx": "^0.18.5"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.59.1",
+    "@types/dagre": "^0.7.54",
+    "@types/node": "^20.12.12",
+    "@types/papaparse": "^5.5.2",
+    "@vitejs/plugin-vue": "^5.0.4",
+    "@vitest/coverage-v8": "^4.1.5",
+    "@vue/test-utils": "^2.4.8",
+    "concurrently": "^8.2.2",
+    "cross-env": "^7.0.3",
+    "electron": "^30.0.0",
+    "electron-builder": "^24.13.3",
+    "happy-dom": "^20.9.0",
+    "jszip": "^3.10.1",
+    "linkedom": "^0.18.13",
+    "playwright": "^1.59.1",
+    "puppeteer": "^24.42.0",
+    "puppeteer-core": "^24.42.0",
+    "tree-kill": "^1.2.2",
+    "typescript": "^5.4.5",
+    "vite": "^5.2.11",
+    "vitest": "^4.1.5",
+    "vue-tsc": "^2.0.19",
+    "wait-on": "^7.2.0"
+  },
+  "build": {
+    "appId": "com.magicsqlai.app",
+    "productName": "MagicDB Studio",
+    "directories": {
+      "output": "dist-electron"
+    },
+    "beforePack": "electron/stage-jre.cjs",
+    "files": [
+      "dist/**",
+      "electron/**",
+      "package.json",
+      "!node_modules/**",
+      "!electron/stage-jre.cjs",
+      "!electron/stage-backend-jar.cjs",
+      "!electron/mcp-bridge/**"
+    ],
+    "extraResources": [
+      {
+        "from": "build/backend/app.jar",
+        "to": "backend/app.jar"
+      },
+      {
+        "from": "electron/mcp-bridge",
+        "to": "mcp-bridge",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "build/icon.png",
+        "to": "assets/icon.png"
+      },
+      {
+        "from": "jre-${arch}",
+        "to": "jre",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "Magic-DB-AI-Portable-${version}-win-${arch}.${ext}",
+      "icon": "build/icon.ico"
+    },
+    "mac": {
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        }
+      ],
+      "artifactName": "Magic-DB-AI-${version}-${arch}.${ext}",
+      "icon": "build/icon.icns",
+      "category": "public.app-category.developer-tools",
+      "darkModeSupport": true,
+      "hardenedRuntime": true,
+      "entitlements": "build/entitlements.mac.plist",
+      "entitlementsInherit": "build/entitlements.mac.inherit.plist",
+      "gatekeeperAssess": false
+    },
+    "linux": {
+      "target": [
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "deb",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "rpm",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.png",
+      "category": "Development",
+      "maintainer": "MagicDB Studio",
+      "vendor": "MagicDB Studio"
+    },
+    "nsis": {
+      "artifactName": "Magic-DB-AI-Setup-${version}.${ext}",
+      "oneClick": false,
+      "perMachine": false,
+      "allowElevation": false,
+      "allowToChangeInstallationDirectory": false,
+      "packElevateHelper": false,
+      "runAfterFinish": false,
+      "deleteAppDataOnUninstall": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "include": "build/installer.nsh",
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico"
+    },
+    "deb": {
+      "depends": [
+        "libgtk-3-0",
+        "libnotify4",
+        "libnss3",
+        "libxss1",
+        "libxtst6",
+        "xdg-utils",
+        "libatspi2.0-0",
+        "libuuid1",
+        "libsecret-1-0",
+        "libasound2t64 | libasound2"
+      ],
+      "recommends": [
+        "libappindicator3-1"
+      ]
+    },
+    "rpm": {
+      "depends": [
+        "gtk3",
+        "libnotify",
+        "nss",
+        "libXScrnSaver",
+        "libXtst",
+        "xdg-utils",
+        "at-spi2-core",
+        "libuuid",
+        "alsa-lib"
+      ]
+    }
+  }
+}

@@ -1,0 +1,124 @@
+# Electron 桌面端专用配置
+server:
+  port: ${SERVER_PORT:18080}
+  servlet:
+    encoding:
+      charset: UTF-8
+      enabled: true
+      force: true
+
+spring:
+  main:
+    # 桌面端加速启动：Bean 延迟到首次使用才初始化，砍掉冷启动期的全量 Bean 实例化。
+    # 启动关键 Bean（LocalAuthSchemaInitializer / SqlSafetySettingsServiceImpl /
+    # DataExportServiceImpl）已用 @Lazy(false) 标记为饿汉，不受此开关影响。
+    lazy-initialization: true
+  servlet:
+    multipart:
+      max-file-size: ${SPRING_SERVLET_MULTIPART_MAX_FILE_SIZE:64MB}
+      max-request-size: ${SPRING_SERVLET_MULTIPART_MAX_REQUEST_SIZE:64MB}
+
+  datasource:
+    # Electron 主进程显式传入外置数据目录；手动启动且未配置时仍兼容 ./data。
+    url: jdbc:h2:file:${MAGIC_SQL_AI_DATA_DIR:./data}/magic-sql-ai;MODE=MYSQL;DB_CLOSE_ON_EXIT=FALSE
+    driver-class-name: org.h2.Driver
+    username: sa
+    password:
+
+  h2:
+    console:
+      enabled: false
+
+  sql:
+    init:
+      # schema.sql/data.sql 均采用幂等语句：首次启动创建全新数据库，后续启动补齐结构并保留用户数据。
+      mode: always
+      encoding: UTF-8
+      schema-locations: classpath:schema.sql
+      data-locations: classpath:data.sql
+
+mybatis-plus:
+  configuration:
+    log-impl: org.apache.ibatis.logging.nologging.NoLoggingImpl
+    map-underscore-to-camel-case: true
+  global-config:
+    db-config:
+      id-type: auto
+      logic-delete-field: deleted
+      logic-delete-value: 1
+      logic-not-delete-value: 0
+
+logging:
+  level:
+    root: warn
+    com.magicsqlai: info
+  file:
+    name: ${MAGIC_SQL_AI_LOG_DIR:${user.home}/.magic-sql-ai/logs}/backend.log
+  pattern:
+    console: "%d{yyyy-MM-dd HH:mm:ss.SSS} [%thread] %-5level %logger{36} - [%X{traceId}] %msg%n"
+    file: "%d{yyyy-MM-dd HH:mm:ss.SSS} [%thread] %-5level %logger{36} - [%X{traceId}] %msg%n"
+  charset:
+    console: UTF-8
+    file: UTF-8
+
+ai:
+  model:
+    default-provider: ${AI_MODEL_DEFAULT_PROVIDER:deepseek}
+    base-url: ${AI_MODEL_BASE_URL:https://api.openai.com}
+    completions-path: ${AI_MODEL_COMPLETIONS_PATH:/v1/chat/completions}
+    model: ${AI_MODEL_NAME:gpt-4o-mini}
+    api-key: ${AI_MODEL_API_KEY:}
+    temperature: ${AI_MODEL_TEMPERATURE:0.2}
+    max-tokens: ${AI_MODEL_MAX_TOKENS:8000}
+    timeout-seconds: ${AI_MODEL_TIMEOUT_SECONDS:60}
+    providers:
+      default:
+        base-url: ${AI_MODEL_BASE_URL:https://api.openai.com}
+        completions-path: ${AI_MODEL_COMPLETIONS_PATH:/v1/chat/completions}
+        model: ${AI_MODEL_NAME:gpt-4o-mini}
+        api-key: ${AI_MODEL_API_KEY:}
+        temperature: ${AI_MODEL_TEMPERATURE:0.2}
+        max-tokens: ${AI_MODEL_MAX_TOKENS:8000}
+        timeout-seconds: ${AI_MODEL_TIMEOUT_SECONDS:60}
+      qwen:
+        base-url: ${QWEN_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode}
+        completions-path: ${QWEN_COMPLETIONS_PATH:/v1/chat/completions}
+        model: ${QWEN_MODEL:qwen-plus}
+        api-key: ${QWEN_API_KEY:}
+      deepseek:
+        base-url: ${DEEPSEEK_BASE_URL:https://api.deepseek.com}
+        completions-path: ${DEEPSEEK_COMPLETIONS_PATH:/v1/chat/completions}
+        model: ${DEEPSEEK_MODEL:deepseek-chat}
+        api-key: ${DEEPSEEK_API_KEY:}
+
+sql:
+  query:
+    # 首屏分页大小；不是「能不能查」的权限，只是一次装多少行
+    default-max-rows: ${SQL_QUERY_DEFAULT_MAX_ROWS:500}
+    # 结果集装载硬上限，必须 >= 设置页「结果行数上限」可填的最大值(100000)，
+    # 否则用户在设置里填 50000 会被这里静默截断。三份配置（application.yml /
+    # application-electron.yml / SqlExecutorServiceImpl 的 @Value 兜底）必须一致。
+    hard-max-rows: ${SQL_QUERY_HARD_MAX_ROWS:100000}
+  safety:
+    # 本地个人客户端：数据库权限由用户自己的账号决定，默认不代替数据库做拦截。
+    # 显式写出 guard-enabled，避免 electron profile 缺键时口径与 application.yml 漂移。
+    read-only-default: ${SQL_SAFETY_READ_ONLY_DEFAULT:false}
+    guard-enabled: ${SQL_SAFETY_GUARD_ENABLED:false}
+
+data:
+  export:
+    ordinary-threshold-rows: ${DATA_EXPORT_ORDINARY_THRESHOLD_ROWS:100000}
+    big-max-rows: ${DATA_EXPORT_BIG_MAX_ROWS:5000000}
+    output-dir: ${MAGIC_SQL_AI_EXPORT_DIR:${DATA_EXPORT_OUTPUT_DIR:./data/exports}}
+    retention-days: ${DATA_EXPORT_RETENTION_DAYS:7}
+
+app:
+  security:
+    # Electron 主进程从私有 userData/runtime 注入持久化随机值；后端本身不提供固定兜底。
+    datasource-secret: ${MAGIC_SQL_AI_DATASOURCE_SECRET}
+  logging:
+    # 与 backend.log 同目录，且已加入 diagnosticBundle.cjs 的 LOG_FILE_NAMES，
+    # 用户"导出诊断包"会自动带上（内容经 redact 脱敏 + 尾部截断）。
+    error-file:
+      name: ${MAGIC_SQL_AI_ERROR_LOG:${MAGIC_SQL_AI_LOG_DIR:${user.home}/.magic-sql-ai/logs}/error.log}
+      threshold: ${MAGIC_SQL_AI_ERROR_LOG_THRESHOLD:WARN}

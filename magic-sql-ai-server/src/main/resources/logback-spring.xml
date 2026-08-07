@@ -1,0 +1,102 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  日志配置：控制台 + backend.log（全量）+ error.log（只收问题）。
+
+  为什么单独建一个 error.log：
+  backend.log 是全量日志，正常请求也写，体量很快到 GB 级，出问题时翻不动，
+  更没法整份交给 AI 分析。error.log 只收 WARN 及以上，是"后台到底有没有出错"
+  的唯一入口，可以定期整份交给 AI 做体检，把自动化测试没覆盖到的问题捞出来。
+
+  阈值定在 WARN 而不是 ERROR：GlobalExceptionHandler 里最值得关注的两类都记在
+  WARN —— BusinessException（接口返回 200/4xx 但功能已坏，测试容易假绿）和
+  SQLException（SQL 执行失败）。只收 ERROR 会把这两类全漏掉，等于白建。
+  想更干净可设 app.logging.error-file.threshold=ERROR。
+
+  滚动策略是必须的：此前没有任何滚动配置，logs/backend.log 长到了 29 GB。
+
+  多实例注意：同机跑多个后端（18080/18081/28080）不要共用同一路径。
+  Windows 下滚动改名会被另一个进程占用而静默失效，用
+  -Dlogging.file.name=./logs/backend-28080.log 区分。
+-->
+<configuration>
+
+    <!-- 复用 Boot 默认属性：CONSOLE_LOG_PATTERN / FILE_LOG_PATTERN 与各 CHARSET，
+         其取值仍由 application.yml 的 logging.pattern.* 和 logging.charset.* 决定，
+         所以 yml 依旧是格式的唯一来源，这里只接管落盘目标与滚动策略。 -->
+    <include resource="org/springframework/boot/logging/logback/defaults.xml"/>
+
+    <springProperty scope="context" name="MAIN_LOG_FILE"
+                    source="logging.file.name" defaultValue="./logs/backend.log"/>
+    <springProperty scope="context" name="ERROR_LOG_FILE"
+                    source="app.logging.error-file.name" defaultValue="./logs/error.log"/>
+    <springProperty scope="context" name="ERROR_LOG_THRESHOLD"
+                    source="app.logging.error-file.threshold" defaultValue="WARN"/>
+
+    <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
+        <encoder>
+            <pattern>${CONSOLE_LOG_PATTERN}</pattern>
+            <charset>${CONSOLE_LOG_CHARSET}</charset>
+        </encoder>
+    </appender>
+
+    <!-- 全量日志：按天 + 单文件 100MB 滚动，保留 14 天，总量上限 3GB。 -->
+    <appender name="MAIN_FILE" class="ch.qos.logback.core.rolling.RollingFileAppender">
+        <file>${MAIN_LOG_FILE}</file>
+        <encoder>
+            <pattern>${FILE_LOG_PATTERN}</pattern>
+            <charset>${FILE_LOG_CHARSET}</charset>
+        </encoder>
+        <rollingPolicy class="ch.qos.logback.core.rolling.SizeAndTimeBasedRollingPolicy">
+            <fileNamePattern>${MAIN_LOG_FILE}.%d{yyyy-MM-dd}.%i.gz</fileNamePattern>
+            <maxFileSize>100MB</maxFileSize>
+            <maxHistory>14</maxHistory>
+            <totalSizeCap>3GB</totalSizeCap>
+            <cleanHistoryOnStart>true</cleanHistoryOnStart>
+        </rollingPolicy>
+    </appender>
+
+    <!-- 问题日志：只收 WARN 及以上（阈值可配）。单文件 20MB，保留 60 天，
+         总量 500MB —— 刻意比 backend.log 留得久，方便回溯"上周就开始报的错"。
+         归档 gz，当前文件不压缩，可直接打开或整份喂给 AI。 -->
+    <appender name="ERROR_FILE" class="ch.qos.logback.core.rolling.RollingFileAppender">
+        <file>${ERROR_LOG_FILE}</file>
+        <filter class="ch.qos.logback.classic.filter.ThresholdFilter">
+            <level>${ERROR_LOG_THRESHOLD}</level>
+        </filter>
+        <encoder>
+            <pattern>${FILE_LOG_PATTERN}</pattern>
+            <charset>${FILE_LOG_CHARSET}</charset>
+        </encoder>
+        <rollingPolicy class="ch.qos.logback.core.rolling.SizeAndTimeBasedRollingPolicy">
+            <fileNamePattern>${ERROR_LOG_FILE}.%d{yyyy-MM-dd}.%i.gz</fileNamePattern>
+            <maxFileSize>20MB</maxFileSize>
+            <maxHistory>60</maxHistory>
+            <totalSizeCap>500MB</totalSizeCap>
+            <cleanHistoryOnStart>true</cleanHistoryOnStart>
+        </rollingPolicy>
+    </appender>
+
+    <!-- 异步包装：全量日志允许在队列满时丢弃低级别事件、且不阻塞业务线程（neverBlock），
+         保证 SQL 执行不会被日志 IO 拖慢。 -->
+    <appender name="ASYNC_MAIN_FILE" class="ch.qos.logback.classic.AsyncAppender">
+        <queueSize>2048</queueSize>
+        <neverBlock>true</neverBlock>
+        <appender-ref ref="MAIN_FILE"/>
+    </appender>
+
+    <!-- error.log 反过来：discardingThreshold=0 表示队列满也不丢弃任何事件。
+         这个文件是排障的唯一依据，丢一条就可能漏掉一个真实故障。 -->
+    <appender name="ASYNC_ERROR_FILE" class="ch.qos.logback.classic.AsyncAppender">
+        <queueSize>2048</queueSize>
+        <discardingThreshold>0</discardingThreshold>
+        <includeCallerData>false</includeCallerData>
+        <appender-ref ref="ERROR_FILE"/>
+    </appender>
+
+    <root level="INFO">
+        <appender-ref ref="CONSOLE"/>
+        <appender-ref ref="ASYNC_MAIN_FILE"/>
+        <appender-ref ref="ASYNC_ERROR_FILE"/>
+    </root>
+
+</configuration>

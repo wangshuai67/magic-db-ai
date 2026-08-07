@@ -1,0 +1,104 @@
+/**
+ * SQL 编辑器 suggest 候选项 icon 修正。
+ *
+ * 为什么只能用 CSS：候选项的 icon 不是我们能逐项指定的 —— monaco 内部有一张
+ * CompletionItemKind → codicon 的固定映射表（editor/common/languages.js 的 byKind），
+ * provider 只能给 kind，给不了 icon。而 kind 本身必须保持语义正确：
+ *   - 片段必须是 Snippet，否则用户在 monaco 层面的 suggest.showSnippets /
+ *     snippetSuggestions 两个开关对我们的片段失效；
+ *   - 表/库/列/类型的 kind 也参与 monaco 的排序与分组。
+ * 所以 kind 不动，只在 SQL 编辑器作用域内换掉字形和颜色。
+ *
+ * 作用域 .magic-sql-editor 由两处 editor.create 的 extraEditorClassName 打上
+ * （WorkbenchView.vue、MonacoSqlEditor.vue），后者的 language 可传非 sql，
+ * 那种情况下不该把 Module 显示成"数据库"，故不做全局覆盖。
+ *
+ * 优先级：monaco 运行时生成的规则是 `.codicon-xxx:before`（0,1,1），
+ * 这里是 `.magic-sql-editor .suggest-widget .codicon-xxx:before`（0,3,1），稳定压过，
+ * 与样式注入顺序无关。字形码位见 e2e/scripts/codicon-audit.mjs（已确认都有轮廓、非空）。
+ */
+
+/* 片段：原生 symbol-snippet(U+eb66) 在 16px 下就是个近乎全空的方框，
+   和"渲染失败"没法区分 —— 用户报的就是这个。换成 code 的 </> 更符合"代码块"。 */
+.magic-sql-editor .suggest-widget .codicon-symbol-snippet:before {
+  content: '\eac4';
+}
+
+/* 库/表：原生给的是通用 {} 与结构体网格，和数据库语境无关。
+   codicon 自带 database(圆柱) 和 table(表格) 两个专用字形，直接对上。 */
+.magic-sql-editor .suggest-widget .codicon-symbol-module:before {
+  content: '\eace';
+}
+.magic-sql-editor .suggest-widget .codicon-symbol-struct:before {
+  content: '\ebb7';
+}
+
+/* 颜色：stock vs / vs-dark 只给 field 和 function 定了 symbolIcon 前景色，
+   其余全落到默认前景（#cccccc），片段/关键字/表/库/类型五种挤在同一个灰上，
+   扫一眼分不出类别。这里按类别补色，不改字号不改布局。
+   取值与 utils/workbench/sqlEditorTheme.ts 的语法色同源（关键字紫 / 函数蓝 /
+   表玫红 / 库金 / 类型青），改配色时两边一起改 —— 候选列表里的表名图标和编辑器里
+   的表名着色必须是同一个色，否则「插进去之后变了色」会让人以为插错了。 */
+.magic-sql-editor .suggest-widget .codicon-symbol-snippet:before {
+  color: #c3a6f5;
+}
+.magic-sql-editor .suggest-widget .codicon-symbol-keyword:before {
+  color: #7fb0f2;
+}
+/* struct = 表。与语法色的 identifier.table 同源 */
+.magic-sql-editor .suggest-widget .codicon-symbol-struct:before {
+  color: #ef9fb4;
+}
+.magic-sql-editor .suggest-widget .codicon-symbol-module:before {
+  color: #e0c07a;
+}
+/* 数据类型不能用蓝系：stock 的列(field)已经是 #75beff，两者在 DDL 里紧挨着出现，
+   同色系等于没分。与语法色的 token `type` 同源。 */
+.magic-sql-editor .suggest-widget .codicon-symbol-type-parameter:before {
+  color: #5fc9b0;
+}
+
+/* 浅色主题下上面那几个色在白底上偏亮，压暗一档保证对比度。 */
+.vs.magic-sql-editor .suggest-widget .codicon-symbol-snippet:before {
+  color: #7c3aed;
+}
+.vs.magic-sql-editor .suggest-widget .codicon-symbol-keyword:before {
+  color: #1d4ed8;
+}
+.vs.magic-sql-editor .suggest-widget .codicon-symbol-struct:before {
+  color: #be185d;
+}
+.vs.magic-sql-editor .suggest-widget .codicon-symbol-module:before {
+  color: #8a6218;
+}
+.vs.magic-sql-editor .suggest-widget .codicon-symbol-type-parameter:before {
+  color: #0f766e;
+}
+
+/* 选中行的描述文字（右侧 details-label）monaco 写死 opacity: 0.7，叠在半透明
+   accent 底色上时对比度不够 —— 浅色主题下几乎看不见。选中行提到 0.95，
+   非选中行也从 0.7 提到 0.8：这列放的是表名/类型这类真正要读的信息，
+   不是可以糊掉的装饰。
+   优先级：monaco 的规则是 8 个类（0,8,0），只加 .magic-sql-editor 也是 8 个，
+   平手就要看注入顺序，不可靠。extraEditorClassName 与 monaco-editor 打在同一个
+   元素上，所以写成 .monaco-editor.magic-sql-editor 拿到 9 个类，稳定压过。 */
+.monaco-editor.magic-sql-editor
+  .suggest-widget
+  .monaco-list
+  .monaco-list-row
+  > .contents
+  > .main
+  > .right
+  > .details-label {
+  opacity: 0.8;
+}
+.monaco-editor.magic-sql-editor
+  .suggest-widget
+  .monaco-list
+  .monaco-list-row.focused
+  > .contents
+  > .main
+  > .right
+  > .details-label {
+  opacity: 0.95;
+}

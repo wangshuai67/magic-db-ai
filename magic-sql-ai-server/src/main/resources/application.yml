@@ -1,0 +1,189 @@
+server:
+  port: 18080
+  # 默认只监听回环地址：MCP 端点带工具执行能力，不应默认对局域网开放。
+  # 需要外部访问时用 SERVER_ADDRESS=0.0.0.0 覆盖。
+  address: ${SERVER_ADDRESS:127.0.0.1}
+  servlet:
+    encoding:
+      charset: UTF-8
+      enabled: true
+      force: true
+
+spring:
+  application:
+    name: magic-sql-ai-server
+
+  servlet:
+    multipart:
+      max-file-size: ${SPRING_SERVLET_MULTIPART_MAX_FILE_SIZE:64MB}
+      max-request-size: ${SPRING_SERVLET_MULTIPART_MAX_REQUEST_SIZE:64MB}
+
+  # H2 Database (for metadata storage)
+  datasource:
+    url: jdbc:h2:file:${MAGIC_SQL_AI_DATA_DIR:./data}/magic-sql-ai;MODE=MYSQL;DB_CLOSE_ON_EXIT=FALSE
+    driver-class-name: org.h2.Driver
+    username: sa
+    password:
+
+  h2:
+    console:
+      enabled: true
+      path: /h2-console
+      settings:
+        web-allow-others: true
+
+  sql:
+    init:
+      # never: 不自动执行 schema.sql/data.sql。
+      # 元数据库 schema 由 CoreMetadataSchemaInitializer 在启动时幂等重放 schema.sql 修复
+      # （CREATE ... IF NOT EXISTS，保留用户数据），无需手动切换此开关。
+      mode: never
+      encoding: UTF-8
+      schema-locations: classpath:schema.sql
+      data-locations: classpath:data.sql
+
+# MyBatis Plus
+mybatis-plus:
+  configuration:
+    log-impl: org.apache.ibatis.logging.nologging.NoLoggingImpl
+    map-underscore-to-camel-case: true
+  global-config:
+    db-config:
+      id-type: auto
+      logic-delete-field: deleted
+      logic-delete-value: 1
+      logic-not-delete-value: 0
+
+# Logging
+# 落盘目标与滚动策略在 logback-spring.xml，这里只管级别 / 格式 / 编码。
+# error.log 只收 WARN 及以上，用于定期整份交给 AI 排查后台问题（见 app.logging）。
+logging:
+  level:
+    com.magicsqlai: info
+  file:
+    name: ${MAGIC_SQL_AI_LOG_DIR:./logs}/backend.log
+  pattern:
+    console: "%d{yyyy-MM-dd HH:mm:ss.SSS} [%thread] %-5level %logger{36} - [%X{traceId}] %msg%n"
+    file: "%d{yyyy-MM-dd HH:mm:ss.SSS} [%thread] %-5level %logger{36} - [%X{traceId}] %msg%n"
+  charset:
+    console: UTF-8
+    file: UTF-8
+
+# OpenAI-compatible model config
+ai:
+  model:
+    default-provider: ${AI_MODEL_DEFAULT_PROVIDER:deepseek}
+    base-url: ${AI_MODEL_BASE_URL:https://api.openai.com}
+    completions-path: ${AI_MODEL_COMPLETIONS_PATH:/v1/chat/completions}
+    model: ${AI_MODEL_NAME:gpt-4o-mini}
+    api-key: ${AI_MODEL_API_KEY:}
+    temperature: ${AI_MODEL_TEMPERATURE:0.2}
+    max-tokens: ${AI_MODEL_MAX_TOKENS:8000}
+    timeout-seconds: ${AI_MODEL_TIMEOUT_SECONDS:60}
+    providers:
+      default:
+        base-url: ${AI_MODEL_BASE_URL:https://api.openai.com}
+        completions-path: ${AI_MODEL_COMPLETIONS_PATH:/v1/chat/completions}
+        model: ${AI_MODEL_NAME:gpt-4o-mini}
+        api-key: ${AI_MODEL_API_KEY:}
+        temperature: ${AI_MODEL_TEMPERATURE:0.2}
+        max-tokens: ${AI_MODEL_MAX_TOKENS:8000}
+        timeout-seconds: ${AI_MODEL_TIMEOUT_SECONDS:60}
+      qwen:
+        base-url: ${QWEN_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode}
+        completions-path: ${QWEN_COMPLETIONS_PATH:/v1/chat/completions}
+        model: ${QWEN_MODEL:qwen-plus}
+        api-key: ${QWEN_API_KEY:}
+      deepseek:
+        base-url: ${DEEPSEEK_BASE_URL:https://api.deepseek.com}
+        completions-path: ${DEEPSEEK_COMPLETIONS_PATH:/v1/chat/completions}
+        model: ${DEEPSEEK_MODEL:deepseek-chat}
+        api-key: ${DEEPSEEK_API_KEY:}
+  # Agent Runtime（只读工具循环）运行参数
+  agent:
+    tools-enabled: ${AI_AGENT_TOOLS_ENABLED:true}
+    max-turns: ${AI_AGENT_MAX_TURNS:12}
+    run-timeout-ms: ${AI_AGENT_RUN_TIMEOUT_MS:300000}
+    tool-timeout-ms: ${AI_AGENT_TOOL_TIMEOUT_MS:30000}
+    max-parallel-tools: ${AI_AGENT_MAX_PARALLEL_TOOLS:4}
+    max-tool-calls-per-turn: ${AI_AGENT_MAX_TOOL_CALLS_PER_TURN:8}
+    max-tool-result-chars: ${AI_AGENT_MAX_TOOL_RESULT_CHARS:12000}
+    tool-loop-threshold: ${AI_AGENT_TOOL_LOOP_THRESHOLD:3}
+    answer-repair-count: ${AI_AGENT_ANSWER_REPAIR_COUNT:2}
+    max-concurrent-runs: ${AI_AGENT_MAX_CONCURRENT_RUNS:8}
+    max-prompt-chars: ${AI_AGENT_MAX_PROMPT_CHARS:8000}
+    max-history-messages: ${AI_AGENT_MAX_HISTORY_MESSAGES:40}
+
+# SQL safety defaults
+sql:
+  query:
+    # 未显式指定 maxRows 时的分页大小（首屏只取一页，翻页由 offset/limit 继续取）。
+    default-max-rows: ${SQL_QUERY_DEFAULT_MAX_ROWS:500}
+    # 显式请求的行数上限。之前是 2000，而设置页「结果行数上限」允许填到 100000，
+    # 用户填 50000 却静默只拿到 2000 行 —— 属于设置项不生效的缺陷，不是保护。
+    # 这里对齐设置页上限；仍保留一个有限值以防单次请求把整张大表拉进内存。
+    hard-max-rows: ${SQL_QUERY_HARD_MAX_ROWS:100000}
+    # 查询超时上限（秒）：客户端传入的 timeoutSecs 会被收敛到这个值。
+    # 默认不限制超时（前端设置项默认 0），这里只是上界，防止误填一个天文数字。
+    max-timeout-secs: ${SQL_QUERY_MAX_TIMEOUT_SECS:3600}
+    # fetchSize 上限：过大的 fetchSize 会让驱动一次缓冲过多行，反而更容易 OOM。
+    max-fetch-size: ${SQL_QUERY_MAX_FETCH_SIZE:10000}
+  safety:
+    # 桌面客户端默认不拦截用户 SQL：使用者是持有该库权限的运维/开发本人，
+    # DROP/TRUNCATE/CALL 都是日常操作，服务端硬拦（403）没有意义。
+    # 需要"防手滑"的用户可在设置里开启，或用 SQL_SAFETY_GUARD_ENABLED=true 启动。
+    read-only-default: ${SQL_SAFETY_READ_ONLY_DEFAULT:false}
+    guard-enabled: ${SQL_SAFETY_GUARD_ENABLED:false}
+
+data:
+  export:
+    ordinary-threshold-rows: ${DATA_EXPORT_ORDINARY_THRESHOLD_ROWS:100000}
+    big-max-rows: ${DATA_EXPORT_BIG_MAX_ROWS:5000000}
+    output-dir: ${MAGIC_SQL_AI_EXPORT_DIR:${DATA_EXPORT_OUTPUT_DIR:./data/exports}}
+    retention-days: ${DATA_EXPORT_RETENTION_DAYS:7}
+
+# Druid connection pool config (for user data sources)
+datasource:
+  pool:
+    initial-size: ${DRUID_INITIAL_SIZE:0}
+    min-idle: ${DRUID_MIN_IDLE:0}
+    max-active: ${DRUID_MAX_ACTIVE:10}
+    max-wait: ${DRUID_MAX_WAIT:10000}
+    connection-error-retry-attempts: ${DRUID_CONNECTION_ERROR_RETRY_ATTEMPTS:2}
+    time-between-connect-error-millis: ${DRUID_TIME_BETWEEN_CONNECT_ERROR_MILLIS:30000}
+    validation-query-timeout: ${DRUID_VALIDATION_QUERY_TIMEOUT:3}
+
+app:
+  security:
+    # 服务端必须显式提供；不再用源码内固定值兜底，避免不同部署共享同一加密密钥。
+    datasource-secret: ${MAGIC_SQL_AI_DATASOURCE_SECRET}
+  logging:
+    # 只收问题的日志文件，供定期整份交给 AI 做后台体检（自动化测试未覆盖的问题靠它暴露）。
+    # 阈值默认 WARN：BusinessException 与 SQLException 都记在 WARN，只收 ERROR 会漏掉，
+    # 而这两类正是"接口没报错但功能已坏"的主要来源。想更干净可设为 ERROR。
+    error-file:
+      name: ${MAGIC_SQL_AI_ERROR_LOG:${MAGIC_SQL_AI_LOG_DIR:./logs}/error.log}
+      threshold: ${MAGIC_SQL_AI_ERROR_LOG_THRESHOLD:WARN}
+  mcp:
+    enabled: ${MCP_ENABLED:true}
+    path: ${MCP_PATH:/api/mcp}
+    auth-token: ${MCP_AUTH_TOKEN:}
+    server-name: ${MCP_SERVER_NAME:magic-sql-ai-mcp}
+    server-version: ${MCP_SERVER_VERSION:1.0.0}
+    # 写入类工具总开关。关闭后 sql.execute_update 从 tools/list 消失，
+    # 且执行前被拦截（返回 isError + MCP_WRITE_DISABLED）。
+    write-enabled: ${MCP_WRITE_ENABLED:true}
+    # Origin 校验：默认开启但宽松——缺失 Origin、Origin: null、
+    # 任意端口的本机回环都放行，只挡 http://localhost.evil.com 这类伪装。
+    origin-check-enabled: ${MCP_ORIGIN_CHECK_ENABLED:true}
+    allow-null-origin: ${MCP_ALLOW_NULL_ORIGIN:true}
+    allow-localhost-origins: ${MCP_ALLOW_LOCALHOST_ORIGINS:true}
+  backup:
+    dir: ${MAGIC_SQL_AI_BACKUP_DIR:${BACKUP_DIR:./backups}}
+  drivers:
+    dir: ${MAGIC_SQL_AI_DRIVER_DIR:${DRIVER_CENTER_DIR:./drivers}}
+    maven-repositories: ${DRIVER_CENTER_MAVEN_REPOSITORIES:https://repo1.maven.org/maven2,https://maven.aliyun.com/repository/public}
+  ai:
+    prompt:
+      generate-sql-system: ${AI_PROMPT_GENERATE_SQL_SYSTEM:你是一个严谨的SQL专家。只返回可执行SQL，不要返回与SQL无关的文本。}
+      explain-sql-system: ${AI_PROMPT_EXPLAIN_SQL_SYSTEM:你是资深数据库工程师，请用简洁中文解释SQL意图、关键条件与潜在风险。}

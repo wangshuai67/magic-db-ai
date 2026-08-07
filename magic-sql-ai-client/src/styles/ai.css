@@ -1,0 +1,197 @@
+.ai-btn-primary,
+.ai-btn-secondary,
+.ai-btn-ghost {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border-radius: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+}
+
+.ai-btn-primary {
+  min-height: 30px;
+  padding: 0 14px;
+  border: none;
+  background: var(--ai-gradient);
+  color: #fff;
+  box-shadow: 0 2px 8px rgba(168, 85, 247, 0.25);
+  transition: transform var(--ai-transition-normal), box-shadow var(--ai-transition-normal), filter var(--ai-transition-normal);
+}
+
+.ai-btn-primary:hover {
+  background: var(--ai-gradient-hover);
+  box-shadow: var(--ai-glow);
+  color: #fff;
+  transform: translateY(-1px);
+}
+
+.ai-btn-primary:active {
+  box-shadow: none;
+  transform: translateY(0) scale(0.97);
+}
+
+.ai-btn-primary.is-loading,
+.ai-btn-primary[aria-busy='true'] {
+  animation: ai-pulse var(--ai-pulse-duration) infinite;
+  pointer-events: none;
+}
+
+.ai-pulse-once {
+  animation: ai-pulse 900ms ease-out 1;
+}
+
+.ai-btn-secondary {
+  min-height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--ai-border);
+  background: transparent;
+  color: var(--ai-primary);
+  transition: background var(--ai-transition-fast), border-color var(--ai-transition-fast), box-shadow var(--ai-transition-fast), transform var(--ai-transition-fast);
+}
+
+.ai-btn-secondary:hover {
+  border-color: var(--ai-border-active);
+  background: var(--ai-surface-hover);
+  box-shadow: var(--ai-glow);
+  color: var(--ai-primary-light);
+  transform: translateY(-1px);
+}
+
+.ai-btn-secondary:active {
+  box-shadow: none;
+  transform: translateY(0) scale(0.97);
+}
+
+.ai-btn-ghost {
+  min-height: 28px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ai-primary);
+  transition: background var(--ai-transition-fast), color var(--ai-transition-fast);
+}
+
+.ai-btn-ghost:hover {
+  background: var(--ai-surface);
+  color: var(--ai-primary-light);
+}
+
+.ai-response-card {
+  position: relative;
+  margin: 8px 0;
+  padding: 12px;
+  border: 1px solid color-mix(in srgb, var(--ai-border) 68%, var(--border-color));
+  border-radius: 8px;
+  background:
+    linear-gradient(180deg, color-mix(in srgb, var(--bg-panel) 94%, var(--ai-surface)), var(--bg-panel));
+  color: var(--text-primary);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+
+.ai-response-card::before {
+  content: '';
+  position: absolute;
+  top: 12px;
+  bottom: 12px;
+  left: 0;
+  width: 2px;
+  border-radius: 0 2px 2px 0;
+  background: var(--ai-gradient);
+  opacity: 0.75;
+}
+
+.ai-streaming-text .cursor {
+  color: var(--ai-streaming-cursor);
+  animation: ai-blink 500ms infinite;
+}
+
+.ai-skeleton {
+  position: relative;
+  height: 20px;
+  margin: 8px 0;
+  overflow: hidden;
+  border-radius: 4px;
+  background: var(--bg-panel);
+  animation: ai-skeleton 1.2s ease-in-out infinite;
+}
+
+.ai-skeleton::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.10), transparent);
+  animation: ai-shimmer var(--ai-shimmer-duration) infinite;
+}
+
+.ai-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--ai-border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ai-primary);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background var(--ai-transition-fast), border-color var(--ai-transition-fast), color var(--ai-transition-fast);
+}
+
+.ai-chip:hover {
+  border-color: var(--ai-border-active);
+  background: var(--ai-surface-hover);
+  color: var(--ai-primary-light);
+}
+
+.ai-inserted-line {
+  background: var(--ai-surface);
+  transition: background 500ms ease-out;
+}
+
+@keyframes ai-pulse {
+  0%,
+  100% {
+    box-shadow: 0 2px 8px rgba(168, 85, 247, 0.25);
+  }
+  50% {
+    box-shadow: var(--ai-glow-strong);
+  }
+}
+
+@keyframes ai-blink {
+  0%,
+  50% {
+    opacity: 1;
+  }
+  51%,
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes ai-shimmer {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+@keyframes ai-skeleton {
+  0%,
+  100% {
+    opacity: 0.65;
+  }
+  50% {
+    opacity: 1;
+  }
+}
