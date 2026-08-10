@@ -2,14 +2,7 @@ export default {
   dataImport: {
     title: '数据导入',
     targetTable: '目标表：{table}',
-    targetTableLabel: '目标表',
-    selectTable: '请选择目标表',
     wizardSubtitle: 'CSV / JSON / SQL 文件导入向导',
-    table: {
-      loading: '正在加载表结构…',
-      columnCount: '目标表 {count} 个字段',
-      loadFailed: '加载表结构失败'
-    },
     steps: {
       selectFile: '选择文件',
       previewData: '预览数据',

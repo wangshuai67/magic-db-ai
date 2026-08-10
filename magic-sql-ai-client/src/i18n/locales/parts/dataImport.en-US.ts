@@ -2,13 +2,6 @@ export default {
   dataImport: {
     title: 'Data Import',
     targetTable: 'Target table: {table}',
-    targetTableLabel: 'Target table',
-    selectTable: 'Select a target table',
-    table: {
-      loading: 'Loading table structure…',
-      columnCount: '{count} columns in target table',
-      loadFailed: 'Failed to load table structure'
-    },
     wizardSubtitle: 'CSV / JSON / SQL file import wizard',
     steps: {
       selectFile: 'Select File',

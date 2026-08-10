@@ -16,8 +16,8 @@
         <div class="iw-header-copy">
           <div class="iw-title">{{ translateOr('dataImport.title', '数据导入') }}</div>
           <div class="iw-sub">
-            {{ selectedTable
-              ? translateOrWith('dataImport.targetTable', `目标表：${selectedTable}`, { table: selectedTable })
+            {{ tableName
+              ? translateOrWith('dataImport.targetTable', `目标表：${tableName}`, { table: tableName })
               : translateOr('dataImport.wizardSubtitle', 'CSV / JSON / SQL 文件导入向导') }}
           </div>
         </div>
@@ -35,28 +35,6 @@
     <div class="iw-body">
       <!-- 步骤1: 文件选择 -->
       <div v-if="step === 0" class="iw-step">
-        <el-form label-width="var(--tool-label-width)" class="iw-table-form">
-          <el-form-item :label="translateOr('dataImport.targetTableLabel', '目标表')">
-            <el-select
-              v-model="selectedTable"
-              :placeholder="translateOr('dataImport.selectTable', '请选择目标表')"
-              :loading="loadingTableDetail"
-              filterable
-              size="default"
-              class="iw-table-select"
-              @change="onTableChange"
-            >
-              <el-option v-for="table in tableOptions" :key="table" :label="table" :value="table" />
-            </el-select>
-          </el-form-item>
-          <el-form-item v-if="selectedTable">
-            <span class="iw-table-columns">
-              {{ loadingTableDetail
-                ? translateOr('dataImport.table.loading', '正在加载表结构…')
-                : translateOrWith('dataImport.table.columnCount', `目标表 ${currentTableColumns.length} 个字段`, { count: currentTableColumns.length }) }}
-            </span>
-          </el-form-item>
-        </el-form>
         <el-upload
           ref="uploadRef"
           drag
@@ -107,7 +85,7 @@
           <el-table-column :label="translateOr('dataImport.mapping.targetColumn', '目标列')" min-width="180">
             <template #default="{ row }">
               <el-select v-model="row.targetColumn" size="small" filterable clearable :placeholder="translateOr('dataImport.mapping.skip', '跳过')">
-                <el-option v-for="c in currentTableColumns" :key="c" :label="c" :value="c" />
+                <el-option v-for="c in tableColumns" :key="c" :label="c" :value="c" />
               </el-select>
             </template>
           </el-table-column>
@@ -299,15 +277,13 @@ import {
 } from '../../api/import-task'
 import DIcon from '../DIcon.vue'
 import { translateOr, translateOrWith } from '../../utils/i18nText'
-import { getTableDetail } from '../../api/metadata'
 
 const props = defineProps<{
   visible: boolean
   connectionId: number
   database: string
   schemaName?: string
-  tableName?: string
-  tables?: string[]
+  tableName: string
   tableColumns: string[]
   tableColumnTypes?: Record<string, string>
   dbType?: string
@@ -340,27 +316,9 @@ const backgroundTask = ref<ImportTask | null>(null)
 const directUploadFile = ref<File | null>(null)
 let fileReadVersion = 0
 
-// 表选择和列信息
-const selectedTable = ref<string>('')
-const currentTableColumns = ref<string[]>([])
-const currentTableColumnTypes = ref<Record<string, string>>({})
-const loadingTableDetail = ref(false)
-
-// 调用方给了目标表但没给表清单时（对象树右键导入），至少保证当前表在选项里可见
-const tableOptions = computed(() => {
-  const list = props.tables ?? []
-  if (selectedTable.value && !list.includes(selectedTable.value)) return [selectedTable.value, ...list]
-  return list
-})
-
 const isSqlFile = computed(() => preview.value.fileType === 'sql')
-// SQL 文件自带完整语句、不走字段映射，目标表非必需；CSV/JSON 必须先定目标表
-const needsTargetTable = computed(() => !isSqlFile.value)
 const canNext = computed(() => {
-  if (step.value === 0) {
-    if (needsTargetTable.value && !selectedTable.value) return false
-    return (!!fileText.value || !!directUploadFile.value) && preview.value.totalRows > 0
-  }
+  if (step.value === 0) return (!!fileText.value || !!directUploadFile.value) && preview.value.totalRows > 0
   if (step.value === 1) return preview.value.totalRows > 0
   if (step.value === 2) return mappings.value.some(mapping => mapping.targetColumn)
   return true
@@ -464,39 +422,6 @@ const backgroundTaskTitle = computed(() => {
   return translateOr('dataImport.background.running', '后台导入正在执行，可关闭窗口继续工作')
 })
 
-async function onTableChange(tableName: string): Promise<void> {
-  // 换表后旧映射指向的是上一张表的列，必须失效重来
-  mappings.value = []
-  importPlan.value = null
-  generatedSql.value = ''
-  importResult.value = null
-  if (!tableName) {
-    currentTableColumns.value = []
-    currentTableColumnTypes.value = {}
-    return
-  }
-  loadingTableDetail.value = true
-  try {
-    const detail = await getTableDetail(
-      props.connectionId,
-      tableName,
-      props.database,
-      props.schemaName,
-    )
-    currentTableColumns.value = (detail.columns || []).map(column => column.columnName)
-    currentTableColumnTypes.value = Object.fromEntries(
-      (detail.columns || []).map(column => [column.columnName, column.dataType]),
-    )
-  } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : translateOr('dataImport.table.loadFailed', '加载表结构失败')
-    ElMessage.error(message)
-    currentTableColumns.value = []
-    currentTableColumnTypes.value = {}
-  } finally {
-    loadingTableDetail.value = false
-  }
-}
-
 function resetImportState(clearUpload = false): void {
   fileReadVersion += 1
   readingFile.value = false
@@ -518,25 +443,11 @@ function resetImportState(clearUpload = false): void {
 }
 
 watch(() => props.visible, visible => {
-  if (!visible) {
-    resetImportState(true)
-    return
-  }
-  // 调用方明确指定了目标表（如对象树右键导入）时沿用它并复用已加载的列信息；
-  // 否则留空，由用户在第一步显式选择，不再默认落到第一张表。
-  if (props.tableName) {
-    selectedTable.value = props.tableName
-    currentTableColumns.value = props.tableColumns
-    currentTableColumnTypes.value = props.tableColumnTypes || {}
-  } else {
-    selectedTable.value = ''
-    currentTableColumns.value = []
-    currentTableColumnTypes.value = {}
-  }
-}, { immediate: true })
+  if (!visible) resetImportState(true)
+})
 
 watch(
-  () => [props.connectionId, props.database, props.schemaName],
+  () => [props.connectionId, props.database, props.schemaName, props.tableName],
   () => {
     if (props.visible && fileText.value) resetImportState(true)
   },
@@ -620,12 +531,12 @@ function previousStep() {
 }
 
 function autoMap() {
-  const normalizedColumns = currentTableColumns.value.map(column => column.toLowerCase())
+  const normalizedColumns = props.tableColumns.map(column => column.toLowerCase())
   for (const mapping of mappings.value) {
     if (mapping.targetColumn) continue
     const normalized = mapping.sourceName.toLowerCase().replace(/[^a-z0-9_]/g, '_')
     const index = normalizedColumns.indexOf(normalized)
-    if (index >= 0) mapping.targetColumn = currentTableColumns.value[index]
+    if (index >= 0) mapping.targetColumn = props.tableColumns[index]
   }
 }
 
@@ -634,7 +545,7 @@ function buildSql() {
     .filter(mapping => mapping.targetColumn)
     .map(mapping => ({ sourceIndex: mapping.sourceIndex, targetColumn: mapping.targetColumn, skip: false }))
   const plan = generateImportSql(preview.value.headers, parsedRows.value, {
-    tableName: selectedTable.value,
+    tableName: props.tableName,
     schemaName: props.schemaName,
     mappings: activeMappings,
     mode: importMode.value,
@@ -642,7 +553,7 @@ function buildSql() {
     skipHeader: true,
     skipRows: 0,
     dbType: props.dbType,
-    columnTypes: currentTableColumnTypes.value,
+    columnTypes: props.tableColumnTypes,
   })
   importPlan.value = plan
   generatedSql.value = plan.sql
@@ -686,7 +597,7 @@ function affectedRows(result: SqlResult): number {
 }
 
 function qualifiedTableName(): string {
-  const table = quoteId(selectedTable.value, props.dbType)
+  const table = quoteId(props.tableName, props.dbType)
   return props.schemaName ? `${quoteId(props.schemaName, props.dbType)}.${table}` : table
 }
 
@@ -828,7 +739,7 @@ async function executeBackgroundImport() {
   const batches = buildBackgroundBatches()
   if (!batches.length) throw new Error(translateOr('dataImport.background.noBatches', '没有可提交的后台导入批次'))
   const task = await createImportTask({
-    dataSourceId: props.connectionId, databaseName: props.database || undefined, schemaName: props.schemaName || undefined, tableName: selectedTable.value || undefined,
+    dataSourceId: props.connectionId, databaseName: props.database || undefined, schemaName: props.schemaName || undefined, tableName: props.tableName || undefined,
     fileName: fileName.value, importType: (preview.value.fileType || 'csv').toUpperCase() as 'CSV' | 'JSON' | 'SQL', transactionMode: 'PER_BATCH_BEST_EFFORT',
     preludeSql: !isSqlFile.value && importMode.value === 'overwrite' ? `DELETE FROM ${qualifiedTableName()}` : undefined, batches,
   })
@@ -843,7 +754,7 @@ async function executeDirectUploadImport() {
     dataSourceId: props.connectionId,
     databaseName: props.database || undefined,
     schemaName: props.schemaName || undefined,
-    tableName: selectedTable.value || undefined,
+    tableName: props.tableName || undefined,
     fileName: fileName.value,
     importType: (preview.value.fileType === 'json' ? 'JSON' : 'CSV'),
     transactionMode: 'PER_BATCH_BEST_EFFORT',
@@ -1013,19 +924,6 @@ async function copySql() {
 
 .iw-step {
   padding: 0 8px;
-}
-
-.iw-table-form {
-  margin-bottom: 16px;
-}
-
-.iw-table-form :deep(.el-select) {
-  width: 100%;
-}
-
-.iw-table-columns {
-  color: var(--text-secondary);
-  font-size: 12px;
 }
 
 .iw-upload {

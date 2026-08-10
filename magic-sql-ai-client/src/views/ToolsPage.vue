@@ -74,7 +74,6 @@
       :database="dialogCtx.database"
       :schema-name="dialogCtx.schemaName"
       :table-name="dialogCtx.tableName"
-      :tables="dialogCtx.tables"
       :table-columns="dialogCtx.tableColumns"
       :table-column-types="dialogCtx.tableColumnTypes"
       :db-type="dialogCtx.dbType"
@@ -287,7 +286,7 @@ import { TOOL_CATEGORIES } from '../tool-center/catalog'
 import { useToolLauncher, getToolCategoryLabel, getToolName } from '../composables/useToolLauncher'
 import type { ToolItem, ToolCategory } from '../tool-center/types'
 import { useDataSourceStore } from '../stores/datasource'
-import { exportDatabaseDdl, getTables } from '../api/metadata'
+import { exportDatabaseDdl, getTableDetail, getTables } from '../api/metadata'
 import { executeSql } from '../api/sql'
 import { explainSql } from '../api/ai'
 import { isRelationalToolUnsupportedDbType } from '../utils/dbTypeGuards'
@@ -510,7 +509,21 @@ async function onConnSelected(payload: { connectionId: number; database: string;
     try {
       const list = await getTables(payload.connectionId, payload.database, payload.schemaName)
       dialogCtx.value.tables = Array.isArray(list) ? list.filter(Boolean).map(String) : []
-      // 不再自动设置 tableName，让 ImportWizard 组件自己处理表选择
+      if (dialogCtx.value.tables.length > 0) {
+        dialogCtx.value.tableName = dialogCtx.value.tables[0]
+      }
+      if (pendingDialogKey.value === 'importWizard' && dialogCtx.value.tableName) {
+        const detail = await getTableDetail(
+          payload.connectionId,
+          dialogCtx.value.tableName,
+          payload.database,
+          payload.schemaName,
+        )
+        dialogCtx.value.tableColumns = (detail.columns || []).map(column => column.columnName)
+        dialogCtx.value.tableColumnTypes = Object.fromEntries(
+          (detail.columns || []).map(column => [column.columnName, column.dataType]),
+        )
+      }
     } catch { /* ignore */ }
   }
 

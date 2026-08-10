@@ -157,7 +157,6 @@
       :database="dialogCtx.database"
       :schema-name="dialogCtx.schemaName"
       :table-name="dialogCtx.tableName"
-      :tables="dialogCtx.tables"
       :table-columns="dialogCtx.tableColumns"
       :table-column-types="dialogCtx.tableColumnTypes"
       :db-type="dialogCtx.dbType"
@@ -359,7 +358,7 @@ import type { ToolItem, ToolCategory } from '../../tool-center/types'
 import { useTabStore } from '../../stores/tabs'
 import { useDataSourceStore } from '../../stores/datasource'
 import { useWorkbenchStore } from '../../stores/workbench'
-import { exportDatabaseDdl, getTables } from '../../api/metadata'
+import { exportDatabaseDdl, getTableDetail, getTables } from '../../api/metadata'
 import { executeSql } from '../../api/sql'
 import { isRelationalToolUnsupportedDbType } from '../../utils/dbTypeGuards'
 import { saveText } from '../../utils/fileDownload'
@@ -620,9 +619,13 @@ async function openDialogWithCtx(key: string, ctx: typeof dialogCtx.value) {
     try {
       const list = await getTables(ctx.connectionId, ctx.database, ctx.schemaName)
       dialogCtx.value.tables = Array.isArray(list) ? list.filter(Boolean).map(String) : []
-      // 对于 importWizard，不再自动设置 tableName 和加载列信息，让组件自己处理
-      if (key !== 'importWizard') {
-        if (!dialogCtx.value.tableName && dialogCtx.value.tables.length) dialogCtx.value.tableName = dialogCtx.value.tables[0]
+      if (!dialogCtx.value.tableName && dialogCtx.value.tables.length) dialogCtx.value.tableName = dialogCtx.value.tables[0]
+      if (key === 'importWizard' && dialogCtx.value.tableName) {
+        const detail = await getTableDetail(ctx.connectionId, dialogCtx.value.tableName, ctx.database, ctx.schemaName)
+        dialogCtx.value.tableColumns = (detail.columns || []).map(column => column.columnName)
+        dialogCtx.value.tableColumnTypes = Object.fromEntries(
+          (detail.columns || []).map(column => [column.columnName, column.dataType]),
+        )
       }
     } catch {
       dialogCtx.value.tableColumns = []
