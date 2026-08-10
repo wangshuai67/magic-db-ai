@@ -140,6 +140,68 @@ function isInternalTermExempt(relativePath, policy) {
   )
 }
 
+// Redaction tests must contain the very patterns they prove get masked, so a scanner that
+// refuses every match would make those suites unshippable. Only these codes may be waived,
+// and only inside a test path: an internal address or internal-research wording is never a
+// fixture, so 'private-ip' and the 'internal-research-*' codes are deliberately absent.
+const reviewableFindingCodes = new Set([
+  'credential-url',
+  'private-key',
+  'secret-assignment',
+  'secret-token',
+  'windows-absolute-path',
+])
+
+function getReviewedTestExemptions(relativePath, policy) {
+  const entries = policy?.verify?.reviewedTestFindingExemptions
+  if (!Array.isArray(entries) || entries.length === 0) return null
+  if (!isTestPath(relativePath)) return null
+  const normalized = normalizePath(relativePath).toLowerCase()
+  const codes = new Set()
+  for (const entry of entries) {
+    if (normalizePath(String(entry?.path ?? '')).toLowerCase() !== normalized) continue
+    if (!String(entry?.reason ?? '').trim()) continue
+    for (const code of Array.isArray(entry?.codes) ? entry.codes : []) {
+      if (reviewableFindingCodes.has(String(code))) codes.add(String(code))
+    }
+  }
+  return codes.size > 0 ? codes : null
+}
+
+export function validateReviewedTestExemptions(policy) {
+  const findings = []
+  const entries = policy?.verify?.reviewedTestFindingExemptions
+  if (entries === undefined) return findings
+  if (!Array.isArray(entries)) {
+    addFinding(findings, 'invalid-exemption', 'verify.reviewedTestFindingExemptions', null, 'Reviewed exemptions must be an array.')
+    return findings
+  }
+  entries.forEach((entry, index) => {
+    const rawPath = normalizePath(String(entry?.path ?? ''))
+    const label = rawPath || `verify.reviewedTestFindingExemptions[${index}]`
+    if (!rawPath) {
+      addFinding(findings, 'invalid-exemption', label, null, 'Reviewed exemption is missing a path.')
+      return
+    }
+    if (!isTestPath(rawPath)) {
+      addFinding(findings, 'invalid-exemption', label, null, 'Reviewed exemptions are only available for test paths.')
+    }
+    if (!String(entry?.reason ?? '').trim()) {
+      addFinding(findings, 'invalid-exemption', label, null, 'Reviewed exemption is missing a review reason.')
+    }
+    const codes = Array.isArray(entry?.codes) ? entry.codes.map(String) : []
+    if (codes.length === 0) {
+      addFinding(findings, 'invalid-exemption', label, null, 'Reviewed exemption must list at least one finding code.')
+    }
+    for (const code of codes) {
+      if (!reviewableFindingCodes.has(code)) {
+        addFinding(findings, 'invalid-exemption', label, null, `Finding code "${code}" can never be waived by review.`)
+      }
+    }
+  })
+  return findings
+}
+
 const secretKeySource = '(?:api[-_]?key|client[-_]?secret|access[-_]?token|refresh[-_]?token|password|passwd|pwd|secret|token)'
 const secretKeyPattern = new RegExp(`(?:^|[._-])${secretKeySource}$`, 'i')
 const staticCodeAssignmentPattern = new RegExp(
@@ -289,7 +351,9 @@ export function scanTextContent(relativePath, content, policy) {
     }
   })
 
-  return findings
+  const reviewedCodes = getReviewedTestExemptions(relativePath, policy)
+  if (!reviewedCodes) return findings
+  return findings.filter((finding) => !reviewedCodes.has(finding.code))
 }
 
 async function pathExists(fullPath) {
@@ -354,6 +418,8 @@ export async function verifySnapshot(rootPath, options = {}) {
       findings: [{ code: 'missing-root', path: '.', line: null, message: 'Snapshot root does not exist or is not a directory.' }],
     }
   }
+
+  findings.push(...validateReviewedTestExemptions(policy))
 
   const topLevelEntries = await readdir(root)
   const allowedTopLevel = new Set(policy.verify.allowedTopLevel.map((entry) => String(entry).toLowerCase()))

@@ -1,0 +1,176 @@
+package com.magicsqlai.service;
+
+import com.magicsqlai.common.BusinessException;
+import com.magicsqlai.dto.ResultFilterRuleDTO;
+import com.magicsqlai.dto.ResultQueryDTO;
+import com.magicsqlai.dto.ResultSortRuleDTO;
+import org.junit.jupiter.api.Test;
+
+import java.util.ArrayList;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class ResultQueryCompilerTest {
+
+    private final ResultQueryCompiler compiler = new ResultQueryCompiler();
+
+    @Test
+    void compilesFiltersAndSortsWithQuotedAllowlistedColumnsAndBoundValues() {
+        ResultQueryDTO dto = query("SELECT id, user_name, amount FROM orders", "id", "user_name", "amount");
+        dto.setFilters(List.of(
+                filter("user_name", "CONTAINS", "A%_\\' OR 1=1 --", null, null, "AND"),
+                filter("amount", "BETWEEN", 10, 99, null, "OR"),
+                filter("id", "IN", null, null, List.of(1, 2, 3), "AND")
+        ));
+        dto.setSorts(List.of(sort("amount", "DESC")));
+        dto.setLimit(25);
+        dto.setOffset(50);
+
+        ResultQueryCompiler.CompileResult result = compiler.compile(dto, "MySQL", false);
+
+        assertTrue(result.supported());
+        assertTrue(result.filteredSql().contains("`magic_result`.`user_name` LIKE ?"));
+        assertTrue(result.filteredSql().contains("OR (`magic_result`.`amount` BETWEEN ? AND ?)"));
+        assertTrue(result.filteredSql().contains("AND (`magic_result`.`id` IN (?, ?, ?))"));
+        assertTrue(result.sortedSql().endsWith("ORDER BY `magic_result`.`amount` DESC"));
+        assertTrue(result.pageSql().endsWith("LIMIT ? OFFSET ?"));
+        assertEquals(List.of("%A\\%\\_\\\\' OR 1=1 --%", 10, 99, 1, 2, 3, 25, 50), result.parameters());
+        assertFalse(result.previewSql().contains("OR 1=1"), "预览 SQL 不能回显筛选值");
+        assertEquals(result.pageSql(), result.previewSql());
+    }
+
+    @Test
+    void rejectsColumnsOutsideOriginalResultAllowlist() {
+        ResultQueryDTO dto = query("SELECT id FROM users", "id");
+        dto.setFilters(List.of(filter("password", "EQ", "secret", null, null, "AND")));
+
+        BusinessException error = assertThrows(BusinessException.class,
+                () -> compiler.compile(dto, "PostgreSQL", false));
+
+        assertTrue(error.getMessage().contains("不在结果集中"));
+    }
+
+    @Test
+    void quotesEmbeddedIdentifierDelimitersWithoutTreatingThemAsValues() {
+        ResultQueryDTO dto = query("SELECT 1 AS \"odd\"\"name\"", "odd\"name");
+        dto.setFilters(List.of(filter("odd\"name", "EQ", "value", null, null, "AND")));
+
+        ResultQueryCompiler.CompileResult result = compiler.compile(dto, "PostgreSQL", false);
+
+        assertTrue(result.filteredSql().contains("\"magic_result\".\"odd\"\"name\" = ?"));
+        assertEquals(List.of("value", 100, 0), result.parameters());
+    }
+
+    @Test
+    void countUsesFilteredSqlOnlyAndKeepsSortOutOfCount() {
+        ResultQueryDTO dto = query("SELECT id, status FROM jobs", "id", "status");
+        dto.setFilters(List.of(filter("status", "IS_NOT_NULL", null, null, null, "AND")));
+        dto.setSorts(List.of(sort("id", "DESC")));
+
+        ResultQueryCompiler.CompileResult result = compiler.compile(dto, "H2", true);
+
+        assertTrue(result.supported());
+        assertTrue(result.pageSql().startsWith("SELECT COUNT(*) FROM"));
+        assertTrue(result.pageSql().contains("IS NOT NULL"));
+        assertFalse(result.pageSql().contains("ORDER BY"));
+        assertTrue(result.parameters().isEmpty());
+    }
+
+    @Test
+    void usesOffsetFetchForOracleAndSyntheticOrderForSqlServer() {
+        ResultQueryDTO oracle = query("SELECT id FROM t", "id");
+        oracle.setOffset(20);
+        oracle.setLimit(10);
+        ResultQueryCompiler.CompileResult oracleResult = compiler.compile(oracle, "Oracle", false);
+        assertTrue(oracleResult.pageSql().endsWith("OFFSET ? ROWS FETCH NEXT ? ROWS ONLY"));
+        assertEquals(List.of(20, 10), oracleResult.parameters());
+
+        ResultQueryDTO sqlServer = query("SELECT id FROM t", "id");
+        ResultQueryCompiler.CompileResult sqlServerResult = compiler.compile(sqlServer, "SQL Server", false);
+        assertTrue(sqlServerResult.pageSql().contains("ORDER BY (SELECT 0)"));
+        assertEquals(List.of(0, 100), sqlServerResult.parameters());
+    }
+
+    @Test
+    void supportsUnionAndCteWhereSafe() {
+        ResultQueryDTO union = query("SELECT id FROM a UNION ALL SELECT id FROM b", "id");
+        assertTrue(compiler.compile(union, "MySQL", false).supported());
+
+        ResultQueryDTO cte = query("WITH x AS (SELECT id FROM t) SELECT id FROM x", "id");
+        assertTrue(compiler.compile(cte, "PostgreSQL", false).supported());
+    }
+
+    @Test
+    void explicitlyDegradesUnsafeTopLevelShapes() {
+        assertUnsupported("UPDATE t SET name = 'x'", "MySQL", "仅支持 SELECT/CTE");
+        assertUnsupported("SELECT * FROM t ORDER BY id", "MySQL", "顶层 ORDER BY");
+        assertUnsupported("SELECT * FROM t LIMIT 10", "MySQL", "LIMIT");
+        assertUnsupported("SELECT TOP 10 * FROM t", "SQL Server", "TOP");
+        assertUnsupported("SELECT * FROM t FOR UPDATE", "MySQL", "锁定查询");
+        assertUnsupported("WITH x AS (SELECT id FROM t) SELECT id FROM x", "SQL Server", "SQL Server CTE");
+    }
+
+    @Test
+    void topLevelScannerIgnoresNestedOrderingStringsAndComments() {
+        String sql = "SELECT '-- ORDER BY LIMIT' AS note, id FROM (SELECT id FROM t ORDER BY id LIMIT 2) x /* TOP */";
+        ResultQueryDTO dto = query(sql, "note", "id");
+
+        ResultQueryCompiler.CompileResult result = compiler.compile(dto, "MySQL", false);
+
+        assertTrue(result.supported());
+    }
+
+    @Test
+    void validatesOperatorsAndRequiredValues() {
+        ResultQueryDTO emptyIn = query("SELECT id FROM t", "id");
+        emptyIn.setFilters(List.of(filter("id", "IN", null, null, List.of(), "AND")));
+        assertThrows(BusinessException.class, () -> compiler.compile(emptyIn, "H2", false));
+
+        ResultQueryDTO missingBetween = query("SELECT id FROM t", "id");
+        missingBetween.setFilters(List.of(filter("id", "BETWEEN", 1, null, null, "AND")));
+        assertThrows(BusinessException.class, () -> compiler.compile(missingBetween, "H2", false));
+    }
+
+    private void assertUnsupported(String sql, String dbType, String reasonFragment) {
+        ResultQueryCompiler.CompileResult result = compiler.compile(query(sql, "id"), dbType, false);
+        assertFalse(result.supported());
+        assertTrue(result.reason().contains(reasonFragment), result.reason());
+        assertNull(result.previewSql());
+        assertTrue(result.parameters().isEmpty());
+    }
+
+    private static ResultQueryDTO query(String sql, String... columns) {
+        ResultQueryDTO dto = new ResultQueryDTO();
+        dto.setDataSourceId(1L);
+        dto.setBaseSql(sql);
+        dto.setColumns(List.of(columns));
+        dto.setFilters(new ArrayList<>());
+        dto.setSorts(new ArrayList<>());
+        return dto;
+    }
+
+    private static ResultFilterRuleDTO filter(
+            String column,
+            String operator,
+            Object value,
+            Object endValue,
+            List<Object> values,
+            String conjunction) {
+        ResultFilterRuleDTO rule = new ResultFilterRuleDTO();
+        rule.setColumn(column);
+        rule.setOperator(operator);
+        rule.setValue(value);
+        rule.setEndValue(endValue);
+        rule.setValues(values);
+        rule.setConjunction(conjunction);
+        return rule;
+    }
+
+    private static ResultSortRuleDTO sort(String column, String direction) {
+        ResultSortRuleDTO rule = new ResultSortRuleDTO();
+        rule.setColumn(column);
+        rule.setDirection(direction);
+        return rule;
+    }
+}

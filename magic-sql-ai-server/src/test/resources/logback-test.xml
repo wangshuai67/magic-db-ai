@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  测试期日志：只输出控制台，不落任何文件。
+
+  必须存在。否则单测会继承 logback-spring.xml 往 logs/error.log 写：
+  测试里有大量"故意触发异常"的用例（GlobalExceptionHandlerTest 整个类都是），
+  这些假错误会把 error.log 污染成噪声，而 error.log 的用途正是定期整份交给 AI
+  判断"后台是否真的有问题"。一旦混入测试噪声，这个判断就失效了。
+
+  logback-test.xml 在类路径上时优先级高于 logback-spring.xml，故无需其它开关。
+  保留 CONSOLE 是因为部分测试用 OutputCaptureExtension 断言日志输出。
+-->
+<configuration>
+    <include resource="org/springframework/boot/logging/logback/defaults.xml"/>
+
+    <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
+        <encoder>
+            <pattern>${CONSOLE_LOG_PATTERN}</pattern>
+            <charset>${CONSOLE_LOG_CHARSET}</charset>
+        </encoder>
+    </appender>
+
+    <root level="WARN">
+        <appender-ref ref="CONSOLE"/>
+    </root>
+</configuration>

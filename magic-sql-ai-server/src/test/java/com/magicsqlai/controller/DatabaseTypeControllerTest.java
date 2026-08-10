@@ -1,0 +1,35 @@
+package com.magicsqlai.controller;
+
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.web.servlet.MockMvc;
+
+import static org.hamcrest.Matchers.hasItem;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+@SpringBootTest
+@AutoConfigureMockMvc
+@ActiveProfiles("test")
+class DatabaseTypeControllerTest {
+
+    @Autowired
+    private MockMvc mockMvc;
+
+    @Test
+    void shouldReturnSupportedDbTypeList() throws Exception {
+        mockMvc.perform(get("/api/db-types"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data[*].name", hasItem("MYSQL")))
+                .andExpect(jsonPath("$.data[*].name", hasItem("POSTGRESQL")))
+                .andExpect(jsonPath("$.data[*].name", hasItem("ORACLE")))
+                .andExpect(jsonPath("$.data[*].name", hasItem("SQLSERVER")))
+                .andExpect(jsonPath("$.data[*].name", hasItem("SQLITE")))
+                .andExpect(jsonPath("$.data[*].name", hasItem("H2")));
+    }
+}

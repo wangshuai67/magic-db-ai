@@ -1,0 +1,16 @@
+{
+  "id": 7,
+  "providerKey": "deepseek",
+  "providerName": "深度求索 DeepSeek",
+  "providerType": "openai_compatible",
+  "baseUrl": "https://api.deepseek.com",
+  "completionsPath": "/v1/chat/completions",
+  "model": "deepseek-v4-flash",
+  "temperature": 0.2,
+  "maxTokens": 8000,
+  "timeoutSeconds": 60,
+  "isDefault": true,
+  "enabled": true,
+  "region": "domestic",
+  "sortOrder": 1
+}

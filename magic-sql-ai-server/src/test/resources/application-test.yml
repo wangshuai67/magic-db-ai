@@ -1,0 +1,62 @@
+server:
+  port: 0
+
+spring:
+  datasource:
+    url: jdbc:h2:mem:testdb;MODE=MYSQL;DB_CLOSE_ON_EXIT=FALSE
+    driver-class-name: org.h2.Driver
+    username: sa
+    password:
+
+  h2:
+    console:
+      enabled: false
+
+  sql:
+    init:
+      mode: always
+      schema-locations: classpath:schema.sql
+      data-locations: classpath:data.sql
+
+mybatis-plus:
+  configuration:
+    log-impl: org.apache.ibatis.logging.nologging.NoLoggingImpl
+    map-underscore-to-camel-case: true
+  global-config:
+    db-config:
+      id-type: auto
+      logic-delete-field: deleted
+      logic-delete-value: 1
+      logic-not-delete-value: 0
+
+logging:
+  level:
+    com.magicsqlai: warn
+
+ai:
+  model:
+    default-provider: default
+    base-url: https://api.openai.com
+    completions-path: /v1/chat/completions
+    model: gpt-4o-mini
+    api-key: test-key
+    temperature: 0.2
+    max-tokens: 1000
+    timeout-seconds: 60
+    providers:
+      default:
+        base-url: https://api.openai.com
+        completions-path: /v1/chat/completions
+        model: gpt-4o-mini
+        api-key: test-key
+
+sql:
+  query:
+    default-max-rows: 500
+    hard-max-rows: 2000
+  safety:
+    read-only-default: true
+
+app:
+  security:
+    datasource-secret: example-test-datasource-secret

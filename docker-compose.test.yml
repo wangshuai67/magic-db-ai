@@ -1,0 +1,162 @@
+# 本地测试数据库栈 —— 一条命令拉起 6 种数据库，供回归测试与手工验证使用。
+#
+#   docker compose -f docker-compose.test.yml up -d       # 拉起（首次含 Oracle 约需 5-10 分钟）
+#   docker compose -f docker-compose.test.yml ps           # 看健康状态，全部 healthy 再跑测试
+#   docker compose -f docker-compose.test.yml down -v      # 停止并删除数据卷
+#
+# 三条设计约定，改动前请先读：
+#
+# 1. 所有端口只绑 127.0.0.1，不监听 0.0.0.0。容器不会暴露到局域网。
+# 2. 里面的账号口令是**一次性测试凭据**，只对这套本地容器有效，不要复用到任何真实环境。
+#    SQL Server 与 Oracle 的口令带大小写数字符号，是镜像自身的复杂度要求，不是我们的偏好。
+# 3. 宿主端口统一加了偏移（13306 / 15432 …），避免和你机器上已装的同类数据库抢端口。
+#    容器内仍是各自的默认端口。
+#
+# 数据库连接信息与 profile 配置见 docs/本地测试环境.md。
+
+name: magic-db-ai-test
+
+services:
+  mysql:
+    image: mysql:8.0
+    container_name: magic-test-mysql
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --default-authentication-plugin=mysql_native_password
+    environment:
+      MYSQL_ROOT_PASSWORD: Sample_Magic_2026
+      MYSQL_DATABASE: magic_test
+      MYSQL_USER: magic
+      MYSQL_PASSWORD: Sample_Magic_2026
+    ports:
+      - "127.0.0.1:13306:3306"
+    volumes:
+      - mysql-data:/var/lib/mysql
+      - ./scripts/testdb/mysql-init.sql:/docker-entrypoint-initdb.d/10-seed.sql:ro
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-umagic", "-pSample_Magic_2026"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+
+  mariadb:
+    image: mariadb:11.4
+    container_name: magic-test-mariadb
+    environment:
+      MARIADB_ROOT_PASSWORD: Sample_Magic_2026
+      MARIADB_DATABASE: magic_test
+      MARIADB_USER: magic
+      MARIADB_PASSWORD: Sample_Magic_2026
+    ports:
+      - "127.0.0.1:13307:3306"
+    volumes:
+      - mariadb-data:/var/lib/mysql
+      - ./scripts/testdb/mysql-init.sql:/docker-entrypoint-initdb.d/10-seed.sql:ro
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: magic-test-postgres
+    environment:
+      POSTGRES_DB: magic_test
+      POSTGRES_USER: magic
+      POSTGRES_PASSWORD: Sample_Magic_2026
+    ports:
+      - "127.0.0.1:15432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./scripts/testdb/postgres-init.sql:/docker-entrypoint-initdb.d/10-seed.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U magic -d magic_test"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:24.8-alpine
+    container_name: magic-test-clickhouse
+    environment:
+      CLICKHOUSE_DB: magic_test
+      CLICKHOUSE_USER: magic
+      CLICKHOUSE_PASSWORD: Sample_Magic_2026
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+    ports:
+      - "127.0.0.1:18123:8123"   # HTTP，后端默认走这个
+      - "127.0.0.1:19000:9000"   # native，properties 里设 clickhouseProtocol=native 时用
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+    volumes:
+      - clickhouse-data:/var/lib/clickhouse
+      - ./scripts/testdb/clickhouse-init.sql:/docker-entrypoint-initdb.d/10-seed.sql:ro
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:8123/ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+
+  # SQL Server 与 Oracle 体积大、启动慢（各约 1.5-2.5 GB、首启 1-5 分钟），
+  # 放进 heavy profile，默认 up 不会拉起。需要时显式带上：
+  #   docker compose -f docker-compose.test.yml --profile heavy up -d
+  sqlserver:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    container_name: magic-test-sqlserver
+    profiles: ["heavy"]
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: Sample_Magic_2026
+      MSSQL_PID: Developer
+    ports:
+      - "127.0.0.1:11433:1433"
+    volumes:
+      - sqlserver-data:/var/opt/mssql
+    healthcheck:
+      # 2022 镜像里工具在 /opt/mssql-tools18，且必须带 -C 才接受自签证书
+      test:
+        - "CMD-SHELL"
+        - /opt/mssql-tools18/bin/sqlcmd -S 127.0.0.1 -U sa -P "$$MSSQL_SA_PASSWORD" -C -Q "SELECT 1" -b
+      interval: 15s
+      timeout: 10s
+      retries: 20
+      start_period: 60s
+
+  oracle:
+    # gvenzl/oracle-free 是社区维护的 Oracle Database Free 镜像，
+    # 直接 docker pull 即可，不需要在官网点接受许可。
+    image: gvenzl/oracle-free:23-slim
+    container_name: magic-test-oracle
+    profiles: ["heavy"]
+    environment:
+      ORACLE_PASSWORD: Sample_Magic_2026        # SYS / SYSTEM
+      APP_USER: magic
+      APP_USER_PASSWORD: Sample_Magic_2026
+    ports:
+      - "127.0.0.1:11521:1521"
+    volumes:
+      - oracle-data:/opt/oracle/oradata
+      # 该镜像会以 APP_USER 身份连 FREEPDB1 执行这里的 .sql
+      - ./scripts/testdb/oracle-init.sql:/container-entrypoint-initdb.d/10-seed.sql:ro
+    healthcheck:
+      test: ["CMD", "healthcheck.sh"]
+      interval: 15s
+      timeout: 10s
+      retries: 40
+      start_period: 90s
+
+volumes:
+  mysql-data:
+  mariadb-data:
+  postgres-data:
+  clickhouse-data:
+  sqlserver-data:
+  oracle-data:

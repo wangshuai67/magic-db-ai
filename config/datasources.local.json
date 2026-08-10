@@ -1,0 +1,75 @@
+{
+  "host": "127.0.0.1",
+  "notes": [
+    "docker-compose.test.yml 拉起的本地测试容器清单，供 tests/12_multi_db 自动导入。",
+    "这里的地址都是回环地址，口令是一次性容器口令，和 compose 文件里写的一致。",
+    "mysql / mariadb / postgres / clickhouse 属默认 profile，up -d 就有。",
+    "sqlserver / oracle 在 heavy profile：docker compose -f docker-compose.test.yml --profile heavy up -d",
+    "SQL Server 起来后还要跑一次 scripts/testdb/seed-sqlserver.ps1（mssql 镜像没有 initdb 目录）。"
+  ],
+  "databases": [
+    {
+      "name": "local-mysql",
+      "dbType": "MySQL",
+      "host": "127.0.0.1",
+      "port": 13306,
+      "databaseName": "magic_test",
+      "username": "magic",
+      "password": "Sample_Magic_2026",
+      "environment": "dev"
+    },
+    {
+      "name": "local-mariadb",
+      "dbType": "MariaDB",
+      "host": "127.0.0.1",
+      "port": 13307,
+      "databaseName": "magic_test",
+      "username": "magic",
+      "password": "Sample_Magic_2026",
+      "environment": "dev"
+    },
+    {
+      "name": "local-postgresql",
+      "dbType": "PostgreSQL",
+      "host": "127.0.0.1",
+      "port": 15432,
+      "databaseName": "magic_test",
+      "username": "magic",
+      "password": "Sample_Magic_2026",
+      "environment": "dev"
+    },
+    {
+      "name": "local-clickhouse",
+      "dbType": "ClickHouse",
+      "host": "127.0.0.1",
+      "port": 18123,
+      "databaseName": "magic_test",
+      "username": "magic",
+      "password": "Sample_Magic_2026",
+      "environment": "dev"
+    },
+    {
+      "name": "local-sqlserver",
+      "dbType": "SQLServer",
+      "host": "127.0.0.1",
+      "port": 11433,
+      "databaseName": "magic_test",
+      "username": "sa",
+      "password": "Sample_Magic_2026",
+      "environment": "dev"
+    },
+    {
+      "name": "local-oracle",
+      "dbType": "Oracle",
+      "host": "127.0.0.1",
+      "port": 11521,
+      "databaseName": "FREEPDB1",
+      "username": "magic",
+      "password": "Sample_Magic_2026",
+      "environment": "dev",
+      "properties": {
+        "serviceName": "FREEPDB1"
+      }
+    }
+  ]
+}

@@ -29,13 +29,23 @@
       "scripts/start-backend.sh",
       "scripts/start-frontend.ps1",
       "scripts/start-frontend.sh",
+      "scripts/test-all.ps1",
+      "scripts/test-all.sh",
+      "docker-compose.test.yml",
+      "config/python-local.env",
+      "config/datasources.local.json",
       "docs/运行数据目录外置开发说明.md",
-      "docs/开发启动说明.md"
+      "docs/开发启动说明.md",
+      "docs/本地测试环境搭建.md"
     ],
     "directories": [
       "magic-sql-ai-client/electron",
       "magic-sql-ai-client/src",
-      "magic-sql-ai-server/src/main"
+      "magic-sql-ai-client/tests",
+      "magic-sql-ai-server/src/main",
+      "magic-sql-ai-server/src/test",
+      "scripts/testdb",
+      "tests"
     ]
   },
   "deny": {
@@ -62,8 +72,8 @@
       "coverage",
       "logs",
       "backups",
-      "__pycache__",
-      "__tests__"
+      "bugs",
+      "__pycache__"
     ],
     "pathPrefixes": [
       "data",
@@ -75,16 +85,14 @@
       "magic-sql-ai-client/jre",
       "magic-sql-ai-client/jre-",
       "magic-sql-ai-client/scripts",
-      "magic-sql-ai-client/tests",
       "magic-sql-ai-server/backups",
       "magic-sql-ai-server/data",
       "magic-sql-ai-server/data-test",
       "magic-sql-ai-server/drivers",
       "magic-sql-ai-server/logs",
-      "magic-sql-ai-server/src/test",
       "official-site",
       "scripts/tests",
-      "tests"
+      "tests/13_ai_assistant/results"
     ],
     "exactPaths": [
       "magic-sql-ai-client/playwright.local-chrome.config.ts",
@@ -104,10 +112,53 @@
       "magic-sql-ai-client/src/assets/font/iconfont.woff",
       "magic-sql-ai-client/src/assets/font/iconfont.woff2",
       "magic-sql-ai-server/src/test/java/com/magicsqlai/kafka/KafkaSingleNodeIntegrationTest.java",
+      "magic-sql-ai-server/src/test/java/com/magicsqlai/kafka/KafkaSingleNodeIntegrationTestConfigurationTest.java",
       "magic-sql-ai-server/src/test/java/com/magicsqlai/service/impl/ImportServiceImplNavicatSshTest.java",
       "magic-sql-ai-server/src/test/resources/kafka-it-hosts",
       "magic-sql-ai-server/src/test/resources/test-navicat-ssh.ncx",
-      "magic-sql-ai-server/src/test/resources/test-navicat.ncx"
+      "magic-sql-ai-server/src/test/resources/test-navicat.ncx",
+      "magic-sql-ai-client/src/__tests__/chinese-test-databases.spec.ts",
+      "magic-sql-ai-client/src/__tests__/e2e-database-config-safety.spec.ts",
+      "magic-sql-ai-client/src/__tests__/e2e-error-gate-allowlist.spec.ts",
+      "magic-sql-ai-client/src/__tests__/benchmark-core/fixtures.spec.ts",
+      "magic-sql-ai-client/src/__tests__/benchmark-core/report.spec.ts",
+      "magic-sql-ai-client/src/__tests__/benchmark-core/runner.spec.ts",
+      "magic-sql-ai-client/src/__tests__/benchmark-core/statistics.spec.ts",
+      "magic-sql-ai-client/src/__tests__/benchmark-core/thresholds.spec.ts",
+      "magic-sql-ai-client/src/__tests__/electron/installed-electron-ui-legibility.spec.ts",
+      "magic-sql-ai-client/src/__tests__/electron/jre-manifest.spec.ts",
+      "magic-sql-ai-client/src/__tests__/electron/jre-recipe.spec.ts",
+      "magic-sql-ai-client/src/__tests__/electron/jre-zip-extract.spec.ts",
+      "magic-sql-ai-client/src/__tests__/electron/linux-package-verifier.spec.ts",
+      "magic-sql-ai-client/src/__tests__/electron/package-jre-guard.spec.ts",
+      "magic-sql-ai-client/src/__tests__/installer-default-directory.spec.ts",
+      "magic-sql-ai-client/src/__tests__/macReleaseLinks.spec.ts",
+      "magic-sql-ai-client/src/__tests__/windows-portable-release.spec.ts",
+      "magic-sql-ai-client/src/__tests__/workbench/sql-syntax/corpus-smoke.spec.ts",
+      "magic-sql-ai-client/tests/unit/cleanup-helpers.spec.ts",
+      "magic-sql-ai-client/tests/unit/e2eIsolation.test.ts",
+      "magic-sql-ai-client/tests/unit/installedElectronSmoke.test.ts",
+      "magic-sql-ai-client/tests/unit/real-e2e-infrastructure.spec.ts",
+      "magic-sql-ai-client/tests/unit/userJourneyCoverage.test.ts",
+      "tests/config_home.py",
+      "tests/test_mysql_full.py",
+      "tests/test3333.py",
+      "tests/dedup_check.py",
+      "tests/inventory_sql_only.py",
+      "tests/scan_chunk.py",
+      "tests/scan_reachable.py",
+      "tests/smoke_installed_app.py",
+      "tests/cleanup_leaked_e2e_objects.py",
+      "tests/data/README.md",
+      "tests/data/ai_config.json",
+      "tests/data/connections.json",
+      "tests/data/test_databases.json",
+      "tests/data/test_databases_home.json",
+      "tests/data/comprehensive_test_report_20260424_124639.json",
+      "tests/audit_object_coverage.ps1",
+      "tests/inventory.json",
+      "tests/inventory_objects.ps1",
+      "tests/scan_reachable.json"
     ],
     "fileNames": [
       "AGENTS.md",
@@ -120,8 +171,6 @@
     ],
     "fileNamePatterns": [
       "*.pid",
-      "*.spec.*",
-      "*.test.*",
       "hs_err_pid*",
       "replay_pid*",
       "Magic-DB-AI-Setup-*",
@@ -174,14 +223,24 @@
       "magic-sql-ai-client/electron/*.spec.*",
       "magic-sql-ai-client/electron/*release*",
       "magic-sql-ai-client/electron/*publish*",
-      "magic-sql-ai-client/electron/*upload*"
+      "magic-sql-ai-client/electron/*upload*",
+      "tests/diag*.py",
+      "tests/probe_*.py",
+      "tests/mcp_*.ps1",
+      "tests/data/snapshot_*",
+      "tests/data/ui_*",
+      "tests/data/*_SUMMARY.md",
+      "tests/data/test_report_*.md",
+      "tests/data/*.png",
+      "tests/data/*.db",
+      "tests/*/reports/*",
+      "tests/*/*_report_*.md"
     ]
   },
   "verify": {
     "requiredPaths": [
       "LICENSE",
       "README.md",
-      "README_EN.md",
       "CONTRIBUTING.md",
       "SECURITY.md",
       "THIRD_PARTY_NOTICES.md",
@@ -201,8 +260,17 @@
       "scripts/start-backend.sh",
       "scripts/start-frontend.ps1",
       "scripts/start-frontend.sh",
+      "scripts/test-all.ps1",
+      "scripts/test-all.sh",
+      "magic-sql-ai-server/src/test",
+      "magic-sql-ai-client/tests",
+      "tests/run_all.py",
+      "docker-compose.test.yml",
+      "config/python-local.env",
+      "config/datasources.local.json",
       "docs/运行数据目录外置开发说明.md",
-      "docs/开发启动说明.md"
+      "docs/开发启动说明.md",
+      "docs/本地测试环境搭建.md"
     ],
     "allowedTopLevel": [
       ".gitignore",
@@ -214,10 +282,13 @@
       "SECURITY.md",
       "THIRD_PARTY_NOTICES.md",
       "PUBLIC_SNAPSHOT_MANIFEST.json",
+      "docker-compose.test.yml",
+      "config",
       "docs",
       "magic-sql-ai-client",
       "magic-sql-ai-server",
-      "scripts"
+      "scripts",
+      "tests"
     ],
     "textExtensions": [
       ".bat",
@@ -253,6 +324,188 @@
     "internalTermExemptPaths": [
       "scripts/public-snapshot-manifest.json",
       "scripts/verify-public-snapshot.mjs"
+    ],
+    "reviewedTestFindingExemptions": [
+      {
+            "path": "docker-compose.test.yml",
+            "codes": ["secret-assignment"],
+            "reason": "Throwaway credentials for localhost-only test containers; no real system accepts them"
+      },
+      {
+            "path": "magic-sql-ai-client/src/stores/session.spec.ts",
+            "codes": ["secret-assignment"],
+            "reason": "Fabricated test fixtures for redaction validation"
+      },
+      {
+            "path": "magic-sql-ai-client/src/utils/fileDownload.test.ts",
+            "codes": ["windows-absolute-path"],
+            "reason": "Fabricated test fixtures for redaction validation"
+      },
+      {
+            "path": "magic-sql-ai-client/src/utils/fileRequest.test.ts",
+            "codes": ["windows-absolute-path"],
+            "reason": "Fabricated test fixtures for redaction validation"
+      },
+      {
+            "path": "magic-sql-ai-client/src/utils/__tests__/jdbcUrlParser.spec.ts",
+            "codes": ["windows-absolute-path"],
+            "reason": "Fabricated test fixtures for redaction validation"
+      },
+      {
+            "path": "magic-sql-ai-client/src/__tests__/benchmark-core/runner.spec.ts",
+            "codes": ["windows-absolute-path"],
+            "reason": "Fabricated test fixtures for redaction validation"
+      },
+      {
+            "path": "magic-sql-ai-client/src/__tests__/connections-ssh-profile.spec.ts",
+            "codes": ["secret-assignment"],
+            "reason": "Fabricated test fixtures for redaction validation"
+      },
+      {
+            "path": "magic-sql-ai-client/src/__tests__/electron/diagnostic-logging.spec.ts",
+            "codes": ["secret-token", "windows-absolute-path"],
+            "reason": "Fabricated test fixtures for redaction validation"
+      },
+      {
+            "path": "magic-sql-ai-client/src/__tests__/electron/jre-manifest.spec.ts",
+            "codes": ["windows-absolute-path"],
+            "reason": "Fabricated test fixtures for redaction validation"
+      },
+      {
+            "path": "magic-sql-ai-client/src/__tests__/electron/jre-zip-extract.spec.ts",
+            "codes": ["windows-absolute-path"],
+            "reason": "Fabricated test fixtures for redaction validation"
+      },
+      {
+            "path": "magic-sql-ai-client/src/__tests__/electron/mcp-connect-ipc.spec.ts",
+            "codes": ["secret-assignment"],
+            "reason": "Fabricated test fixtures for redaction validation"
+      },
+      {
+            "path": "magic-sql-ai-client/src/__tests__/electron/mcp-connect-runner.spec.ts",
+            "codes": ["secret-token"],
+            "reason": "Fabricated test fixtures for redaction validation"
+      },
+      {
+            "path": "magic-sql-ai-client/src/__tests__/electron/mcp-connect.spec.ts",
+            "codes": ["windows-absolute-path"],
+            "reason": "Fabricated test fixtures for redaction validation"
+      },
+      {
+            "path": "magic-sql-ai-client/src/__tests__/electron/mcp-endpoint-file.spec.ts",
+            "codes": ["windows-absolute-path"],
+            "reason": "Fabricated test fixtures for redaction validation"
+      },
+      {
+            "path": "magic-sql-ai-client/src/__tests__/electron/mcp-stdio-bridge.spec.ts",
+            "codes": ["secret-assignment", "windows-absolute-path"],
+            "reason": "Fabricated test fixtures for redaction validation"
+      },
+      {
+            "path": "magic-sql-ai-client/src/__tests__/electron/native-diagnostics.spec.ts",
+            "codes": ["secret-assignment"],
+            "reason": "Fabricated test fixtures for redaction validation"
+      },
+      {
+            "path": "magic-sql-ai-client/src/__tests__/electron/windows-renderer-runtime.spec.ts",
+            "codes": ["windows-absolute-path"],
+            "reason": "Fabricated test fixtures for redaction validation"
+      },
+      {
+            "path": "magic-sql-ai-client/src/__tests__/file-download-save-text.spec.ts",
+            "codes": ["windows-absolute-path"],
+            "reason": "Fabricated test fixtures for redaction validation"
+      },
+      {
+            "path": "magic-sql-ai-client/src/__tests__/mcp-client-config.spec.ts",
+            "codes": ["windows-absolute-path"],
+            "reason": "Fabricated test fixtures for redaction validation"
+      },
+      {
+            "path": "magic-sql-ai-client/src/__tests__/mcp-endpoint.spec.ts",
+            "codes": ["windows-absolute-path"],
+            "reason": "Fabricated test fixtures for redaction validation"
+      },
+      {
+            "path": "magic-sql-ai-client/src/__tests__/mcp-runtime-info.spec.ts",
+            "codes": ["windows-absolute-path"],
+            "reason": "Fabricated test fixtures for redaction validation"
+      },
+      {
+            "path": "magic-sql-ai-client/src/__tests__/mcp-transport-selection.spec.ts",
+            "codes": ["windows-absolute-path"],
+            "reason": "Fabricated test fixtures for redaction validation"
+      },
+      {
+            "path": "magic-sql-ai-client/src/__tests__/network-proxy-settings.spec.ts",
+            "codes": ["secret-assignment"],
+            "reason": "Fabricated test fixtures for redaction validation"
+      },
+      {
+            "path": "magic-sql-ai-client/src/__tests__/notifications/download-notifications.spec.ts",
+            "codes": ["windows-absolute-path"],
+            "reason": "Fabricated test fixtures for redaction validation"
+      },
+      {
+            "path": "magic-sql-ai-client/src/__tests__/ssh-profile-api.spec.ts",
+            "codes": ["private-key"],
+            "reason": "Fabricated test fixtures for redaction validation"
+      },
+      {
+            "path": "magic-sql-ai-client/src/__tests__/ssh-profile-manager.spec.ts",
+            "codes": ["secret-assignment"],
+            "reason": "Fabricated test fixtures for redaction validation"
+      },
+      {
+            "path": "magic-sql-ai-client/src/__tests__/workbench/ai-chat-main-ui.spec.ts",
+            "codes": ["secret-assignment"],
+            "reason": "Fabricated test fixtures for redaction validation"
+      },
+      {
+            "path": "magic-sql-ai-client/src/__tests__/workbench/ai-session-persistence.spec.ts",
+            "codes": ["secret-assignment", "secret-token"],
+            "reason": "Fabricated test fixtures for redaction validation"
+      },
+      {
+            "path": "magic-sql-ai-client/tests/unit/installedElectronSmoke.test.ts",
+            "codes": ["windows-absolute-path"],
+            "reason": "Fabricated test fixtures for redaction validation"
+      },
+      {
+            "path": "magic-sql-ai-server/src/test/java/com/magicsqlai/enums/DbTypeEnumTest.java",
+            "codes": ["windows-absolute-path"],
+            "reason": "Fabricated test fixtures for redaction validation"
+      },
+      {
+            "path": "magic-sql-ai-server/src/test/java/com/magicsqlai/service/agent/AiAgentRuntimeServiceTest.java",
+            "codes": ["secret-token"],
+            "reason": "Fabricated test fixtures for redaction validation"
+      },
+      {
+            "path": "magic-sql-ai-server/src/test/java/com/magicsqlai/service/impl/DataSourceServiceImplTest.java",
+            "codes": ["private-key"],
+            "reason": "Fabricated test fixtures for redaction validation"
+      },
+      {
+            "path": "magic-sql-ai-server/src/test/java/com/magicsqlai/service/impl/SystemProxyServiceImplTest.java",
+            "codes": ["credential-url"],
+            "reason": "Fabricated test fixtures for redaction validation"
+      },
+      {
+            "path": "magic-sql-ai-server/src/test/java/com/magicsqlai/service/tool/AiToolRegistryTest.java",
+            "codes": ["secret-token"],
+            "reason": "Fabricated test fixtures for redaction validation"
+      },
+      {
+            "path": "magic-sql-ai-server/src/test/java/com/magicsqlai/service/tool/AiToolSanitizerTest.java",
+            "codes": ["credential-url", "private-key"],
+            "reason": "Fabricated test fixtures for redaction validation"
+      },
+      {
+            "path": "magic-sql-ai-server/src/test/resources/application-test.yml",
+            "codes": ["secret-assignment"],
+            "reason": "Fabricated test fixtures for redaction validation"
+      }
     ]
   }
 }
