@@ -24,40 +24,6 @@ else
   runtime_root="${HOME}/.magic-sql-ai/dev"
 fi
 
-# Optional private environment overlay. The public repository never contains
-# secrets; when a private root is configured, KEY=VALUE lines from
-# <privateRoot>/config/backend.env are loaded into this process. Existing
-# environment variables always win, so an explicit export or CI secret is
-# never overwritten by the file.
-if [[ -n "${MAGIC_DB_PRIVATE_ROOT:-}" && -f "$MAGIC_DB_PRIVATE_ROOT/config/backend.env" ]]; then
-  loaded_keys=""
-  while IFS= read -r raw_line || [[ -n "$raw_line" ]]; do
-    entry="${raw_line#"${raw_line%%[![:space:]]*}"}"
-    entry="${entry%"${entry##*[![:space:]]}"}"
-    [[ -z "$entry" || "$entry" == '#'* ]] && continue
-    [[ "$entry" != *=* ]] && continue
-    env_key="${entry%%=*}"
-    env_value="${entry#*=}"
-    env_key="${env_key%"${env_key##*[![:space:]]}"}"
-    env_value="${env_value#"${env_value%%[![:space:]]*}"}"
-    env_value="${env_value%"${env_value##*[![:space:]]}"}"
-    [[ "$env_key" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
-    if [[ ${#env_value} -ge 2 ]]; then
-      if [[ "$env_value" == '"'*'"' || "$env_value" == "'"*"'" ]]; then
-        env_value="${env_value:1:${#env_value}-2}"
-      fi
-    fi
-    [[ -z "$env_value" ]] && continue
-    [[ -n "${!env_key:-}" ]] && continue
-    export "$env_key=$env_value"
-    loaded_keys="${loaded_keys:+$loaded_keys, }$env_key"
-  done < "$MAGIC_DB_PRIVATE_ROOT/config/backend.env"
-  if [[ -n "$loaded_keys" ]]; then
-    printf 'Private backend.env: loaded variable(s) (%s); values hidden.\n' "$loaded_keys"
-  fi
-  unset loaded_keys raw_line entry env_key env_value
-fi
-
 data_dir="$runtime_root/server-data"
 log_dir="$runtime_root/logs"
 backup_dir="$runtime_root/backups"

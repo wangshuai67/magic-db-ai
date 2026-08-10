@@ -21,38 +21,6 @@ if ([string]::IsNullOrWhiteSpace($privateRoot)) {
     $runtimeRoot = Join-Path $privateRoot 'runtime'
 }
 
-# Optional private environment overlay. The public repository never contains
-# secrets; when a private root is configured, KEY=VALUE lines from
-# <privateRoot>/config/backend.env are loaded into this process. Existing
-# process environment variables always win, so an explicit shell export or
-# CI secret is never overwritten by the file.
-if (-not [string]::IsNullOrWhiteSpace($privateRoot)) {
-    $backendEnvFile = Join-Path $privateRoot 'config/backend.env'
-    if (Test-Path $backendEnvFile -PathType Leaf) {
-        $loadedKeys = New-Object Collections.Generic.List[string]
-        foreach ($line in [IO.File]::ReadAllLines($backendEnvFile)) {
-            $entry = $line.Trim()
-            if ($entry.Length -eq 0 -or $entry.StartsWith('#')) { continue }
-            $separator = $entry.IndexOf('=')
-            if ($separator -lt 1) { continue }
-            $key = $entry.Substring(0, $separator).Trim()
-            $value = $entry.Substring($separator + 1).Trim()
-            if ($value.Length -ge 2 -and (
-                    ($value.StartsWith('"') -and $value.EndsWith('"')) -or
-                    ($value.StartsWith("'") -and $value.EndsWith("'")))) {
-                $value = $value.Substring(1, $value.Length - 2)
-            }
-            if ($value.Length -eq 0) { continue }
-            if (-not [string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($key))) { continue }
-            Set-Item -Path ("env:{0}" -f $key) -Value $value
-            $loadedKeys.Add($key) | Out-Null
-        }
-        if ($loadedKeys.Count -gt 0) {
-            Write-Output ("Private backend.env: loaded {0} variable(s) ({1}); values hidden." -f $loadedKeys.Count, ($loadedKeys -join ', '))
-        }
-    }
-}
-
 $directories = [ordered]@{
     Data = Join-Path $runtimeRoot 'server-data'
     Logs = Join-Path $runtimeRoot 'logs'
