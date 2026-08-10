@@ -32,13 +32,14 @@
       "scripts/test-all.ps1",
       "scripts/test-all.sh",
       "scripts/package-public.sh",
-      "magic-sql-ai-client/scripts/version-bump.mjs",
+      "scripts/version-bump.mjs",
       "docker-compose.test.yml",
       "config/python-local.env",
       "config/datasources.local.json",
       "docs/运行数据目录外置开发说明.md",
       "docs/开发启动说明.md",
-      "docs/本地测试环境搭建.md"
+      "docs/本地测试环境搭建.md",
+      "docs/PACKAGING.md"
     ],
     "directories": [
       "magic-sql-ai-client/electron",

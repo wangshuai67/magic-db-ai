@@ -1,7 +1,8 @@
 [CmdletBinding(SupportsShouldProcess = $true, ConfirmImpact = 'Medium')]
 param(
   [string]$Destination,
-  [string]$SourceRoot
+  [string]$SourceRoot,
+  [switch]$AssertGitParity
 )
 
 $ErrorActionPreference = 'Stop'
@@ -152,6 +153,7 @@ function Get-GitSnapshotCandidates {
 
 $gitCandidates = @(Get-GitSnapshotCandidates)
 $selectedByPath = @{}
+$excludedPaths = New-Object System.Collections.Generic.List[string]
 foreach ($gitRelativePath in $gitCandidates) {
   $candidatePath = [string]$gitRelativePath
   if ([string]::IsNullOrWhiteSpace($candidatePath) -or [System.IO.Path]::IsPathRooted($candidatePath)) { continue }
@@ -161,8 +163,8 @@ foreach ($gitRelativePath in $gitCandidates) {
   if (($file.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
 
   $relativePath = Convert-ToSnapshotPath -FullPath $file.FullName
-  if (-not (Test-SnapshotAllowed -RelativePath $relativePath)) { continue }
-  if (Test-SnapshotDenied -RelativePath $relativePath) { continue }
+  if (-not (Test-SnapshotAllowed -RelativePath $relativePath)) { $excludedPaths.Add($relativePath); continue }
+  if (Test-SnapshotDenied -RelativePath $relativePath) { $excludedPaths.Add($relativePath); continue }
   $selectedByPath[$relativePath.ToLowerInvariant()] = [pscustomobject]@{
     RelativePath = $relativePath
     FullName = $file.FullName
@@ -176,6 +178,34 @@ if ($selectedFiles.Count -eq 0) {
 }
 $totalBytes = ($selectedFiles | Measure-Object -Property Length -Sum).Sum
 if ($null -eq $totalBytes) { $totalBytes = 0 }
+
+# When the source root is itself the public repository, Git contents must equal
+# snapshot contents. The snapshot policy only filters which files get copied; it
+# cannot stop 'git push' from publishing a tracked file. Any drift means a file
+# bypasses the publication gate and reaches the public remote unverified.
+# NOTE: keep this file ASCII-only - it has no BOM, so PowerShell 5.1 would
+# misparse non-ASCII bytes as ANSI.
+if ($AssertGitParity) {
+  # The summary file is generated into the snapshot after the copy, so it is an
+  # output rather than a snapshot input. Tracking it in Git is expected.
+  $summaryRelative = ([string]$policy.summaryFile).Replace('\', '/').TrimStart('/').ToLowerInvariant()
+  $unexpected = @($excludedPaths | Where-Object { $_.ToLowerInvariant() -ne $summaryRelative })
+} else {
+  $unexpected = @()
+}
+if ($unexpected.Count -gt 0) {
+  $excludedPaths = $unexpected
+  $preview = @($excludedPaths | Sort-Object | Select-Object -First 20)
+  $message = @(
+    "Git/snapshot parity check failed: $($excludedPaths.Count) Git-tracked file(s) are excluded from the snapshot.",
+    'These files never reach the verifier, yet git push would publish them.',
+    'Fix by removing them from Git or adding them to the snapshot policy allow-list:'
+  ) + ($preview | ForEach-Object { "  $_" })
+  if ($excludedPaths.Count -gt $preview.Count) {
+    $message += "  ... and $($excludedPaths.Count - $preview.Count) more"
+  }
+  throw ($message -join [Environment]::NewLine)
+}
 
 $operation = "Create public snapshot with $($selectedFiles.Count) files ($totalBytes bytes)"
 if (-not $PSCmdlet.ShouldProcess($destinationRoot, $operation)) {

@@ -12,7 +12,10 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const pkgPath = resolve(dirname(fileURLToPath(import.meta.url)), '../package.json')
+const pkgPath = resolve(
+  dirname(fileURLToPath(import.meta.url)),
+  '../magic-sql-ai-client/package.json'
+)
 const raw = readFileSync(pkgPath, 'utf-8')
 const versionMatch = /"version":\s*"([^"]*)"/.exec(raw)
 if (!versionMatch) {

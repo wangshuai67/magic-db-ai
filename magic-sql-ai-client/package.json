@@ -1,6 +1,6 @@
 {
   "name": "magic-sql-ai-client",
-  "version": "2026.8.601",
+  "version": "2026.8.1001",
   "private": true,
   "description": "MagicDB Studio - AI-powered database management tool",
   "author": "MagicDB Studio",
@@ -36,7 +36,7 @@
     "test:e2e:official-screenshots:tools": "npx playwright test --config=playwright.official-screenshots.config.ts 04-data-tools 05-structure-tools 06-ops-tools",
     "electron:dev": "concurrently \"vite\" \"wait-on http://localhost:3000 && electron .\"",
     "stage:backend": "node electron/stage-backend-jar.cjs",
-    "version:bump": "node scripts/version-bump.mjs",
+    "version:bump": "node ../scripts/version-bump.mjs",
     "jre:fetch": "node scripts/fetch-jre.mjs",
     "jre:build": "node scripts/build-jre.mjs",
     "jre:probe": "node scripts/probe-jre.mjs",
