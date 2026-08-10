@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="https://magic-db.ssssssss.org/assets/logo.png" width="96" alt="MagicDB Studio" />
+<img src="docs/images/readme/logo.png" width="96" alt="MagicDB Studio" />
 
 # MagicDB Studio
 
@@ -24,7 +24,7 @@
 **[📖 Docs](https://magic-db.ssssssss.org/docs.html)** ·
 **[📝 Changelog](CHANGELOG.md)**
 
-<img src="https://magic-db.ssssssss.org/screenshots/02-workbench/workbench-overview.png" alt="MagicDB Studio workbench" width="880" />
+<img src="docs/images/readme/workbench-overview.png" alt="MagicDB Studio workbench" width="880" />
 
 </div>
 
@@ -77,7 +77,7 @@ Unlike the common approach of bolting a chat box onto a sidebar, AI in MagicDB S
 
 ### 1. AI Collaboration: You Describe the Intent, It Delivers
 
-<img src="https://magic-db.ssssssss.org/screenshots/10-website/ai-qa-sql-result.png" alt="AI data Q&A" width="820" />
+<img src="docs/images/readme/ai-panel-open.png" alt="AI data Q&A" width="820" />
 
 **Fully wired capabilities** (real model calls, not placeholders):
 
@@ -110,7 +110,7 @@ Unlike the common approach of bolting a chat box onto a sidebar, AI in MagicDB S
 
 ### 2. SQL Workbench: IDE-Grade Editing
 
-<img src="https://magic-db.ssssssss.org/screenshots/02-workbench/object-tree-expanded.png" alt="Object tree" width="820" />
+<img src="docs/images/readme/object-tree-expanded.png" alt="Object tree" width="820" />
 
 - **Parallel tabs**: up to 20, each with its own SQL, connection, and undo stack
 - **Smart editing**: syntax highlighting, schema-aware completion from real table and column names, formatting, syntax validation, snippets
@@ -132,7 +132,7 @@ Unlike the common approach of bolting a chat box onto a sidebar, AI in MagicDB S
 
 ### 4. Data Tools
 
-<img src="https://magic-db.ssssssss.org/screenshots/04-data-tools/data-sync.png" alt="Data sync" width="820" />
+<img src="docs/images/readme/data-sync.png" alt="Data sync" width="820" />
 
 | Tool | What it does |
 | --- | --- |
@@ -145,7 +145,7 @@ Unlike the common approach of bolting a chat box onto a sidebar, AI in MagicDB S
 
 ### 5. Schema Tools
 
-<img src="https://magic-db.ssssssss.org/screenshots/05-structure-tools/er-diagram.png" alt="ER diagram" width="820" />
+<img src="docs/images/readme/er-diagram.png" alt="ER diagram" width="820" />
 
 - **Schema compare**: full cross-database table diffs down to columns and indexes, with generated ALTER / CREATE / DROP sync SQL
 - **ER diagram**: auto-laid-out relationship view for a quick read on how tables are distributed
@@ -155,7 +155,7 @@ Unlike the common approach of bolting a chat box onto a sidebar, AI in MagicDB S
 
 ### 6. Operations and Diagnostics
 
-<img src="https://magic-db.ssssssss.org/screenshots/06-ops-tools/server-monitor.png" alt="Server monitor" width="820" />
+<img src="docs/images/readme/server-monitor.png" alt="Server monitor" width="820" />
 
 - **Server monitor**: connection count, QPS, buffer pool and other status metrics; process list with kill; server variables; auto-refresh at 5s/10s/30s
 - **Slow query analysis**: slow query list with execution time and rows scanned
@@ -179,13 +179,13 @@ Assessment reports separate two classes of finding: **version capability** and *
 
 ### 8. MCP Server: Hand Your Databases to Any AI Client
 
-<img src="https://magic-db.ssssssss.org/screenshots/10-website/settings-mcp-service.png" alt="MCP server settings" width="820" />
+<img src="docs/images/readme/settings-mcp-service.png" alt="MCP server settings" width="820" />
 
 A built-in **Model Context Protocol server**. Enable it in settings and MCP clients like Claude Desktop or Cursor can use your already-configured data sources as tools — inspecting schemas, running queries, reading metadata — with no glue code of your own. Tool-level access control, origin policy checks, and protocol version negotiation are all in place.
 
 ### 9. Connection Management
 
-<img src="https://magic-db.ssssssss.org/screenshots/01-connection/connection-center-overview.png" alt="Connection center" width="820" />
+<img src="docs/images/readme/connection-center-overview.png" alt="Connection center" width="820" />
 
 - **Connection CRUD**: 37 types; passwords encrypted with AES-256-GCM at rest and masked on read; test connectivity before or after saving (5-second timeout)
 - **Migrating from another client**: import from Navicat (`.ncx`), DBeaver (project JSON), or DataGrip (paste JSON)
@@ -197,7 +197,7 @@ A built-in **Model Context Protocol server**. Enable it in settings and MCP clie
 
 ### 10. Settings and Personalization
 
-<img src="https://magic-db.ssssssss.org/screenshots/10-website/settings-appearance.png" alt="Appearance settings" width="820" />
+<img src="docs/images/readme/settings-appearance.png" alt="Appearance settings" width="820" />
 
 - **Appearance**: dark, light, or follow system; font size 12–16px
 - **Interface language**: English and Simplified Chinese
@@ -224,7 +224,7 @@ Dameng (DM) · Kingbase · KingbaseES · GBase 8a · GBase 8s · OceanBase · Oc
 **NoSQL and Messaging**
 Redis (key scanning, command execution) · MongoDB (native collection and document operations) · Kafka (topic management, produce/consume, consumer group offsets)
 
-<img src="https://magic-db.ssssssss.org/screenshots/09-nosql/redis-key-detail.png" alt="Redis support" width="820" />
+<img src="docs/images/readme/redis-key-detail.png" alt="Redis support" width="820" />
 
 > **On how to read that number** — we'd rather be precise: **11 categories are E2E-verified** in the shipped build; **34 JDBC templates are extensible** through the driver center; specialized capabilities like Kafka are experimental and need per-environment verification. Please don't collapse the three tiers into a single figure.
 
@@ -234,15 +234,15 @@ Redis (key scanning, command execution) · MongoDB (native collection and docume
 
 | AI SQL generation | Ask your data |
 | --- | --- |
-| <img src="https://magic-db.ssssssss.org/screenshots/03-ai-assistant/ai-generate-sql.png" alt="AI SQL generation" width="420" /> | <img src="https://magic-db.ssssssss.org/screenshots/10-website/ai-qa-interface.png" alt="Ask your data interface" width="420" /> |
+| <img src="docs/images/readme/ai-generate-sql.png" alt="AI SQL generation" width="420" /> | <img src="docs/images/readme/ai-panel-open.png" alt="Ask your data interface" width="420" /> |
 
 | Data generator | SQL snippets |
 | --- | --- |
-| <img src="https://magic-db.ssssssss.org/screenshots/04-data-tools/data-generator.png" alt="Data generator" width="420" /> | <img src="https://magic-db.ssssssss.org/screenshots/06-ops-tools/sql-snippets.png" alt="SQL snippets" width="420" /> |
+| <img src="docs/images/readme/data-generator.png" alt="Data generator" width="420" /> | <img src="docs/images/readme/sql-snippets.png" alt="SQL snippets" width="420" /> |
 
 | Execution history | Safety guard |
 | --- | --- |
-| <img src="https://magic-db.ssssssss.org/screenshots/07-history-and-settings/sql-history.png" alt="SQL execution history" width="420" /> | <img src="https://magic-db.ssssssss.org/screenshots/07-history-and-settings/sql-safety.png" alt="SQL safety guard" width="420" /> |
+| <img src="docs/images/readme/sql-history.png" alt="SQL execution history" width="420" /> | <img src="docs/images/readme/sql-safety.png" alt="SQL safety guard" width="420" /> |
 
 More real screenshots on the **[website](https://magic-db.ssssssss.org)**.
 
