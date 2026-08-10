@@ -49,6 +49,11 @@ magic-sql-ai-server/data/
 data/
 bug截图/
 
+# Local development secrets and runtime overlays
+/magic-sql-ai-server/.dev-secret
+/.runtime/
+magic-sql-ai-server/.runtime/
+
 # Backups
 magic-sql-ai-server/backups/
 
@@ -94,7 +99,11 @@ magic-sql-ai-client/*debug*.png
 magic-sql-ai-client/tool-center-encoding-*.png
 magic-sql-ai-client/e2e/kafka-ui-create-result.png
 
-# Local E2E environment variables (real credentials)
+# Local environment variables (real credentials)
+/.env
+/.env.local
+/.env.production
+/.env.*.local
 magic-sql-ai-client/.env.local
 magic-sql-ai-client/.env
 

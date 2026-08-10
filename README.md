@@ -78,20 +78,66 @@
 
 ## 快速开始
 
-### 1. 启动后端
+### 前置要求
+
+- Node.js 20+
+- Java 17
+- Maven 3.9+
+- npm
 
 ```bash
-cd magic-sql-ai-server
-mvn spring-boot:run
+git clone https://gitee.com/ssssssss-team/magic-db-ai.git
+cd magic-db-ai
 ```
 
-后端服务将在 http://localhost:18080 启动。
+### 1. 安装前端依赖
 
-元数据持久化到 `magic-sql-ai-server/data/` 下的 H2 文件库。
+```bash
+cd magic-sql-ai-client
+npm ci
+cd ..
+```
 
-### 2. 配置 AI（可选）
+### 2. 启动后端
 
-编辑 `magic-sql-ai-server/src/main/resources/application.yml`：
+Windows PowerShell：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/start-backend.ps1
+```
+
+macOS / Linux / Git Bash：
+
+```bash
+bash scripts/start-backend.sh
+```
+
+后端默认运行在 `http://localhost:18080`。启动脚本会安全生成必需的数据源加密密钥，
+并将数据库、日志、备份、导出和驱动放在源码树外。如果仓库同级存在
+`magic-db-ai-private`，脚本会自动使用其中的本地运行数据；也可显式设置
+`MAGIC_DB_PRIVATE_ROOT`。现有 `.dev-secret` 会被迁移到私有运行目录但不会被删除，
+从而避免已有加密连接失效。
+
+### 3. 启动前端
+
+Windows PowerShell：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/start-frontend.ps1
+```
+
+macOS / Linux / Git Bash：
+
+```bash
+bash scripts/start-frontend.sh
+```
+
+前端默认运行在 `http://localhost:3000`，并将 `/api` 请求代理到后端。
+
+### 4. 配置 AI（可选）
+
+基础数据库功能不要求 AI Key。需要 AI 功能时，请通过环境变量、未跟踪的本地配置或
+应用设置页面注入真实 Key；公开文件只能保留占位值：
 
 ```yaml
 ai:
@@ -100,44 +146,45 @@ ai:
     providers:
       default:
         base-url: https://api.openai.com
-        completions-path: /v1/chat/completions
         model: gpt-4o-mini
         api-key: your-api-key
-        temperature: 0.3
 ```
 
-### 3. 启动前端
+### 5. 验证生产构建
 
 ```bash
 cd magic-sql-ai-client
-npm install
-npm run dev
+npm ci
+npm run typecheck
+npm run build
+
+cd ../magic-sql-ai-server
+mvn -DskipTests package
 ```
 
-前端服务将在 http://localhost:3000 启动，自动代理 `/api` 到后端。
+后端可执行 jar 是带 `boot` 分类器的 `target/magic-sql-ai-server-1.0.0-boot.jar`；
+不带 `-boot` 的那个是 thin jar，直接 `java -jar` 会报"没有主清单属性"。
 
-### 4. 桌面端打包
+### 6. 桌面端打包（可选）
 
 ```bash
 cd magic-sql-ai-client
-npm run electron:build
+npm run electron:build        # 需已构建好后端 jar
+npm run electron:build:full   # 连带构建后端
 ```
 
-### 5. 测试入口
+完整启动、私有覆盖层、手动启动和安全边界说明见
+[`docs/开发启动说明.md`](docs/开发启动说明.md)。运行目录映射详见
+[`docs/运行数据目录外置开发说明.md`](docs/运行数据目录外置开发说明.md)。
 
-```powershell
-# 一键运行后端单测、前端 Vitest、Python API 回归
-.\scripts\test-all.ps1
+### 关于测试代码
 
-# 仅运行 Python API 回归
-python -m tests.run_all
-
-# 前端单元测试 / E2E
-cd magic-sql-ai-client
-npm test
-$env:MAGIC_LOCAL_PASSWORD = "1234"  # 若本地账号已有密码，E2E 需要设置
-npm run test:e2e
-```
+本仓库是公开快照，**不包含测试代码**（单元测试、E2E、Python 回归均由
+`scripts/public-snapshot-manifest.json` 有意剔除），因此这里没有 `npm test` /
+`mvn test` / `python -m tests.run_all` 可跑。公开仓库的验证口径是上面第 5 步的
+构建与类型检查。测试套件与其所需的真实数据库凭据保存在私有仓库，通过
+`MAGIC_DB_PRIVATE_ROOT` 指向，详见
+[`docs/开发启动说明.md`](docs/开发启动说明.md)。
 
 ## 项目结构
 

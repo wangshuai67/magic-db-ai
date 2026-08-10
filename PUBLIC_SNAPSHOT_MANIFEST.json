@@ -1,8 +1,8 @@
-﻿{
+{
     "schemaVersion":  1,
     "policyVersion":  1,
-    "generatedAtUtc":  "2026-08-07T08:33:15.1705676Z",
-    "fileCount":  998,
-    "totalBytes":  27469335,
-    "policySha256":  "f9b0045b4fe7e61bc38e125fa9bf29b2f17cf0b90491ebfb64355a1a9d774c0a"
+    "generatedAtUtc":  "2026-08-07T10:24:31.2064585Z",
+    "fileCount":  1003,
+    "totalBytes":  27482900,
+    "policySha256":  "29ab148715317d2e69eeb86b5ddcfb1779d4936e46b278f461a46fa4d4bbb39f"
 }

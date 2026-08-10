@@ -24,7 +24,12 @@
       "scripts/public-snapshot-manifest.json",
       "scripts/create-public-snapshot.ps1",
       "scripts/verify-public-snapshot.mjs",
-      "docs/运行数据目录外置开发说明.md"
+      "scripts/start-backend.ps1",
+      "scripts/start-backend.sh",
+      "scripts/start-frontend.ps1",
+      "scripts/start-frontend.sh",
+      "docs/运行数据目录外置开发说明.md",
+      "docs/开发启动说明.md"
     ],
     "directories": [
       "magic-sql-ai-client/electron",
@@ -48,6 +53,7 @@
       ".worktrees",
       ".m2repo",
       ".data",
+      ".runtime",
       "node_modules",
       "target",
       "dist",
@@ -108,6 +114,7 @@
       ".env",
       ".env.local",
       ".env.production",
+      ".dev-secret",
       "settings.local.json"
     ],
     "fileNamePatterns": [
@@ -188,7 +195,12 @@
       "scripts/public-snapshot-manifest.json",
       "scripts/create-public-snapshot.ps1",
       "scripts/verify-public-snapshot.mjs",
-      "docs/运行数据目录外置开发说明.md"
+      "scripts/start-backend.ps1",
+      "scripts/start-backend.sh",
+      "scripts/start-frontend.ps1",
+      "scripts/start-frontend.sh",
+      "docs/运行数据目录外置开发说明.md",
+      "docs/开发启动说明.md"
     ],
     "allowedTopLevel": [
       ".gitignore",
