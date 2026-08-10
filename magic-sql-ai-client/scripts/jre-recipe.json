@@ -1,0 +1,127 @@
+{
+  "_comment": [
+    "内嵌运行时的『生产配方』唯一来源。与 jre-manifest.json 的分工：",
+    "  jre-recipe.json  = 如何『生产』运行时（源 JDK + 模块清单 + jlink flags）",
+    "  jre-manifest.json = 已『发布』到 R2 的产物（file/sha256/bytes），供 fetch-jre.mjs 下载",
+    "两者翻转时机不同：先按 recipe 在四台机器上产出并上传，全部就绪后才翻 manifest。",
+    "若把配方塞进 manifest，会出现『manifest 说 21 但 R2 上还是 17』的中间态。",
+    "",
+    "为什么配方必须入库而不是写在文档里：",
+    "  jlink 产物不是逐字节可复现的（时间戳、模块布局顺序会变），所以『四份运行时一致』",
+    "  不能靠比对 SHA 得到，只能靠『同一源 JDK 构建号 + 同一模块清单 + 同一 flags』。",
+    "  三者任一漂移，都会产出行为不同却看不出差别的运行时。配方入库 + 单测锁死，",
+    "  是让四台机器产出同构运行时的唯一手段。",
+    "",
+    "sourceJdk 为什么要逐平台记 url/sha256/bytes：",
+    "  Adoptium 各平台 GA 时间不同步。实测 2026-07-27 最新 GA jdk-21.0.12+8 只有 Linux",
+    "  两个资产，若各机器『各自装最新 21』，四份运行时会来自不同补丁位。",
+    "  jdk-21.0.11+10 是当时唯一四平台齐备的 release。",
+    "",
+    "校验和来源：Adoptium API v3 /v3/assets/release_name/eclipse/jdk-21.0.11%2B10",
+    "的 binaries[].package.checksum，2026-07-27 取得；windows/x64 已本地下载复核 MATCH。"
+  ],
+  "runtimeType": "jlink-custom",
+  "sourceJdk": {
+    "distribution": "temurin",
+    "javaVersion": "21.0.11",
+    "release": "jdk-21.0.11+10",
+    "vendor": "Eclipse Adoptium",
+    "_vendorNote": "运行时的 java.vendor 属性值（实测 Temurin 21.0.11 为 Eclipse Adoptium）。用途：jlink 产物的 release 文件只有 JAVA_VERSION 和 MODULES 两个键，没有 IMPLEMENTOR/IMPLEMENTOR_VERSION，所以厂商只能靠实跑 java -XshowSettings:properties 取。package-jre.mjs 在同平台打包时用它兜底校验。",
+    "_releaseNote": "四平台必须同一构建号。校验方式：build-jre.mjs 读源 JDK 的 release 文件，IMPLEMENTOR_VERSION 必须等于 Temurin-21.0.11+10，不等即中止。",
+    "platforms": {
+      "win32-x64": {
+        "file": "OpenJDK21U-jdk_x64_windows_hotspot_21.0.11_10.zip",
+        "url": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.11%2B10/OpenJDK21U-jdk_x64_windows_hotspot_21.0.11_10.zip",
+        "sha256": "d3625e7cadf23787ea540229544b6e2ab494b3b54da1801879e583e1dfee0a64",
+        "bytes": 205073954
+      },
+      "darwin-x64": {
+        "file": "OpenJDK21U-jdk_x64_mac_hotspot_21.0.11_10.tar.gz",
+        "url": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.11%2B10/OpenJDK21U-jdk_x64_mac_hotspot_21.0.11_10.tar.gz",
+        "sha256": "34180eb03e6d207c388cce3da668f6cc7cd7508c185c24782fadac2c9c0e66f9",
+        "bytes": 194283642
+      },
+      "darwin-arm64": {
+        "file": "OpenJDK21U-jdk_aarch64_mac_hotspot_21.0.11_10.tar.gz",
+        "url": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.11%2B10/OpenJDK21U-jdk_aarch64_mac_hotspot_21.0.11_10.tar.gz",
+        "sha256": "6ebcf221c9b41507b14c098e93c6ead6440b8d9bd154f8ec666c4c73abbdb201",
+        "bytes": 200030394
+      },
+      "linux-x64": {
+        "file": "OpenJDK21U-jdk_x64_linux_hotspot_21.0.11_10.tar.gz",
+        "url": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.11%2B10/OpenJDK21U-jdk_x64_linux_hotspot_21.0.11_10.tar.gz",
+        "sha256": "4b2220e232a97997b436ca6ab15cbf70171ecff52958a46159dfa5a8c44ca4de",
+        "bytes": 207513939
+      }
+    }
+  },
+  "modules": [
+    "java.base",
+    "java.desktop",
+    "java.instrument",
+    "java.logging",
+    "java.management",
+    "java.naming",
+    "java.net.http",
+    "java.prefs",
+    "java.scripting",
+    "java.security.sasl",
+    "java.sql",
+    "java.sql.rowset",
+    "jdk.charsets",
+    "jdk.crypto.ec",
+    "jdk.localedata",
+    "jdk.management",
+    "jdk.net",
+    "jdk.security.jgss",
+    "jdk.unsupported",
+    "jdk.zipfs"
+  ],
+  "_fatalModules": {
+    "_comment": [
+      "这四个是 ServiceLoader/SPI/反射动态加载的，jdeps 静态分析看不见，删掉后",
+      "构建期与启动期都不报错，只在特定场景炸。实测反例见",
+      "docs/JDK21升级与JRE裁剪实施文档-2026-07-27.md §3.3。单测锁死它们必须在 modules 里。"
+    ],
+    "jdk.crypto.ec": "ECDHE 密码套件。缺失后套件数为 0，TLS 连不上任何数据库",
+    "jdk.unsupported": "sun.misc.Unsafe。缺失后 Objenesis 退回反射调无参构造，Spring CGLIB 代理创建失败，应用起不来",
+    "jdk.localedata": "zh 本地化数据。缺失后中文月份变 Jan",
+    "jdk.zipfs": "jar/zip FileSystemProvider。缺失后按 zip 文件系统读 jar 内资源失败"
+  },
+  "locales": "en,zh",
+  "flags": [
+    "--include-locales=en,zh",
+    "--strip-debug",
+    "--no-man-pages",
+    "--no-header-files",
+    "--compress=zip-6"
+  ],
+  "_flagsNote": [
+    "--compress=2 在 JDK 21 已废弃，必须用 --compress=zip-6（单测锁死）。",
+    "暂不使用 --generate-cds-archive：实测 AppCDS 仅提速 12.5%，归档 55.5MB 比整个",
+    "裁剪运行时还大，不随包分发。",
+    "不使用 --strip-native-debug-symbols：依赖目标平台原生 objcopy，跨平台不可用，",
+    "且会让四平台的构建前置条件不一致。"
+  ],
+  "artifact": {
+    "namePattern": "magicdb-jre-{javaVersion}-jlink-{platform}-{arch}.{ext}",
+    "_namePatternNote": [
+      "带 -jlink 与旧的 magicdb-jre-17.0.11-<platform>-<arch> 区分开。R2 对象不可变，",
+      "新内容必须新名字，绝不覆盖同名对象（CDN 长期缓存会让同名对象悄悄变内容）。"
+    ],
+    "stripComponents": 1,
+    "topLevelDir": "jre-{arch}",
+    "_topLevelDirNote": "归档必须自带单一顶层目录，配合 manifest 的 stripComponents:1；顶层散文件会解到 jre-<arch>/ 之外。",
+    "ext": { "win32": "zip", "darwin": "tar.gz", "linux": "tar.gz" }
+  },
+  "r2": {
+    "bucket": "magic-db-studio",
+    "keyPrefix": "runtime/jre/",
+    "publicBaseUrl": "https://pub-cd6bfe3c6d764740b9ebc627ba43443e.r2.dev/runtime/jre",
+    "cacheControl": "public, max-age=31536000, immutable",
+    "_authNote": [
+      "上传统一走 Wrangler OAuth（npx wrangler login），不在仓库或聊天中传递 AK/SK 或 API Token。",
+      "账号 ID 应为 f40e025b0446019e4ca3f98a30fa07d2，bucket 列表应含 magic-db-studio。"
+    ]
+  }
+}

@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  MagicDB Studio 主应用 entitlements（Hardened Runtime）。
+
+  这些不是"为了宽松而宽松"，每一项都对应内嵌 JRE 的硬性需求——
+  Oracle 官方的 jre/bin/java 自身就声明了同一组（可用
+  `codesign -d --entitlements - jre-arm64/bin/java` 核对）。
+  缺失任意一项，JVM 在 Hardened Runtime 下会直接崩溃而不是报错，
+  排查成本极高。
+
+  - allow-jit / allow-unsigned-executable-memory:
+      HotSpot JIT 需要可写可执行内存来编译字节码。
+  - disable-library-validation:
+      JVM 要加载 JDK 自带的 .dylib，以及用户配置的 JDBC 驱动 jar 内的原生库；
+      这些与主应用不同签名，库校验会拒绝加载。
+  - allow-dyld-environment-variables:
+      启动 JVM 时依赖 DYLD_* 定位运行时库。
+  - files.user-selected.read-write / downloads.read-write:
+      导出 SQL / CSV / 备份文件时经原生保存面板写入用户选定位置。
+  - network.client:
+      连接用户的数据库与 AI 网关。
+  - network.server:
+      后端 JVM 监听 127.0.0.1 回环端口，供渲染进程访问。
+-->
+<plist version="1.0">
+<dict>
+  <key>com.apple.security.cs.allow-jit</key>
+  <true/>
+  <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+  <true/>
+  <key>com.apple.security.cs.disable-library-validation</key>
+  <true/>
+  <key>com.apple.security.cs.allow-dyld-environment-variables</key>
+  <true/>
+  <key>com.apple.security.network.client</key>
+  <true/>
+  <key>com.apple.security.network.server</key>
+  <true/>
+  <key>com.apple.security.files.user-selected.read-write</key>
+  <true/>
+  <key>com.apple.security.files.downloads.read-write</key>
+  <true/>
+</dict>
+</plist>

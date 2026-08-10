@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Electron Helper 子进程（GPU / Renderer / Plugin）的 entitlements。
+
+  Helper 走 inherit 模式：从父进程继承沙箱与权限，因此这里只声明
+  JIT 相关项 + inherit，不重复主应用的文件/网络权限。
+  Chromium 渲染进程自身的 V8 JIT 同样需要可写可执行内存。
+-->
+<plist version="1.0">
+<dict>
+  <key>com.apple.security.cs.allow-jit</key>
+  <true/>
+  <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+  <true/>
+  <key>com.apple.security.cs.disable-library-validation</key>
+  <true/>
+  <key>com.apple.security.inherit</key>
+  <true/>
+</dict>
+</plist>

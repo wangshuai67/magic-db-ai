@@ -124,11 +124,54 @@ function isWindowsPathSyntaxFragment(matchedPath) {
     /^[A-Za-z]:[\\/](?:\\[sSdDwWbB]|[\[\]^$*+?{}()|@])/.test(matchedPath)
 }
 
-function isAllowedWindowsPath(relativePath, matchedPath) {
+// A drive root on its own carries no identifying information - there is no path
+// component to leak. Installer UI copy and platform notes legitimately name one to
+// explain drive-root handling ("selecting E:\ expands to ..."). A real path's first
+// segment never opens with sentence or CJK punctuation, so treat that as bare too:
+// it means the pattern ran past the root into prose.
+function isBareDriveRoot(normalizedMatch) {
+  return /^[a-z]:\/(?:$|[\s,.;:!?)\]}（）【】《》，。；：！？、])/.test(normalizedMatch)
+}
+
+// windowsPathPattern deliberately permits spaces so that a real path containing one
+// (a Program Files install location, say) is caught whole. The cost is that a drive
+// root mentioned mid-sentence swallows the rest of the line, so one blob can hold
+// prose plus several distinct mentions. Split it into whitespace-free candidates and
+// judge each, so prose cannot mask a genuine path sharing the same blob.
+function windowsPathTokens(matchedPath) {
+  const tokens = [...matchedPath.matchAll(/[A-Za-z]:[\\/]\S*/g)].map((m) => m[0].replace(/[),.;]+$/, ''))
+  return tokens.length > 0 ? tokens : [matchedPath]
+}
+
+// The "X:\path\to\..." convention is a documented placeholder, not a real location.
+function isPlaceholderPathRoot(normalizedMatch) {
+  return /^[a-z]:\/path\/to(?:\/|$)/.test(normalizedMatch)
+}
+
+function isReviewedExamplePath(relativePath, normalizedMatch, policy) {
+  const entries = policy?.verify?.reviewedExampleWindowsPaths
+  if (!Array.isArray(entries)) return false
+  const normalizedFile = normalizePath(relativePath).toLowerCase()
+  return entries.some((entry) => {
+    if (normalizePath(String(entry?.path ?? '')).toLowerCase() !== normalizedFile) return false
+    if (!String(entry?.reason ?? '').trim()) return false
+    const prefixes = Array.isArray(entry?.pathPrefixes) ? entry.pathPrefixes : []
+    return prefixes.some((prefix) => {
+      const normalizedPrefix = String(prefix).replace(/\\/g, '/').replace(/\/{2,}/g, '/').toLowerCase()
+      if (!normalizedPrefix) return false
+      return normalizedMatch === normalizedPrefix || normalizedMatch.startsWith(normalizedPrefix + '/') ||
+        normalizedMatch.startsWith(normalizedPrefix + ' ')
+    })
+  })
+}
+
+function isAllowedWindowsPath(relativePath, matchedPath, policy) {
   const normalizedMatch = matchedPath.replace(/\\/g, '/').replace(/\/{2,}/g, '/').toLowerCase()
   const documentedPrivateRoot = ['e:', 'magic-db-ai-private'].join('/')
   if (normalizePath(relativePath) === 'docs/运行数据目录外置开发说明.md' && normalizedMatch === documentedPrivateRoot) return true
   if (/^c:\/(?:windows|programdata|data)(?:\/|$)/.test(normalizedMatch) || /^c:\/\.\.\.(?:\/|\s|$)/.test(normalizedMatch)) return true
+  if (isBareDriveRoot(normalizedMatch) || isPlaceholderPathRoot(normalizedMatch)) return true
+  if (isReviewedExamplePath(relativePath, normalizedMatch, policy)) return true
   if (!isTestPath(relativePath)) return false
   return /^(?:c:\/(?:temp|test|test-fixture|fixtures?|path\/to|java|program files\/magicdb studio)(?:\/|$)|d:\/(?:fixtures?|test-fixture|jdk[^/]*)(?:\/|$))/.test(normalizedMatch)
 }
@@ -317,7 +360,12 @@ export function scanTextContent(relativePath, content, policy) {
     const windowsPathPattern = /(?<![A-Za-z0-9%])[A-Za-z]:[\\/][^\r\n"'`<>|]+/g
     for (const match of line.matchAll(windowsPathPattern)) {
       const matchedPath = match[0].replace(/[),.;]+$/, '')
-      if (!isWindowsPathSyntaxFragment(matchedPath) && !isAllowedWindowsPath(relativePath, matchedPath)) {
+      const unresolved = isAllowedWindowsPath(relativePath, matchedPath, policy)
+        ? []
+        : windowsPathTokens(matchedPath).filter(
+            (token) => !isWindowsPathSyntaxFragment(token) && !isAllowedWindowsPath(relativePath, token, policy),
+          )
+      if (!isWindowsPathSyntaxFragment(matchedPath) && unresolved.length > 0) {
         addFinding(findings, 'windows-absolute-path', relativePath, lineNumber, 'Windows absolute path requires review or replacement.')
       }
     }

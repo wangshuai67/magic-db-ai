@@ -1,0 +1,63 @@
+{
+  "_doc": "已发布到 R2 的内嵌运行时索引。这里是【现状】，不是【目标】——目标只由 jre-recipe.json 定义。",
+  "_model": [
+    "recipe = 目标：要什么发行方、什么构建号、哪些模块、什么 jlink flags。四个平台共用一份，不可分歧。",
+    "manifest = 现状：哪些平台的归档【已经】传上 R2 了。按条目独立判定，允许为空、允许只有一个平台。",
+    "所以 manifest 是加速器不是前置条件：某平台没有条目时，fetch-jre 在【本机平台】上直接 jlink 现做，",
+    "只有'想给别的操作系统准备运行时'才会硬失败——那本来就做不到，jlink 不交叉构建。",
+    "历史坑：老 manifest 顶层放一个 distribution + javaVersion 管四个平台，于是必须四个对象都齐才能翻版本，",
+    "而 Windows 机器打不出 mac 包却要为'mac 对象还没传'卡住。那是假约束，已按条目拆开。"
+  ],
+  "_entrySchema": {
+    "javaVersion": "必填。与 recipe.sourceJdk.javaVersion 不一致的条目视为过期，自动忽略并改走本机构建。",
+    "runtimeType": "必填。jlink-custom；与 recipe.runtimeType 不一致同样视为过期。",
+    "distribution": "必填。temurin。留档用，便于日后排查'这份包到底谁家的'。",
+    "release": "必填。源 JDK 构建号，如 jdk-21.0.11+10。SHA 校验证明不了同源，靠这个字段留痕。",
+    "file": "必填。R2 上的对象名，完整 URL = baseUrl + '/' + file。",
+    "sha256": "必填。64 位小写十六进制。校验失败一律删除下载文件并硬失败，绝不使用来源不明的运行时。",
+    "bytes": "必填。可与 HTTP content-length 交叉核对，能提前发现'对象名对但内容是旧的'。",
+    "stripComponents": "必填。归档顶层是 jre-<arch>/，故为 1。",
+    "publishedAt": "必填。上传日期，便于对齐 R2 里的对象列表。"
+  },
+  "baseUrl": "https://pub-cd6bfe3c6d764740b9ebc627ba43443e.r2.dev/runtime/jre",
+  "_baseUrlNote": "R2 公开域名。上传路径为 s3://magic-db-studio/runtime/jre/，若公开域名未绑定该 bucket 需同步修正此处。",
+  "binaries": {
+    "win32-x64": {
+      "javaVersion": "21.0.11",
+      "runtimeType": "jlink-custom",
+      "distribution": "temurin",
+      "release": "jdk-21.0.11+10",
+      "file": "magicdb-jre-21.0.11-jlink-win32-x64.zip",
+      "sha256": "1c1d0551b6c5f408ad76e28c97ee8273842a3b0055dd04b62d342dec4971e055",
+      "bytes": 37243627,
+      "stripComponents": 1,
+      "publishedAt": "2026-07-28",
+      "_verified": "解压后实跑 java -version：OpenJDK Runtime Environment Temurin-21.0.11+10 (build 21.0.11+10-LTS)，java.vendor=Eclipse Adoptium，release 有 24 个 MODULES（确为 jlink 裁剪产物，非全量 JDK）",
+      "_published": "2026-07-28 经 wrangler OAuth 上传至 s3://magic-db-studio/runtime/jre/。公网 HEAD 实测 200，content-length=37243627 与本字段一致，cache-control=public, max-age=31536000, immutable。注意 R2 的 ETag 是 multipart 的 MD5-of-parts（7aa77bced40f08b3a541c7563ade55c0），与 sha256 无关，不可用于校验；完整性由 fetch-jre 下载后重算 sha256 保证。"
+    }
+  },
+  "_pending": {
+    "_doc": "已在本地产出、SHA 已固定、但还没上传 R2 的归档。上传后原样搬进 binaries 即可，数字不用重算。"
+  },
+  "_todo": [
+    "darwin-x64 / darwin-arm64 / linux-x64：需在各自平台机器上 npm run jre:release 产出后再上传。",
+    "在没有条目的平台上，本机构建路径已可自足，不阻塞该平台打包。"
+  ],
+  "_dropped": {
+    "_doc": "2026-07-27 随 JDK 21 升级一并弃用的 Oracle JDK 17 运行时。记在这里是为了让 R2 上的残留对象有据可查。",
+    "distribution": "oracle-jdk",
+    "javaVersion": "17.0.11",
+    "release": "17.0.11+7-LTS-207",
+    "objects": [
+      "magicdb-jre-17.0.11-darwin-x64.tar.gz",
+      "magicdb-jre-17.0.11-darwin-arm64.tar.gz",
+      "magicdb-jre-17.0.11-win32-x64.zip"
+    ],
+    "_notes": [
+      "前两个对象在 R2 上确实存在（HTTP 200，content-length 与旧清单一致）。",
+      "第三个（win32-x64）实测 404 —— 旧清单里那条从来没有对应对象，是个空指针。",
+      "旧口径还带着 Oracle JDK 的分发许可问题；换 Temurin（GPLv2+CE）后不再存在。",
+      "R2 上残留对象的保留/删除决定单独跟踪，不在本次改动范围。"
+    ]
+  }
+}

@@ -32,14 +32,31 @@
       "scripts/test-all.ps1",
       "scripts/test-all.sh",
       "scripts/package-public.sh",
-      "scripts/version-bump.mjs",
       "docker-compose.test.yml",
       "config/python-local.env",
       "config/datasources.local.json",
       "docs/运行数据目录外置开发说明.md",
       "docs/开发启动说明.md",
       "docs/本地测试环境搭建.md",
-      "docs/PACKAGING.md"
+      "docs/PACKAGING.md",
+      "magic-sql-ai-client/build/entitlements.mac.inherit.plist",
+      "magic-sql-ai-client/build/entitlements.mac.plist",
+      "magic-sql-ai-client/build/icon.icns",
+      "magic-sql-ai-client/build/icon.ico",
+      "magic-sql-ai-client/build/icon.png",
+      "magic-sql-ai-client/build/installer.nsh",
+      "magic-sql-ai-client/build/license.txt",
+      "magic-sql-ai-client/scripts/api-smoke.mjs",
+      "magic-sql-ai-client/scripts/build-jre.mjs",
+      "magic-sql-ai-client/scripts/fetch-jre.mjs",
+      "magic-sql-ai-client/scripts/jre-manifest.json",
+      "magic-sql-ai-client/scripts/jre-probe/RuntimeProbe.java",
+      "magic-sql-ai-client/scripts/jre-recipe.json",
+      "magic-sql-ai-client/scripts/lib/jre-runtime.mjs",
+      "magic-sql-ai-client/scripts/package-jre.mjs",
+      "magic-sql-ai-client/scripts/probe-jre.mjs",
+      "magic-sql-ai-client/scripts/verify-installer.ps1",
+      "magic-sql-ai-client/scripts/version-bump.mjs"
     ],
     "directories": [
       "docs/images/readme",
@@ -81,27 +98,29 @@
     ],
     "pathPrefixes": [
       "data",
+      "enterprise",
       "magic-sql-ai-client/benchmarks",
-      "magic-sql-ai-client/build",
       "magic-sql-ai-client/data",
       "magic-sql-ai-client/e2e",
-      "magic-sql-ai-client/electron/stage-",
       "magic-sql-ai-client/jre",
       "magic-sql-ai-client/jre-",
-      "magic-sql-ai-client/scripts",
+      "magic-sql-ai-client/src/enterprise",
       "magic-sql-ai-server/backups",
       "magic-sql-ai-server/data",
       "magic-sql-ai-server/data-test",
       "magic-sql-ai-server/drivers",
       "magic-sql-ai-server/logs",
+      "magic-sql-ai-server/src/main/java/com/magicsqlai/enterprise",
       "official-site",
       "scripts/tests",
       "tests/13_ai_assistant/results"
     ],
     "exactPaths": [
       "magic-sql-ai-client/playwright.local-chrome.config.ts",
-      "magic-sql-ai-client/electron/stage-backend-jar.cjs",
-      "magic-sql-ai-client/electron/stage-jre.cjs",
+      "magic-sql-ai-client/scripts/capture-manual-screenshots.mjs",
+      "magic-sql-ai-client/scripts/dump-ai-matrix.ts",
+      "magic-sql-ai-client/scripts/validate-playwright-json.mjs",
+      "magic-sql-ai-client/scripts/verify-helper-parity.mjs",
       "scripts/deploy-official-site.mjs",
       "scripts/deploy-official-site.sh",
       "scripts/run-official-site-tests.mjs",
@@ -345,6 +364,23 @@
     "internalTermExemptPaths": [
       "scripts/public-snapshot-manifest.json",
       "scripts/verify-public-snapshot.mjs"
+    ],
+    "reviewedExampleWindowsPaths": [
+      {
+        "path": "scripts/public-snapshot-manifest.json",
+        "pathPrefixes": ["E:\\magic-db", "E:\\Apps", "D:\\folder", "D:/folder", "D:\\legacy-folder"],
+        "reason": "This policy file must quote the very literals it waives; same self-exemption as internalTermExemptPaths"
+      },
+      {
+        "path": "magic-sql-ai-client/build/installer.nsh",
+        "pathPrefixes": ["E:\\magic-db", "E:\\Apps", "D:\\folder", "D:/folder", "D:\\legacy-folder"],
+        "reason": "Synthetic install-target examples in NSIS comments and UI copy that document drive-root expansion; no developer or machine path"
+      },
+      {
+        "path": "magic-sql-ai-client/scripts/verify-installer.ps1",
+        "pathPrefixes": ["D:\\folder"],
+        "reason": "Asserts the installer's own legacy-path repair string; the literal must match installer.nsh byte for byte"
+      }
     ],
     "reviewedTestFindingExemptions": [
       {
