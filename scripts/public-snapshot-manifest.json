@@ -8,6 +8,7 @@
       "CONTRIBUTING.md",
       "LICENSE",
       "README.md",
+      "README_EN.md",
       "SECURITY.md",
       "THIRD_PARTY_NOTICES.md",
       "magic-sql-ai-client/.env.example",
@@ -180,6 +181,7 @@
     "requiredPaths": [
       "LICENSE",
       "README.md",
+      "README_EN.md",
       "CONTRIBUTING.md",
       "SECURITY.md",
       "THIRD_PARTY_NOTICES.md",
@@ -208,6 +210,7 @@
       "CONTRIBUTING.md",
       "LICENSE",
       "README.md",
+      "README_EN.md",
       "SECURITY.md",
       "THIRD_PARTY_NOTICES.md",
       "PUBLIC_SNAPSHOT_MANIFEST.json",

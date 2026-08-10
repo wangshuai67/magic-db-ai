@@ -289,12 +289,26 @@ bash scripts/start-frontend.sh
 本地数据库和运行数据，但不会把这些内容复制到公开仓库。也可显式设置
 `MAGIC_DB_PRIVATE_ROOT`。详细说明见 [`docs/开发启动说明.md`](docs/开发启动说明.md)。
 
+如果要绕过启动脚本、用打好的 jar 直接跑后端，注意选对产物：
+
+```powershell
+cd magic-sql-ai-server
+mvn package -DskipTests
+java -jar target\magic-sql-ai-server-1.0.0-boot.jar --spring.profiles.active=dev
+```
+
+可执行的是**带 `-boot` 分类器**的那个 jar（`pom.xml` 里 `spring-boot-maven-plugin` 配了
+`<classifier>boot</classifier>`）。不带 `-boot` 的 `magic-sql-ai-server-1.0.0.jar` 是 thin jar，
+直接 `java -jar` 会报「没有主清单属性」。手动启动时 `MAGIC_SQL_AI_DATASOURCE_SECRET`
+需自行注入，见下方说明。
+
 桌面端开发与打包：
 
 ```bash
 cd magic-sql-ai-client
 npm run electron:dev          # 桌面端开发模式
-npm run electron:build        # 打包当前平台
+npm run electron:build        # 打包当前平台（复用已有的后端 jar）
+npm run electron:build:full   # 先构建后端再打包，跨端发布用这个
 ```
 
 **AI 功能需要配置模型密钥**（任选其一，或在应用「设置 → AI 供应商」里填）：
@@ -374,6 +388,20 @@ QWEN_API_KEY=...          # 通义千问
 欢迎 Issue 与 PR。提交前请先读 **[CONTRIBUTING.md](CONTRIBUTING.md)**；安全问题请按 **[SECURITY.md](SECURITY.md)** 的流程私下反馈，不要开公开 Issue。
 
 反馈 Bug 时，请尽量附上：数据库类型与版本、操作系统、客户端版本号（关于页可见）、复现步骤。
+
+### 关于测试代码
+
+本仓库是通过 `scripts/create-public-snapshot.ps1` 从开发仓生成的**快照**，测试代码不在其中 ——
+`scripts/public-snapshot-manifest.json` 明确排除了 `tests/`、`magic-sql-ai-client/e2e/`、
+`magic-sql-ai-server/src/test/` 以及所有 `*.spec.*` / `*.test.*` 文件。原因是这些用例绑定了
+内网测试数据库的地址与账号，随快照发布等于泄露连接信息。
+
+所以在这个仓库里：
+
+- `mvn test` 不会执行到任何用例（没有 `src/test`），**这不代表测试通过**
+- `npx vitest run` 找不到 `*.spec.ts`
+- 提 PR 时无需附带本仓库的测试结果；请在描述里写清你**手工验证了什么**（用了哪种数据库、
+  跑通了哪条路径），维护者会在开发仓补对应用例后再合并
 
 第三方依赖声明见 **[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)**。
 
