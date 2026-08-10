@@ -62,5 +62,26 @@ Describe the user-visible behavior, implementation scope, and verification
 performed. Call out known limitations and any checks that could not be run.
 Keep generated evidence and large binary artifacts out of the pull request.
 
+## Developer Certificate of Origin
+
+By contributing to this project, you certify that:
+
+- The contribution was created in whole or in part by you and you have the
+  right to submit it under the MIT License; or
+- The contribution is based upon previous work that, to the best of your
+  knowledge, is covered under an appropriate open source license and you have
+  the right under that license to submit that work with modifications, whether
+  created in whole or in part by you, under the MIT License; or
+- The contribution was provided directly to you by some other person who
+  certified (1) or (2) and you have not modified it.
+
+This certification is made under the [Developer Certificate of Origin v1.1](https://developercertificate.org/).
+
+## License and commercial use
+
 By contributing, you agree that your contributions are licensed under the MIT
-License in this repository.
+License in this repository. You acknowledge that this project follows an
+open-core model: community contributions under the MIT License may be
+incorporated into both the open-source edition and future commercial or
+enterprise editions published by the project maintainers.
+
