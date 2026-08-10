@@ -104,8 +104,10 @@ export const useWorkbenchStore = defineStore('workbench', () => {
   function activateExecutionContext(tabStore: ContextTabStore, conn: ActiveConnection | null, database = '', schemaName?: string) {
     const tab = tabStore.activeTab
     if (!tab || (tab.mode !== 'query' && tab.mode !== 'script')) return false
-    const connId = conn?.id ?? tab.connectionId
-    tabStore.updateTabConnection(tab.id, connId, database)
+    // conn 为 null 说明连接查找失败。此时写入新库会造出"旧连接 + 新库"的混合上下文
+    //（AI 面板库名变了、连接名没变、请求仍打到旧库），宁可拒绝也不能写坏状态。
+    if (!conn) return false
+    tabStore.updateTabConnection(tab.id, conn.id, database)
     tab.schemaName = schemaName || undefined
     syncExecutionContext(conn, database, schemaName)
     return true

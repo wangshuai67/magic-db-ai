@@ -1076,6 +1076,7 @@ import { getOrCreateModel, disposeModel, disposeAllModels } from '../utils/sqlMo
 import { quoteId, generateUpdateSqlsFromChanges, generateInsertSql, generateDeleteSql, injectVirtualPk } from '../utils/dmlGenerator'
 import type { CellChange, RowData } from '../utils/dmlGenerator'
 import { qualifiedNameParts, needsSchemaSelector, getSchemaStrategy } from '../utils/dbSchemaStrategy'
+import { scopeNodeToExecutionContext } from '../utils/aiContextScope'
 import { generateSql, generateSqlStream, explainSqlStream, fixSql, optimizeSql, designTable, executeWithSnapshot } from '../api/ai'
 import type { AiFixResult, OptimizeSqlResult, DesignTableResult } from '../api/ai'
 import { listSavedQueries, createSavedQuery, updateSavedQuery, deleteSavedQuery } from '../api/saved-queries'
@@ -3849,10 +3850,11 @@ function freezeAiErrorSummary(): string {
 }
 
 function freezeAiSelectedObject(database: string, schemaName: string): string {
+  const scopedNode = scopeNodeToExecutionContext(toolContextNode.value, selectedConn.value, database)
   const objectName = resultState.value.tableName
     || resultState.value.objectName
-    || toolContextNode.value?.tableKey
-    || toolContextNode.value?.name
+    || scopedNode?.tableKey
+    || scopedNode?.name
     || ''
   return objectName ? [database, schemaName, objectName].filter(Boolean).join('.') : ''
 }
@@ -3926,7 +3928,8 @@ function isCurrentAiGeneration(token: number): boolean {
 const aiContextSummary = computed(() => {
   const dbType = activeConnObj.value?.dbType || 'SQL'
   const database = selectedWorkbenchDb.value || wb.activeDatabase || '未选择数据库'
-  const table = resultState.value.tableName || toolContextNode.value?.tableKey || toolContextNode.value?.name || ''
+  const scopedNode = scopeNodeToExecutionContext(toolContextNode.value, selectedConn.value, selectedWorkbenchDb.value || wb.activeDatabase)
+  const table = resultState.value.tableName || scopedNode?.tableKey || scopedNode?.name || ''
   const rows = resultState.value.totalRows ?? wb.lastExecution?.rowCount ?? pagedResultRows.value.length
   const primary = [dbType, database, table].filter(Boolean).join(' / ')
   const secondaryParts = [
@@ -8435,13 +8438,19 @@ async function runCtx(item: CtxMenuItem) {
           ? (data.dbName || data.name)
           : (isRedisDbType(nodeDbType(data)) ? resolveRedisDbIndex(data) : data.name)
         const targetSchema = data.nodeKind === 'schema' ? (data.schemaName || data.name) : undefined
-        setExecutionContext(data.connId, targetDb, targetSchema)
-        ElMessage.success(`已切换当前库/Schema：${data.name}`)
+        if (setExecutionContext(data.connId, targetDb, targetSchema)) {
+          ElMessage.success(`已切换当前库/Schema：${data.name}`)
+        } else {
+          ElMessage.warning('当前标签页不是 SQL 编辑器，未切换库/Schema')
+        }
       }
       break
     case 'set-active':
-      setExecutionContext(data.connId, '', undefined)
-      ElMessage.success('已设为活动连接')
+      if (setExecutionContext(data.connId, '', undefined)) {
+        ElMessage.success('已设为活动连接')
+      } else {
+        ElMessage.warning('当前标签页不是 SQL 编辑器，未设置活动连接')
+      }
       break
     case 'disconnect': {
       if (data.connId) {
@@ -10375,12 +10384,12 @@ function setBrowserContextFromNode(node: NavNode) {
   })
 }
 
-function setExecutionContext(connectionId: number | null | undefined, database = '', schemaName?: string) {
+function setExecutionContext(connectionId: number | null | undefined, database = '', schemaName?: string): boolean {
   const tab = tabStore.activeTab
-  if (!tab || (tab.mode !== 'query' && tab.mode !== 'script')) return
+  if (!tab || (tab.mode !== 'query' && tab.mode !== 'script')) return false
   const connId = connectionId ?? tab.connectionId
   const c = connections.value.find(x => x.id === connId)
-  wb.activateExecutionContext(tabStore, c ? toActiveConnection(c) : null, database, schemaName)
+  return wb.activateExecutionContext(tabStore, c ? toActiveConnection(c) : null, database, schemaName)
 }
 
 function isSqlContextNode(node: NavNode): boolean {

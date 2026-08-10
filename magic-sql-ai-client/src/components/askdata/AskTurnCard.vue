@@ -9,8 +9,20 @@
 
     <div class="turn-body">
       <div class="answer-avatar">
-        <svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor">
-          <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8zm-1-13h2v6h-2zm0 8h2v2h-2z"/>
+        <svg viewBox="0 0 24 24" width="24" height="24" fill="none" aria-hidden="true">
+          <!-- 天线 -->
+          <path d="M12 2.4v2.6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+          <circle cx="12" cy="2.2" r="1.35" fill="currentColor"/>
+          <!-- 头部 -->
+          <rect x="4" y="5.6" width="16" height="12.2" rx="4.2" stroke="currentColor" stroke-width="1.6"/>
+          <!-- 眼睛 -->
+          <circle cx="9.1" cy="11" r="1.5" fill="currentColor"/>
+          <circle cx="14.9" cy="11" r="1.5" fill="currentColor"/>
+          <!-- 微笑 -->
+          <path d="M9.4 14.7c.7.7 1.6 1.05 2.6 1.05s1.9-.35 2.6-1.05"
+                stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+          <!-- 耳部 -->
+          <path d="M2.1 10.4v2.6M21.9 10.4v2.6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
         </svg>
       </div>
       <div class="answer-content">
@@ -893,13 +905,40 @@ async function copyText(text?: string) {
   justify-content: center;
   border-radius: 50%;
   background: linear-gradient(135deg, var(--primary) 0%, var(--accent) 100%);
-  color: white;
+  color: #fff;
   flex-shrink: 0;
+  box-shadow: 0 2px 6px color-mix(in srgb, var(--primary) 32%, transparent);
 }
 
 .answer-avatar svg {
-  width: 18px;
-  height: 18px;
+  width: 20px;
+  height: 20px;
+}
+
+/* 生成中时天线闪烁 + 整体轻微缩放，提示"正在思考" */
+.ask-turn.is-running .answer-avatar {
+  animation: robot-thinking-pulse 1.6s ease-in-out infinite;
+}
+
+.ask-turn.is-running .answer-avatar svg > circle:first-of-type {
+  animation: robot-antenna-blink 0.8s ease-in-out infinite;
+}
+
+@keyframes robot-thinking-pulse {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.08); }
+}
+
+@keyframes robot-antenna-blink {
+  0%, 45%, 100% { opacity: 1; }
+  50%, 95% { opacity: 0.2; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ask-turn.is-running .answer-avatar,
+  .ask-turn.is-running .answer-avatar svg > circle:first-of-type {
+    animation: none;
+  }
 }
 
 .answer-content {
