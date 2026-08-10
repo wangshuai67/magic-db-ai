@@ -234,15 +234,15 @@ Redis (key scanning, command execution) · MongoDB (native collection and docume
 
 | AI SQL generation | Ask your data |
 | --- | --- |
-| <img src="https://magic-db.ssssssss.org/03-ai-assistant/ai-generate-sql.png" width="420" /> | <img src="https://magic-db.ssssssss.org/10-website/ai-qa-interface.png" width="420" /> |
+| <img src="https://magic-db.ssssssss.org/03-ai-assistant/ai-generate-sql.png" alt="AI SQL generation" width="420" /> | <img src="https://magic-db.ssssssss.org/10-website/ai-qa-interface.png" alt="Ask your data interface" width="420" /> |
 
 | Data generator | SQL snippets |
 | --- | --- |
-| <img src="https://magic-db.ssssssss.org/04-data-tools/data-generator.png" width="420" /> | <img src="https://magic-db.ssssssss.org/06-ops-tools/sql-snippets.png" width="420" /> |
+| <img src="https://magic-db.ssssssss.org/04-data-tools/data-generator.png" alt="Data generator" width="420" /> | <img src="https://magic-db.ssssssss.org/06-ops-tools/sql-snippets.png" alt="SQL snippets" width="420" /> |
 
 | Execution history | Safety guard |
 | --- | --- |
-| <img src="https://magic-db.ssssssss.org/07-history-and-settings/sql-history.png" width="420" /> | <img src="https://magic-db.ssssssss.org/07-history-and-settings/sql-safety.png" width="420" /> |
+| <img src="https://magic-db.ssssssss.org/07-history-and-settings/sql-history.png" alt="SQL execution history" width="420" /> | <img src="https://magic-db.ssssssss.org/07-history-and-settings/sql-safety.png" alt="SQL safety guard" width="420" /> |
 
 More real screenshots on the **[website](https://magic-db.ssssssss.org)**.
 
@@ -308,9 +308,14 @@ Desktop development and packaging:
 ```bash
 cd magic-sql-ai-client
 npm run electron:dev          # desktop dev mode
-npm run electron:build        # package for the current platform (reuses the existing backend jar)
-npm run electron:build:full   # build the backend first, use this for cross-platform releases
 ```
+
+**Note**: `electron:build` and `electron:build:full` depend on build assets (icons,
+installer scripts, JRE bundling toolchain under `build/`) that are excluded from the
+public repository snapshot. Desktop installer builds must be done from the development
+repository. The public repository supports source development (`npm run dev` /
+`electron:dev`) and production builds (`vite build`), but cannot complete the desktop
+packaging workflow.
 
 **AI features need a model key** (pick one, or enter it under Settings → AI Providers):
 

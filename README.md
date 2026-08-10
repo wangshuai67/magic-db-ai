@@ -234,15 +234,15 @@ Redis（Key 扫描 / 命令执行）· MongoDB（集合与文档原生操作）�
 
 | AI 生成 SQL | AI 问数 |
 | --- | --- |
-| <img src="https://magic-db.ssssssss.org/03-ai-assistant/ai-generate-sql.png" width="420" /> | <img src="https://magic-db.ssssssss.org/10-website/ai-qa-interface.png" width="420" /> |
+| <img src="https://magic-db.ssssssss.org/03-ai-assistant/ai-generate-sql.png" alt="AI 生成 SQL" width="420" /> | <img src="https://magic-db.ssssssss.org/10-website/ai-qa-interface.png" alt="AI 问数界面" width="420" /> |
 
 | 数据生成器 | SQL 代码片段 |
 | --- | --- |
-| <img src="https://magic-db.ssssssss.org/04-data-tools/data-generator.png" width="420" /> | <img src="https://magic-db.ssssssss.org/06-ops-tools/sql-snippets.png" width="420" /> |
+| <img src="https://magic-db.ssssssss.org/04-data-tools/data-generator.png" alt="数据生成器" width="420" /> | <img src="https://magic-db.ssssssss.org/06-ops-tools/sql-snippets.png" alt="SQL 代码片段" width="420" /> |
 
 | 执行历史 | 安全守卫 |
 | --- | --- |
-| <img src="https://magic-db.ssssssss.org/07-history-and-settings/sql-history.png" width="420" /> | <img src="https://magic-db.ssssssss.org/07-history-and-settings/sql-safety.png" width="420" /> |
+| <img src="https://magic-db.ssssssss.org/07-history-and-settings/sql-history.png" alt="SQL 执行历史" width="420" /> | <img src="https://magic-db.ssssssss.org/07-history-and-settings/sql-safety.png" alt="SQL 安全守卫" width="420" /> |
 
 更多真实界面截图见 **[官网](https://magic-db.ssssssss.org)**。
 
@@ -307,9 +307,12 @@ java -jar target\magic-sql-ai-server-1.0.0-boot.jar --spring.profiles.active=dev
 ```bash
 cd magic-sql-ai-client
 npm run electron:dev          # 桌面端开发模式
-npm run electron:build        # 打包当前平台（复用已有的后端 jar）
-npm run electron:build:full   # 先构建后端再打包，跨端发布用这个
 ```
+
+**注意**：`electron:build` 与 `electron:build:full` 依赖的构建资源（`build/` 目录的图标、
+安装脚本、JRE 捆绑工具链）不在公开仓库快照内，桌面安装包的构建需从开发仓库进行。
+公开仓库支持源码开发（`npm run dev` / `electron:dev`）与生产构建（`vite build`），
+无法完成桌面打包流程。
 
 **AI 功能需要配置模型密钥**（任选其一，或在应用「设置 → AI 供应商」里填）：
 

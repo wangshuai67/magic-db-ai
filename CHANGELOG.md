@@ -2,6 +2,32 @@
 
 本文记录用户可见变化、文档口径修正和已知限制。
 
+## 2026.08.10-01 - 2026-08-10
+
+### 新增
+
+- 测试代码公开发布：203 个后端测试类（2017 用例）、269 个前端测试文件（4106 用例）、112 个 Python API 回归文件随快照发布。
+- `docker-compose.test.yml`：6 容器本地测试环境（MySQL / PostgreSQL / ClickHouse / MariaDB / SQL Server / Oracle），仅监听 127.0.0.1。
+- `scripts/test-all.{ps1,sh}`：一键跑全部三层测试（Maven / Vitest / Python），容器缺失时数据库依赖层显式跳过。
+- `config/python-local.env` 与 `config/datasources.local.json`：本地档位配置，供容器环境使用。
+- `docs/本地测试环境搭建.md`：各库端口、profile 切换与接入说明。
+
+### 修复
+
+- 导入向导回退到由调用方指定目标表：移除内置表选择器，表结构只在打开时取一次，换表由调用方重开对话框。
+
+### 变更
+
+- 启动脚本移除私有 `config/backend.env` 自动加载：`scripts/start-backend.{ps1,sh}` 现在只负责生成 `MAGIC_SQL_AI_DATASOURCE_SECRET` 并外置 runtime 目录，不再注入环境变量。AI 模型 key 等配置改由 Studio 界面设置或显式环境变量传入。
+- 快照策略更新：`tests/`、`magic-sql-ai-server/src/test/`、`magic-sql-ai-client/tests/` 及测试基础设施纳入允许清单，验证器新增 37 条针对测试路径的 finding 豁免（附理由）。
+- README 明确桌面打包限制：`electron:build` 依赖的构建资源（`build/` 图标/安装脚本、JRE 工具链）不在公开仓库，桌面安装包构建需从开发仓库进行。
+
+### 已知限制
+
+- Python 测试层在多数用例 ENV-SKIP 时仍返回 exit 0（控制台显示 INCOMPLETE，但 `test-all.ps1` 记录为 PASS），层级汇总可能掩盖跳过状态。
+- E2E 测试套件（`magic-sql-ai-client/e2e/`）仍绑定内部环境，不随快照发布。
+- 其余同 2026.07.26-01 已知限制。
+
 ## 2026.07.26-01 - 2026-07-26
 
 版本号启用日期格式：`年.月.(日×100+序号)`（package.json 内为合法 semver，如 `2026.7.2601`；
