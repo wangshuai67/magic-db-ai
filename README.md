@@ -307,12 +307,14 @@ java -jar target\magic-sql-ai-server-1.0.0-boot.jar --spring.profiles.active=dev
 ```bash
 cd magic-sql-ai-client
 npm run electron:dev          # 桌面端开发模式
+npm run electron:build        # 打桌面安装包（不捆绑 JRE）
+npm run electron:build:full   # 打桌面安装包（捆绑 JRE，体积更大）
 ```
 
-**注意**：`electron:build` 与 `electron:build:full` 依赖的构建资源（`build/` 目录的图标、
-安装脚本、JRE 捆绑工具链）不在公开仓库快照内，桌面安装包的构建需从开发仓库进行。
-公开仓库支持源码开发（`npm run dev` / `electron:dev`）与生产构建（`vite build`），
-无法完成桌面打包流程。
+打包所需的构建资源（`build/` 目录的图标与 NSIS 安装脚本、`scripts/` 下的 JRE 拉取与
+捆绑工具链）均已包含在本仓库内，克隆后即可完成完整的桌面打包流程。`electron:build:full`
+会先下载对应平台的 JRE（见 `magic-sql-ai-client/scripts/jre-manifest.json`），首次执行
+需要网络访问。
 
 **AI 功能需要配置模型密钥**（任选其一，或在应用「设置 → AI 供应商」里填）：
 
