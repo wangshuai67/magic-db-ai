@@ -24,7 +24,7 @@
 **[📖 文档](https://magic-db.ssssssss.org/docs.html)** ·
 **[📝 更新日志](CHANGELOG.md)**
 
-<img src="https://magic-db.ssssssss.org/02-workbench/workbench-overview.png" alt="MagicDB Studio 工作台" width="880" />
+<img src="https://magic-db.ssssssss.org/screenshots/02-workbench/workbench-overview.png" alt="MagicDB Studio 工作台" width="880" />
 
 </div>
 
@@ -77,7 +77,7 @@ MagicDB Studio 是一款 **AI 原生的数据库工作台**。它把"连接数�
 
 ### 一、AI 协同：你描述意图，它落地
 
-<img src="https://magic-db.ssssssss.org/10-website/ai-qa-sql-result.png" alt="AI 问数" width="820" />
+<img src="https://magic-db.ssssssss.org/screenshots/10-website/ai-qa-sql-result.png" alt="AI 问数" width="820" />
 
 **AI 全部就位的能力**（真实调用大模型，非占位）：
 
@@ -110,7 +110,7 @@ MagicDB Studio 是一款 **AI 原生的数据库工作台**。它把"连接数�
 
 ### 二、SQL 工作台：IDE 级编辑体验
 
-<img src="https://magic-db.ssssssss.org/02-workbench/object-tree-expanded.png" alt="对象树" width="820" />
+<img src="https://magic-db.ssssssss.org/screenshots/02-workbench/object-tree-expanded.png" alt="对象树" width="820" />
 
 - **多 Tab 并行**：最多 20 个 Tab，每个 Tab 独立 SQL / 连接 / 撤销栈，互不干扰
 - **智能编辑**：语法高亮、Schema 感知补全（真实表名列名）、SQL 格式化、语法校验、代码片段
@@ -132,7 +132,7 @@ MagicDB Studio 是一款 **AI 原生的数据库工作台**。它把"连接数�
 
 ### 四、数据工具
 
-<img src="https://magic-db.ssssssss.org/04-data-tools/data-sync.png" alt="数据同步" width="820" />
+<img src="https://magic-db.ssssssss.org/screenshots/04-data-tools/data-sync.png" alt="数据同步" width="820" />
 
 | 工具 | 能做什么 |
 | --- | --- |
@@ -145,7 +145,7 @@ MagicDB Studio 是一款 **AI 原生的数据库工作台**。它把"连接数�
 
 ### 五、结构工具
 
-<img src="https://magic-db.ssssssss.org/05-structure-tools/er-diagram.png" alt="ER 图" width="820" />
+<img src="https://magic-db.ssssssss.org/screenshots/05-structure-tools/er-diagram.png" alt="ER 图" width="820" />
 
 - **结构对比**：跨库全量表差异，列/索引级别展开，自动产出 ALTER / CREATE / DROP 同步 SQL
 - **ER 图**：自动布局关系图，快速看清库内表分布
@@ -155,7 +155,7 @@ MagicDB Studio 是一款 **AI 原生的数据库工作台**。它把"连接数�
 
 ### 六、运维与诊断
 
-<img src="https://magic-db.ssssssss.org/06-ops-tools/server-monitor.png" alt="服务器监控" width="820" />
+<img src="https://magic-db.ssssssss.org/screenshots/06-ops-tools/server-monitor.png" alt="服务器监控" width="820" />
 
 - **服务器监控**：连接数 / QPS / 缓冲池等状态指标，进程列表（可 Kill），服务器变量，5s/10s/30s 自动刷新
 - **慢查询分析**：慢查询列表含执行时长与扫描行数
@@ -179,13 +179,13 @@ MagicDB Studio 是一款 **AI 原生的数据库工作台**。它把"连接数�
 
 ### 八、MCP 服务：把你的数据库接给任意 AI 客户端
 
-<img src="https://magic-db.ssssssss.org/10-website/settings-mcp-service.png" alt="MCP 服务设置" width="820" />
+<img src="https://magic-db.ssssssss.org/screenshots/10-website/settings-mcp-service.png" alt="MCP 服务设置" width="820" />
 
 内置 **MCP（Model Context Protocol）服务端**，在设置里开启后，Claude Desktop、Cursor 等 MCP 客户端可以直接把你已配置好的数据源当作工具使用——查表结构、跑查询、读元数据，不用再自己写胶水层。工具粒度的访问控制与来源校验（Origin Policy）内置，协议版本协商已实现。
 
 ### 九、连接管理
 
-<img src="https://magic-db.ssssssss.org/01-connection/connection-center-overview.png" alt="连接中心" width="820" />
+<img src="https://magic-db.ssssssss.org/screenshots/01-connection/connection-center-overview.png" alt="连接中心" width="820" />
 
 - **连接 CRUD**：37 种类型，密码 AES-256-GCM 加密落库并脱敏回显；保存前后都能测试连通性（5 秒超时）
 - **从别的客户端搬家**：Navicat（`.ncx`）、DBeaver（项目 JSON）、DataGrip（粘贴 JSON）一键导入
@@ -197,7 +197,7 @@ MagicDB Studio 是一款 **AI 原生的数据库工作台**。它把"连接数�
 
 ### 十、设置与个性化
 
-<img src="https://magic-db.ssssssss.org/10-website/settings-appearance.png" alt="外观设置" width="820" />
+<img src="https://magic-db.ssssssss.org/screenshots/10-website/settings-appearance.png" alt="外观设置" width="820" />
 
 - **外观**：暗色 / 亮色 / 跟随系统，字体 12–16px
 - **界面语言**：简体中文 / English
@@ -224,7 +224,7 @@ DM 达梦 · Kingbase 人大金仓 · KingbaseES · GBase 8a · GBase 8s · Ocea
 **NoSQL 与消息中间件**
 Redis（Key 扫描 / 命令执行）· MongoDB（集合与文档原生操作）· Kafka（Topic 管理 / 消息收发 / 消费组 offset）
 
-<img src="https://magic-db.ssssssss.org/09-nosql/redis-key-detail.png" alt="Redis 支持" width="820" />
+<img src="https://magic-db.ssssssss.org/screenshots/09-nosql/redis-key-detail.png" alt="Redis 支持" width="820" />
 
 > **口径说明（我们不含糊这件事）**：默认随包 **E2E 已验证 11 类**；**驱动中心可扩展 34 个 JDBC 模板**；Kafka 等专用能力属实验性，需按环境单独验证。请不要把三档合成一个数来理解。
 
@@ -234,15 +234,15 @@ Redis（Key 扫描 / 命令执行）· MongoDB（集合与文档原生操作）�
 
 | AI 生成 SQL | AI 问数 |
 | --- | --- |
-| <img src="https://magic-db.ssssssss.org/03-ai-assistant/ai-generate-sql.png" alt="AI 生成 SQL" width="420" /> | <img src="https://magic-db.ssssssss.org/10-website/ai-qa-interface.png" alt="AI 问数界面" width="420" /> |
+| <img src="https://magic-db.ssssssss.org/screenshots/03-ai-assistant/ai-generate-sql.png" alt="AI 生成 SQL" width="420" /> | <img src="https://magic-db.ssssssss.org/screenshots/10-website/ai-qa-interface.png" alt="AI 问数界面" width="420" /> |
 
 | 数据生成器 | SQL 代码片段 |
 | --- | --- |
-| <img src="https://magic-db.ssssssss.org/04-data-tools/data-generator.png" alt="数据生成器" width="420" /> | <img src="https://magic-db.ssssssss.org/06-ops-tools/sql-snippets.png" alt="SQL 代码片段" width="420" /> |
+| <img src="https://magic-db.ssssssss.org/screenshots/04-data-tools/data-generator.png" alt="数据生成器" width="420" /> | <img src="https://magic-db.ssssssss.org/screenshots/06-ops-tools/sql-snippets.png" alt="SQL 代码片段" width="420" /> |
 
 | 执行历史 | 安全守卫 |
 | --- | --- |
-| <img src="https://magic-db.ssssssss.org/07-history-and-settings/sql-history.png" alt="SQL 执行历史" width="420" /> | <img src="https://magic-db.ssssssss.org/07-history-and-settings/sql-safety.png" alt="SQL 安全守卫" width="420" /> |
+| <img src="https://magic-db.ssssssss.org/screenshots/07-history-and-settings/sql-history.png" alt="SQL 执行历史" width="420" /> | <img src="https://magic-db.ssssssss.org/screenshots/07-history-and-settings/sql-safety.png" alt="SQL 安全守卫" width="420" /> |
 
 更多真实界面截图见 **[官网](https://magic-db.ssssssss.org)**。
 
