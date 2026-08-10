@@ -6,6 +6,12 @@
     MAGIC_TEST_ENV=home py -m tests.run_all   # 等价写法
 
 真实数据库测试需通过仓库外 profile 配置，并按需显式设置 ENABLE_REAL_DB_TESTS=1。
+
+退出码:
+    0 - 全部通过（无失败、无跳过）
+    1 - 有失败用例
+    2 - 无通过用例（全跳过或全失败）
+    3 - 有跳过用例（但有至少一个通过，无失败）
 """
 import importlib
 import os
@@ -229,6 +235,9 @@ def main(argv=None, modules=None, critical_modules=None, discover_datasources=Tr
         return 1
     if total_passed == 0:
         return 2
+    if total_skipped > 0:
+        # 有跳过时返回 3，让调用方区分"全过"与"部分跳过"
+        return 3
     return 0
 
 

@@ -31,6 +31,8 @@
       "scripts/start-frontend.sh",
       "scripts/test-all.ps1",
       "scripts/test-all.sh",
+      "scripts/package-public.sh",
+      "magic-sql-ai-client/scripts/version-bump.mjs",
       "docker-compose.test.yml",
       "config/python-local.env",
       "config/datasources.local.json",

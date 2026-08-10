@@ -307,7 +307,13 @@ try {
                     $env:MAGIC_TEST_ENV = $pythonProfile
                     $pythonExit = Invoke-CommandWithExitCode -Command $pyCmd `
                         -Arguments @("-m", "tests.run_all", "--env", $pythonProfile) -WorkingDirectory $root
-                    Write-Result "Python API tests ($pyCmd, profile=$pythonProfile)" $pythonExit
+
+                    # run_all.py 退出码：0=全过, 1=有失败, 2=无通过, 3=有跳过
+                    if ($pythonExit -eq 3) {
+                        Write-Result "Python API tests ($pyCmd, profile=$pythonProfile) - INCOMPLETE (some tests skipped)" $pythonExit
+                    } else {
+                        Write-Result "Python API tests ($pyCmd, profile=$pythonProfile)" $pythonExit
+                    }
                 }
                 $overall = Get-OverallExitCode $overall $pythonExit
                 if (Test-InterruptedExitCode $pythonExit) {

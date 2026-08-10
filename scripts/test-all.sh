@@ -235,7 +235,12 @@ run_python_layer() {
     echo "[4/4] Running Python API regression tests (profile=$PY_PROFILE)..."
     ( cd "$ROOT" && MAGIC_TEST_ENV="$PY_PROFILE" "$PY_CMD" -m tests.run_all --env "$PY_PROFILE" )
     local code=$?
-    record_result "Python API tests ($PY_CMD, profile=$PY_PROFILE)" "$code"
+    # run_all.py 退出码：0=全过, 1=有失败, 2=无通过, 3=有跳过
+    if [[ "$code" -eq 3 ]]; then
+        record_result "Python API tests ($PY_CMD, profile=$PY_PROFILE) - INCOMPLETE (some tests skipped)" "$code"
+    else
+        record_result "Python API tests ($PY_CMD, profile=$PY_PROFILE)" "$code"
+    fi
     take_exit_code "$code"
 }
 
