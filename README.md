@@ -389,19 +389,38 @@ QWEN_API_KEY=...          # 通义千问
 
 反馈 Bug 时，请尽量附上：数据库类型与版本、操作系统、客户端版本号（关于页可见）、复现步骤。
 
-### 关于测试代码
+### 跑测试
 
-本仓库是通过 `scripts/create-public-snapshot.ps1` 从开发仓生成的**快照**，测试代码不在其中 ——
-`scripts/public-snapshot-manifest.json` 明确排除了 `tests/`、`magic-sql-ai-client/e2e/`、
-`magic-sql-ai-server/src/test/` 以及所有 `*.spec.*` / `*.test.*` 文件。原因是这些用例绑定了
-内网测试数据库的地址与账号，随快照发布等于泄露连接信息。
+单元测试随仓库发布，克隆下来就能跑，不需要任何数据库：
 
-所以在这个仓库里：
+```powershell
+cd magic-sql-ai-server; mvn test          # 后端单元测试
+cd magic-sql-ai-client; npx vitest run    # 前端单元测试
+cd magic-sql-ai-client; npx vue-tsc --noEmit
+```
 
-- `mvn test` 不会执行到任何用例（没有 `src/test`），**这不代表测试通过**
-- `npx vitest run` 找不到 `*.spec.ts`
-- 提 PR 时无需附带本仓库的测试结果；请在描述里写清你**手工验证了什么**（用了哪种数据库、
-  跑通了哪条路径），维护者会在开发仓补对应用例后再合并
+需要真实数据库的那部分（Python API 回归、跨库用例），用仓库自带的
+`docker-compose.test.yml` 起一套一次性测试库即可 —— 里面是 MySQL / PostgreSQL /
+ClickHouse / MariaDB / SQL Server / Oracle 六个容器，只监听 `127.0.0.1`，
+账号密码是公开的一次性凭据，不要用于任何真实环境：
+
+```bash
+docker compose -f docker-compose.test.yml up -d
+python -m tests.run_all --env local
+```
+
+一键跑全部三层：
+
+```powershell
+.\scripts\test-all.ps1                 # 容器没起时，依赖数据库的层会显式跳过，不会假绿
+.\scripts\test-all.ps1 -TestEnv local
+```
+
+完整说明（各库端口、`config/python-local.env`、如何接自己的测试库）见
+**[`docs/本地测试环境搭建.md`](docs/本地测试环境搭建.md)**。
+
+端到端测试（`magic-sql-ai-client/e2e/`）绑定了内网环境，不随仓库发布，因此提 PR 时
+不必附 E2E 结果；请在描述里写清你**手工验证了什么**（用了哪种数据库、跑通了哪条路径）。
 
 第三方依赖声明见 **[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)**。
 

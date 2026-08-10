@@ -266,20 +266,50 @@ The runtime is bundled — **nothing to install beforehand**.
 
 ## Running from Source
 
-```bash
-# Backend, defaults to http://localhost:18080
-cd magic-sql-ai-server && mvn spring-boot:run
+Use the startup scripts in the repository root. The backend script safely
+generates the required `MAGIC_SQL_AI_DATASOURCE_SECRET` and keeps the database,
+logs, backups, and drivers outside the source tree:
 
-# Frontend, defaults to http://localhost:3000 (proxies /api automatically)
-cd magic-sql-ai-client && npm install && npm run dev
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/start-backend.ps1
+
+cd magic-sql-ai-client
+npm ci
+cd ..
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/start-frontend.ps1
 ```
+
+```bash
+bash scripts/start-backend.sh
+
+cd magic-sql-ai-client && npm ci && cd ..
+bash scripts/start-frontend.sh
+```
+
+The backend defaults to `http://localhost:18080`, the frontend to
+`http://localhost:3000` (it proxies `/api` automatically).
+
+To bypass the scripts and run a packaged jar directly, pick the right artifact:
+
+```powershell
+cd magic-sql-ai-server
+mvn package -DskipTests
+java -jar target\magic-sql-ai-server-1.0.0-boot.jar --spring.profiles.active=dev
+```
+
+The runnable one carries the **`-boot` classifier** (`spring-boot-maven-plugin`
+sets `<classifier>boot</classifier>` in `pom.xml`). The plain
+`magic-sql-ai-server-1.0.0.jar` is a thin jar — `java -jar` on it fails with "no
+main manifest attribute". Starting by hand also means injecting
+`MAGIC_SQL_AI_DATASOURCE_SECRET` yourself, see below.
 
 Desktop development and packaging:
 
 ```bash
 cd magic-sql-ai-client
 npm run electron:dev          # desktop dev mode
-npm run electron:build        # package for the current platform
+npm run electron:build        # package for the current platform (reuses the existing backend jar)
+npm run electron:build:full   # build the backend first, use this for cross-platform releases
 ```
 
 **AI features need a model key** (pick one, or enter it under Settings → AI Providers):
@@ -362,6 +392,43 @@ We'd rather write the boundaries down than let you discover them:
 Issues and pull requests are welcome. Please read **[CONTRIBUTING.md](CONTRIBUTING.md)** first. For security issues, follow the process in **[SECURITY.md](SECURITY.md)** and report privately rather than opening a public issue.
 
 When reporting a bug, please include: database type and version, operating system, client version (visible on the About page), and reproduction steps.
+
+### Running the tests
+
+Unit tests ship with the repository and need no database:
+
+```powershell
+cd magic-sql-ai-server; mvn test          # backend unit tests
+cd magic-sql-ai-client; npx vitest run    # frontend unit tests
+cd magic-sql-ai-client; npx vue-tsc --noEmit
+```
+
+The layers that need a real database (Python API regression, cross-database
+cases) run against the bundled `docker-compose.test.yml` — six containers
+(MySQL / PostgreSQL / ClickHouse / MariaDB / SQL Server / Oracle) bound to
+`127.0.0.1` only, with publicly known throwaway credentials that must never be
+used for anything real:
+
+```bash
+docker compose -f docker-compose.test.yml up -d
+python -m tests.run_all --env local
+```
+
+All three layers at once:
+
+```powershell
+.\scripts\test-all.ps1                 # database-dependent layers skip explicitly when no containers are up
+.\scripts\test-all.ps1 -TestEnv local
+```
+
+Ports, the `config/python-local.env` defaults, and how to point the suites at
+your own databases are documented in
+**[`docs/本地测试环境搭建.md`](docs/本地测试环境搭建.md)**.
+
+The end-to-end suite (`magic-sql-ai-client/e2e/`) is bound to an internal
+environment and is not published, so E2E results are not expected on a pull
+request. State what you verified by hand instead — which database type and
+version, and which flows you walked through.
 
 Third-party dependency notices are in **[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)**.
 

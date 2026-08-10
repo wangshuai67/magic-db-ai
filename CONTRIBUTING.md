@@ -8,38 +8,45 @@ Thank you for contributing to Magic DB AI.
 - Keep changes focused; do not mix unrelated refactors with a fix or feature.
 - Never commit credentials, private connection details, runtime databases, logs,
   generated reports, packaged applications, or local AI-tool configuration.
-- Describe how you verified your change by hand (see below — this snapshot ships
-  without test code, so automated suites cannot be your evidence here).
+- Add or update automated tests for changed behavior.
 
 ## Development checks
 
-This repository is a snapshot generated from the development repository, and test
-code is deliberately excluded by `scripts/public-snapshot-manifest.json`
-(`tests/`, `magic-sql-ai-client/e2e/`, `magic-sql-ai-server/src/test/`, and every
-`*.spec.*` / `*.test.*` file). Those suites are bound to internal test-database
-hosts and accounts, which must not ship publicly.
-
-What that means in practice: `mvn test` runs zero tests and `npx vitest run`
-finds no spec files. A green result from either is **not** evidence that anything
-passes. There is no `scripts/test-all.ps1` in this snapshot.
-
-The checks that do work here:
+Run the checks that cover your change. Unit tests need no database:
 
 ```powershell
-# Type check and build the frontend
-cd magic-sql-ai-client
-npx vue-tsc --noEmit
-npm run build
+# Backend tests
+cd magic-sql-ai-server
+mvn test
 
-# Compile the backend
-cd ..\magic-sql-ai-server
-mvn package -DskipTests
+# Frontend checks
+cd ..\magic-sql-ai-client
+npx vue-tsc --noEmit
+npx vitest run
+
+# Repository-level regression entry point
+cd ..
+.\scripts\test-all.ps1
 ```
 
-Then run the app (see "从源码运行" in the README) and exercise the path you
-changed against a real database. State in the pull request which database type
-and version you used and which flows you walked through. Maintainers add the
-matching automated tests in the development repository before merging.
+`test-all.ps1` skips the database-dependent layers explicitly when no test
+database is reachable, so a run without containers is not a false green. To
+cover those layers, start the throwaway test databases first — six containers
+bound to `127.0.0.1` with publicly known credentials, never for real use:
+
+```bash
+docker compose -f docker-compose.test.yml up -d
+python -m tests.run_all --env local
+```
+
+See [`docs/本地测试环境搭建.md`](docs/本地测试环境搭建.md) for ports, the
+`config/python-local.env` defaults, and how to point the suites at your own
+databases instead.
+
+The end-to-end suite (`magic-sql-ai-client/e2e/`) is bound to an internal
+environment and is not part of the public snapshot, so E2E results are not
+expected on a pull request. State which database type and version you exercised
+by hand instead.
 
 For documentation-only changes, verify links, commands, and examples manually.
 For public-source preparation, run:
