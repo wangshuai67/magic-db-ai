@@ -320,7 +320,11 @@ DEEPSEEK_API_KEY=...      # DeepSeek
 QWEN_API_KEY=...          # Qwen
 ```
 
-Encryption key for stored data source passwords (set this explicitly in production):
+The encryption key for stored data source passwords is required for backend
+startup; the startup scripts generate it for you. When starting manually, inject
+a secure random value as described in
+[`docs/开发启动说明.md`](docs/开发启动说明.md) — never hardcode it into the
+repository:
 
 ```bash
 MAGIC_SQL_AI_DATASOURCE_SECRET=...

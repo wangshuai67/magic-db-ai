@@ -151,10 +151,18 @@ def real_db_configured():
 def real_db_unavailable_reason():
     if real_db_configured():
         return ""
-    return (
+    reason = (
         "未加载私有测试配置；请设置 MAGIC_TEST_CONFIG_FILE，或在 "
         "MAGIC_DB_PRIVATE_ROOT/config 下提供对应 profile 的 env 文件"
     )
+    # 公开仓没有私有 overlay，默认 office profile 只会报"缺文件"，看不出还有零配置的路。
+    # local profile 的 env 就在仓库里，附带 docker compose 起的一次性容器，直接指过去。
+    if _ENV != _LOCAL_PROFILE and (_REPO_ROOT / "config" / f"python-{_LOCAL_PROFILE}.env").exists():
+        reason += (
+            "；本仓库自带 local profile：先 docker compose -f docker-compose.test.yml up -d，"
+            f"再用 --env {_LOCAL_PROFILE} 运行（无需任何私有配置）"
+        )
+    return reason
 
 
 BASE_URL = _env("MAGIC_TEST_BASE_URL", default="http://localhost:18080")
