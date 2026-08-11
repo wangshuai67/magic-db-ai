@@ -10,36 +10,72 @@
  */
 import { readFileSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
-const pkgPath = resolve(dirname(fileURLToPath(import.meta.url)), '../package.json')
-const raw = readFileSync(pkgPath, 'utf-8')
-const versionMatch = /"version":\s*"([^"]*)"/.exec(raw)
-if (!versionMatch) {
-  console.error('Error: package.json 中未找到 version 字段')
-  process.exit(1)
-}
+const scriptDir = dirname(fileURLToPath(import.meta.url))
+const pkgPath = resolve(scriptDir, '../package.json')
+const lockPath = resolve(scriptDir, '../package-lock.json')
 
-const now = new Date()
-const year = now.getFullYear()
-const month = now.getMonth() + 1
-const day = now.getDate()
-const patchBase = day * 100
+export function nextDateVersion(currentVersion, now = new Date(), requestedSerial) {
+  const year = now.getFullYear()
+  const month = now.getMonth() + 1
+  const day = now.getDate()
+  const patchBase = day * 100
 
-let serial = Number(process.argv[2])
-if (!Number.isInteger(serial) || serial < 1 || serial > 99) {
-  serial = 1
-  const cur = /^(\d+)\.(\d+)\.(\d+)$/.exec(versionMatch[1])
-  if (cur && Number(cur[1]) === year && Number(cur[2]) === month) {
-    const curPatch = Number(cur[3])
-    if (curPatch >= patchBase && curPatch < patchBase + 99) {
-      serial = curPatch - patchBase + 1
+  let serial = Number(requestedSerial)
+  if (!Number.isInteger(serial) || serial < 1 || serial > 99) {
+    serial = 1
+    const cur = /^(\d+)\.(\d+)\.(\d+)$/.exec(currentVersion)
+    if (cur && Number(cur[1]) === year && Number(cur[2]) === month) {
+      const curPatch = Number(cur[3])
+      if (curPatch >= patchBase && curPatch < patchBase + 99) {
+        serial = curPatch - patchBase + 1
+      }
     }
   }
+
+  return { version: `${year}.${month}.${patchBase + serial}`, year, month, day, serial }
 }
 
-const version = `${year}.${month}.${patchBase + serial}`
-writeFileSync(pkgPath, raw.replace(versionMatch[0], `"version": "${version}"`))
+function replaceTopLevelVersion(raw, version, fileName) {
+  const pattern = /^(  )"version":\s*"[^"]*"/m
+  if (!pattern.test(raw)) throw new Error(`${fileName} 中未找到顶层 version 字段`)
+  return raw.replace(pattern, `$1"version": "${version}"`)
+}
 
-const date = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`
-console.log(`version: ${version}（${date} 第 ${String(serial).padStart(2, '0')} 个发行）`)
+export function updateLockfileVersions(raw, version) {
+  let updated = replaceTopLevelVersion(raw, version, 'package-lock.json')
+  const rootPackagePattern = /("packages":\s*\{\s*"":\s*\{\s*"name":\s*"[^"]*",\s*)"version":\s*"[^"]*"/
+  if (!rootPackagePattern.test(updated)) {
+    throw new Error('package-lock.json 中未找到 packages[""] 的 version 字段')
+  }
+  updated = updated.replace(rootPackagePattern, `$1"version": "${version}"`)
+  return updated
+}
+
+export function bumpVersion({
+  now = new Date(),
+  requestedSerial,
+  packagePath = pkgPath,
+  lockfilePath = lockPath,
+} = {}) {
+  const packageRaw = readFileSync(packagePath, 'utf-8')
+  const packageJson = JSON.parse(packageRaw)
+  const result = nextDateVersion(packageJson.version, now, requestedSerial)
+  const lockRaw = readFileSync(lockfilePath, 'utf-8')
+
+  writeFileSync(packagePath, replaceTopLevelVersion(packageRaw, result.version, 'package.json'))
+  writeFileSync(lockfilePath, updateLockfileVersions(lockRaw, result.version))
+  return result
+}
+
+if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+  try {
+    const result = bumpVersion({ requestedSerial: process.argv[2] })
+    const date = `${result.year}-${String(result.month).padStart(2, '0')}-${String(result.day).padStart(2, '0')}`
+    console.log(`version: ${result.version}（${date} 第 ${String(result.serial).padStart(2, '0')} 个发行）`)
+  } catch (error) {
+    console.error(`Error: ${error instanceof Error ? error.message : String(error)}`)
+    process.exit(1)
+  }
+}

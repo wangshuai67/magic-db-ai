@@ -65,7 +65,8 @@
       "magic-sql-ai-client/scripts/package-jre.mjs",
       "magic-sql-ai-client/scripts/probe-jre.mjs",
       "magic-sql-ai-client/scripts/verify-installer.ps1",
-      "magic-sql-ai-client/scripts/version-bump.mjs"
+      "magic-sql-ai-client/scripts/version-bump.mjs",
+      "magic-sql-ai-client/scripts/version-bump.test.mjs"
     ],
     "directories": [
       "docs/images/readme",
