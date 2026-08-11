@@ -159,8 +159,14 @@ function isReviewedExamplePath(relativePath, normalizedMatch, policy) {
     return prefixes.some((prefix) => {
       const normalizedPrefix = String(prefix).replace(/\\/g, '/').replace(/\/{2,}/g, '/').toLowerCase()
       if (!normalizedPrefix) return false
-      return normalizedMatch === normalizedPrefix || normalizedMatch.startsWith(normalizedPrefix + '/') ||
-        normalizedMatch.startsWith(normalizedPrefix + ' ')
+      if (normalizedMatch === normalizedPrefix) return true
+      if (!normalizedMatch.startsWith(normalizedPrefix)) return false
+      // The prefix must end on a boundary, so that a reviewed folder cannot silently waive a
+      // longer unreviewed sibling whose name merely starts with the same characters. A deeper
+      // path continues with a separator; prose that the space-permitting pattern ran into
+      // continues with whitespace or punctuation — and in a CJK comment that punctuation
+      // follows the path directly, with no space before it.
+      return /^[/\s,.;:!?)\]}'"`（）【】《》，。；：！？、]/.test(normalizedMatch.slice(normalizedPrefix.length))
     })
   })
 }

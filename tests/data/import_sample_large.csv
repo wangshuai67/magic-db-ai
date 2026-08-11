@@ -1,0 +1,11 @@
+id,name,email,age,city,department,salary,join_date
+1,张三,zhangsan@example.com,28,北京,研发部,15000,2022-03-01
+2,李四,lisi@example.com,32,上海,产品部,18000,2021-06-15
+3,王五,wangwu@example.com,25,广州,设计部,12000,2023-01-10
+4,赵六,zhaoliu@example.com,30,深圳,运营部,13500,2022-09-20
+5,钱七,qianqi@example.com,27,杭州,研发部,16000,2022-11-05
+6,孙八,sunba@example.com,35,成都,销售部,14000,2020-04-18
+7,周九,zhoujiu@example.com,29,武汉,研发部,17000,2021-12-01
+8,吴十,wushi@example.com,31,南京,财务部,11000,2023-03-22
+9,郑一,zhengyi@example.com,26,西安,研发部,15500,2022-07-08
+10,冯二,fenger@example.com,33,重庆,人事部,10500,2021-08-30

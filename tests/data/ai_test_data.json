@@ -1,0 +1,52 @@
+{
+  "ai_prompts": {
+    "nl2sql": {
+      "system": "你是一个专业的SQL生成助手。根据用户的自然语言描述，生成准确的SQL查询语句。",
+      "examples": [
+        {
+          "input": "查询所有用户的姓名和邮箱",
+          "output": "SELECT name, email FROM users;"
+        },
+        {
+          "input": "统计每个城市的用户数量",
+          "output": "SELECT city, COUNT(*) as count FROM users GROUP BY city;"
+        },
+        {
+          "input": "查询最近7天注册的用户",
+          "output": "SELECT * FROM users WHERE created_at >= DATE_SUB(NOW(), INTERVAL 7 DAY);"
+        }
+      ]
+    },
+    "sql_explain": {
+      "system": "你是一个SQL解释专家。用简洁易懂的语言解释SQL语句的含义和执行逻辑。",
+      "examples": [
+        {
+          "input": "SELECT u.name, COUNT(o.id) as order_count FROM users u LEFT JOIN orders o ON u.id = o.user_id GROUP BY u.id;",
+          "output": "这条SQL查询每个用户的订单数量：\n1. 从users表获取用户信息\n2. 左连接orders表获取订单\n3. 按用户ID分组\n4. 统计每个用户的订单数量"
+        }
+      ]
+    }
+  },
+  "test_queries": [
+    {
+      "description": "简单查询",
+      "nl": "查询所有用户",
+      "expected_sql": "SELECT * FROM users;"
+    },
+    {
+      "description": "条件查询",
+      "nl": "查询年龄大于25岁的用户",
+      "expected_sql": "SELECT * FROM users WHERE age > 25;"
+    },
+    {
+      "description": "聚合查询",
+      "nl": "统计每个部门的平均工资",
+      "expected_sql": "SELECT department, AVG(salary) as avg_salary FROM employees GROUP BY department;"
+    },
+    {
+      "description": "关联查询",
+      "nl": "查询用户及其订单信息",
+      "expected_sql": "SELECT u.name, o.product_name, o.amount FROM users u JOIN orders o ON u.id = o.user_id;"
+    }
+  ]
+}

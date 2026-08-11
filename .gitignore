@@ -47,6 +47,20 @@ tmp-*/
 # Local app data
 magic-sql-ai-server/data/
 data/
+# tests/data/ holds committed fixtures, not runtime state, so it is un-ignored back out of the
+# blanket data/ rule above. A directory has to be un-ignored before git will look inside it, so
+# the runtime artifacts that land in there are re-ignored by name below.
+!tests/data/
+tests/data/*.pid
+tests/data/*.trace.db
+tests/data/*.mv.db
+tests/data/snapshot_*
+tests/data/ui_*
+tests/data/*_report_*
+tests/data/*_SUMMARY.md
+tests/data/dbeaver_sample.dbp
+tests/data/navicat_sample.ncx
+tests/data/test-import-users.csv
 bug截图/
 
 # Local development secrets and runtime overlays

@@ -1,0 +1,37 @@
+{
+  "backup_configs": [
+    {
+      "name": "每日全量备份",
+      "dataSourceId": 1,
+      "database": "prod_db",
+      "includeStructure": true,
+      "includeData": true,
+      "compress": true,
+      "schedule": "0 2 * * *",
+      "description": "每天凌晨2点执行全量备份"
+    },
+    {
+      "name": "仅结构备份",
+      "dataSourceId": 2,
+      "database": "test_db",
+      "includeStructure": true,
+      "includeData": false,
+      "compress": false,
+      "description": "仅备份数据库结构"
+    }
+  ],
+  "monitoring_thresholds": {
+    "slow_query_time": 2.0,
+    "connection_limit": 100,
+    "cpu_usage_warning": 80,
+    "memory_usage_warning": 85,
+    "disk_usage_warning": 90
+  },
+  "sql_safety_rules": {
+    "dangerous_keywords": ["DROP", "TRUNCATE", "DELETE FROM", "UPDATE"],
+    "max_rows_without_where": 1000,
+    "require_where_for_update": true,
+    "require_where_for_delete": true,
+    "read_only_default": true
+  }
+}

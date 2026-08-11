@@ -19,6 +19,15 @@
       "magic-sql-ai-client/tsconfig.node.json",
       "magic-sql-ai-client/vite.config.ts",
       "magic-sql-ai-client/vitest.config.ts",
+      "magic-sql-ai-client/playwright.config.ts",
+      "magic-sql-ai-client/playwright.gbase8s.config.ts",
+      "magic-sql-ai-client/playwright.hermetic.config.ts",
+      "magic-sql-ai-client/playwright.local-chrome.config.ts",
+      "magic-sql-ai-client/playwright.official-screenshots.config.ts",
+      "magic-sql-ai-client/playwright.screenshots.config.ts",
+      "magic-sql-ai-client/playwright.visual.config.ts",
+      "magic-sql-ai-client/playwright.workbench-local.config.ts",
+      "magic-sql-ai-client/scripts/validate-playwright-json.mjs",
       "magic-sql-ai-server/.mvn/maven.config",
       "magic-sql-ai-server/.mvn/settings.xml",
       "magic-sql-ai-server/pom.xml",
@@ -60,6 +69,8 @@
     ],
     "directories": [
       "docs/images/readme",
+      "magic-sql-ai-client/benchmarks",
+      "magic-sql-ai-client/e2e",
       "magic-sql-ai-client/electron",
       "magic-sql-ai-client/src",
       "magic-sql-ai-client/tests",
@@ -99,9 +110,17 @@
     "pathPrefixes": [
       "data",
       "enterprise",
-      "magic-sql-ai-client/benchmarks",
+      "magic-sql-ai-client/benchmarks/reports",
       "magic-sql-ai-client/data",
-      "magic-sql-ai-client/e2e",
+      "magic-sql-ai-client/e2e/.auth",
+      "magic-sql-ai-client/e2e/coverage",
+      "magic-sql-ai-client/e2e/official-screenshots",
+      "magic-sql-ai-client/e2e/report",
+      "magic-sql-ai-client/e2e/report-",
+      "magic-sql-ai-client/e2e/screenshots",
+      "magic-sql-ai-client/e2e/temp",
+      "magic-sql-ai-client/e2e/test-results",
+      "magic-sql-ai-client/e2e/test-results-",
       "magic-sql-ai-client/jre",
       "magic-sql-ai-client/jre-",
       "magic-sql-ai-client/src/enterprise",
@@ -116,10 +135,8 @@
       "tests/13_ai_assistant/results"
     ],
     "exactPaths": [
-      "magic-sql-ai-client/playwright.local-chrome.config.ts",
       "magic-sql-ai-client/scripts/capture-manual-screenshots.mjs",
       "magic-sql-ai-client/scripts/dump-ai-matrix.ts",
-      "magic-sql-ai-client/scripts/validate-playwright-json.mjs",
       "magic-sql-ai-client/scripts/verify-helper-parity.mjs",
       "scripts/deploy-official-site.mjs",
       "scripts/deploy-official-site.sh",
@@ -143,11 +160,6 @@
       "magic-sql-ai-client/src/__tests__/chinese-test-databases.spec.ts",
       "magic-sql-ai-client/src/__tests__/e2e-database-config-safety.spec.ts",
       "magic-sql-ai-client/src/__tests__/e2e-error-gate-allowlist.spec.ts",
-      "magic-sql-ai-client/src/__tests__/benchmark-core/fixtures.spec.ts",
-      "magic-sql-ai-client/src/__tests__/benchmark-core/report.spec.ts",
-      "magic-sql-ai-client/src/__tests__/benchmark-core/runner.spec.ts",
-      "magic-sql-ai-client/src/__tests__/benchmark-core/statistics.spec.ts",
-      "magic-sql-ai-client/src/__tests__/benchmark-core/thresholds.spec.ts",
       "magic-sql-ai-client/src/__tests__/electron/installed-electron-ui-legibility.spec.ts",
       "magic-sql-ai-client/src/__tests__/electron/jre-manifest.spec.ts",
       "magic-sql-ai-client/src/__tests__/electron/jre-recipe.spec.ts",
@@ -368,7 +380,7 @@
     "reviewedExampleWindowsPaths": [
       {
         "path": "scripts/public-snapshot-manifest.json",
-        "pathPrefixes": ["E:\\magic-db", "E:\\Apps", "D:\\folder", "D:/folder", "D:\\legacy-folder"],
+        "pathPrefixes": ["E:\\magic-db", "E:\\Apps", "D:\\folder", "D:/folder", "D:\\legacy-folder", "C:\\Program Files\\Google\\Chrome"],
         "reason": "This policy file must quote the very literals it waives; same self-exemption as internalTermExemptPaths"
       },
       {
@@ -380,6 +392,11 @@
         "path": "magic-sql-ai-client/scripts/verify-installer.ps1",
         "pathPrefixes": ["D:\\folder"],
         "reason": "Asserts the installer's own legacy-path repair string; the literal must match installer.nsh byte for byte"
+      },
+      {
+        "path": "magic-sql-ai-client/playwright.local-chrome.config.ts",
+        "pathPrefixes": ["C:\\Program Files\\Google\\Chrome"],
+        "reason": "Standard OS install location for Chrome, named in a comment to explain why channel:'chrome' is used instead of a bundled browser; no developer or machine path"
       }
     ],
     "reviewedTestFindingExemptions": [
@@ -387,6 +404,26 @@
             "path": "docker-compose.test.yml",
             "codes": ["secret-assignment"],
             "reason": "Throwaway credentials for localhost-only test containers; no real system accepts them"
+      },
+      {
+            "path": "magic-sql-ai-client/e2e/tests/08-settings.spec.ts",
+            "codes": ["secret-assignment"],
+            "reason": "Synthetic AI provider keys ('original-key' / 'e2e-key') asserting the settings form persists and re-reads a key; no gateway accepts them"
+      },
+      {
+            "path": "magic-sql-ai-client/e2e/tests/08-settings-network-proxy.spec.ts",
+            "codes": ["secret-assignment"],
+            "reason": "Synthetic proxy credential ('e2e-password') against a .local test host; no real proxy accepts it"
+      },
+      {
+            "path": "magic-sql-ai-client/e2e/tests/36-connection-management-deep.spec.ts",
+            "codes": ["secret-assignment"],
+            "reason": "Synthetic datasource password asserting the connection dialog round-trips a value; host defaults to empty so it reaches nothing"
+      },
+      {
+            "path": "magic-sql-ai-client/e2e/tests/45-network-proxy-persistence-rollback.spec.ts",
+            "codes": ["secret-assignment"],
+            "reason": "Synthetic proxy credential ('rollback-password') asserting settings rollback discards the pending value"
       },
       {
             "path": "magic-sql-ai-client/src/stores/session.spec.ts",

@@ -1,0 +1,54 @@
+{
+  "schemaVersion": "1.0",
+  "suiteName": "magicdb-deterministic-local",
+  "runId": "local-smoke-v1",
+  "generatedAt": "2000-01-01T00:00:00.000Z",
+  "seed": "magicdb-benchmark-v1",
+  "buildType": "development",
+  "warmupIterations": 1,
+  "sampleIterations": 5,
+  "workloads": [
+    {
+      "id": "fixture.large-sql.generate",
+      "options": {
+        "statementCount": 40,
+        "selectedColumnCount": 16,
+        "joinCount": 5,
+        "predicateCount": 8,
+        "cteCount": 2
+      }
+    },
+    {
+      "id": "fixture.large-schema.generate",
+      "options": {
+        "schemaCount": 8,
+        "tablesPerSchema": 80,
+        "columnsPerTable": 24,
+        "indexesPerTable": 3
+      }
+    },
+    {
+      "id": "fixture.result-rows.generate",
+      "options": {
+        "rowCount": 10000,
+        "columnCount": 20,
+        "nullEvery": 17,
+        "textPayloadLength": 24
+      }
+    },
+    {
+      "id": "fixture.redis-keys.generate",
+      "options": {
+        "keyCount": 50000,
+        "namespaceCount": 12
+      }
+    },
+    {
+      "id": "fixture.mongo-documents.generate",
+      "options": {
+        "documentCount": 20000,
+        "nestedFieldCount": 8
+      }
+    }
+  ]
+}

@@ -1,0 +1,48 @@
+{
+  "sync_profiles": [
+    {
+      "name": "开发环境同步到测试",
+      "sourceDataSourceId": 1,
+      "sourceDatabase": "dev_db",
+      "targetDataSourceId": 2,
+      "targetDatabase": "test_db",
+      "syncStructure": true,
+      "syncData": false,
+      "description": "每日同步开发环境表结构到测试环境"
+    },
+    {
+      "name": "生产备份同步",
+      "sourceDataSourceId": 3,
+      "sourceDatabase": "prod_db",
+      "targetDataSourceId": 4,
+      "targetDatabase": "backup_db",
+      "syncStructure": true,
+      "syncData": true,
+      "description": "生产数据库完整备份同步"
+    }
+  ],
+  "transfer_profiles": [
+    {
+      "name": "MySQL迁移到PostgreSQL",
+      "sourceDataSourceId": 1,
+      "sourceDatabase": "mysql_db",
+      "targetDataSourceId": 5,
+      "targetDatabase": "postgres_db",
+      "createTargetTables": true,
+      "transferData": true,
+      "batchSize": 1000,
+      "description": "MySQL数据迁移到PostgreSQL"
+    },
+    {
+      "name": "ClickHouse数据导入",
+      "sourceDataSourceId": 2,
+      "sourceDatabase": "oltp_db",
+      "targetDataSourceId": 6,
+      "targetDatabase": "olap_db",
+      "createTargetTables": false,
+      "transferData": true,
+      "batchSize": 5000,
+      "description": "OLTP数据导入到ClickHouse分析库"
+    }
+  ]
+}

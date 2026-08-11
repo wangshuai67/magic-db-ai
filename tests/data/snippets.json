@@ -1,0 +1,32 @@
+[
+  {
+    "title": "查询用户订单",
+    "category": "查询",
+    "content": "SELECT u.name, o.product_name, o.amount, o.status\nFROM users u\nJOIN orders o ON u.id = o.user_id\nWHERE o.created_at >= DATE_SUB(NOW(), INTERVAL 30 DAY)\nORDER BY o.created_at DESC;",
+    "description": "查询最近30天的用户订单信息"
+  },
+  {
+    "title": "统计部门人数",
+    "category": "统计",
+    "content": "SELECT department, COUNT(*) as count, AVG(salary) as avg_salary\nFROM employees\nGROUP BY department\nHAVING COUNT(*) > 5\nORDER BY count DESC;",
+    "description": "统计各部门人数和平均工资"
+  },
+  {
+    "title": "创建用户表",
+    "category": "DDL",
+    "content": "CREATE TABLE users (\n  id INT PRIMARY KEY AUTO_INCREMENT,\n  name VARCHAR(100) NOT NULL,\n  email VARCHAR(255) UNIQUE NOT NULL,\n  age INT,\n  city VARCHAR(50),\n  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;",
+    "description": "创建用户表结构"
+  },
+  {
+    "title": "批量更新状态",
+    "category": "更新",
+    "content": "UPDATE orders\nSET status = 'expired'\nWHERE status = 'pending'\n  AND created_at < DATE_SUB(NOW(), INTERVAL 7 DAY);",
+    "description": "将7天前的待处理订单标记为过期"
+  },
+  {
+    "title": "删除重复数据",
+    "category": "清理",
+    "content": "DELETE t1 FROM users t1\nINNER JOIN users t2\nWHERE t1.id > t2.id\n  AND t1.email = t2.email;",
+    "description": "删除邮箱重复的用户记录"
+  }
+]
