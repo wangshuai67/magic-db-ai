@@ -147,16 +147,19 @@ async function executeSql(page: Page) {
 }
 
 async function switchToDatabaseMode(page: Page) {
-  // 切换到数据库筛选模式
-  const queryModeSegment = page.locator('.result-query-mode').first()
-  if (await queryModeSegment.isVisible().catch(() => false)) {
-    const databaseOption = queryModeSegment.locator('label').filter({ hasText: '数据库' }).first()
-    await databaseOption.click()
-    await page.waitForTimeout(500)
-  }
+  // 从紧凑搜索入口切换到数据库筛选模式
+  const queryModeTrigger = page.getByTestId('result-query-mode-trigger').first()
+  await queryModeTrigger.click()
+  await page.getByTestId('result-query-mode-database').click()
+  await expect(page.locator('.result-database-query')).toBeVisible()
 }
 
-async function addDatabaseFilter(page: Page, column: string, operator: string, value?: string, endValue?: string) {
+type DatabaseOperator =
+  | 'EQ' | 'NE' | 'GT' | 'GTE' | 'LT' | 'LTE'
+  | 'CONTAINS' | 'STARTS_WITH' | 'ENDS_WITH'
+  | 'BETWEEN' | 'IN' | 'IS_NULL' | 'IS_NOT_NULL'
+
+async function addDatabaseFilter(page: Page, column: string, operator: DatabaseOperator, value?: string, endValue?: string) {
   const addFilterBtn = page.locator('.result-database-query button').filter({ hasText: '添加条件' }).first()
   await addFilterBtn.click()
   await page.waitForTimeout(300)
@@ -165,30 +168,26 @@ async function addDatabaseFilter(page: Page, column: string, operator: string, v
   const rules = page.locator('.result-database-rule')
   const lastRule = rules.last()
 
-  // 选择列
+  // 选择列；Element Plus 会保留历史下拉 DOM，只操作当前可见下拉
   const columnSelect = lastRule.locator('.rule-column').first()
   await columnSelect.click()
-  await page.waitForTimeout(200)
-  await page.locator('.el-select-dropdown__item').filter({ hasText: column }).first().click()
-  await page.waitForTimeout(200)
+  await page.locator('.el-select-dropdown:visible .el-select-dropdown__item').filter({ hasText: column }).click()
 
-  // 选择操作符
+  // 通过稳定的业务值选择操作符，不依赖中文展示文案
   const operatorSelect = lastRule.locator('.rule-operator').first()
   await operatorSelect.click()
-  await page.waitForTimeout(200)
-  await page.locator('.el-select-dropdown__item').filter({ hasText: operator }).first().click()
-  await page.waitForTimeout(200)
+  await page.locator('.el-select-dropdown:visible').getByTestId(`result-database-operator-${operator}`).click()
 
   // 输入值
   if (value && !['IS_NULL', 'IS_NOT_NULL'].includes(operator)) {
-    const valueInput = lastRule.locator('.rule-value').first()
+    const valueInput = lastRule.locator('.rule-value input').first()
     await valueInput.fill(value)
     await page.waitForTimeout(200)
   }
 
   // BETWEEN 需要输入结束值
   if (endValue && operator === 'BETWEEN') {
-    const endValueInput = lastRule.locator('.rule-value').nth(1)
+    const endValueInput = lastRule.locator('.rule-value input').nth(1)
     await endValueInput.fill(endValue)
     await page.waitForTimeout(200)
   }
@@ -205,31 +204,25 @@ async function addDatabaseSort(page: Page, column: string, direction: 'ASC' | 'D
   // 选择列
   const columnSelect = lastSort.locator('.rule-column').first()
   await columnSelect.click()
-  await page.waitForTimeout(200)
-  await page.locator('.el-select-dropdown__item').filter({ hasText: column }).first().click()
-  await page.waitForTimeout(200)
+  await page.locator('.el-select-dropdown:visible .el-select-dropdown__item').filter({ hasText: column }).click()
 
   // 选择方向
   const directionSelect = lastSort.locator('.rule-operator').first()
   await directionSelect.click()
-  await page.waitForTimeout(200)
-  await page.locator('.el-select-dropdown__item').filter({ hasText: direction }).first().click()
-  await page.waitForTimeout(200)
+  await page.locator('.el-select-dropdown:visible .el-select-dropdown__item').filter({ hasText: direction }).click()
 }
 
 async function getSqlPreview(page: Page): Promise<string> {
   const previewBlock = page.locator('.result-query-preview pre').first()
-  if (await previewBlock.isVisible().catch(() => false)) {
-    return (await previewBlock.textContent()) || ''
-  }
-  return ''
+  await expect(previewBlock).toHaveCount(1)
+  return (await previewBlock.textContent()) || ''
 }
 
 async function applyDatabaseQuery(page: Page) {
   const applyBtn = page.locator('.result-database-query button').filter({ hasText: '应用' }).first()
 
   const responsePromise = page.waitForResponse(
-    res => res.url().includes('/api/sql/result-query') && res.request().method() === 'POST',
+    res => res.url().includes('/api/sql/result-query/page') && res.request().method() === 'POST',
     { timeout: 30000 }
   )
 
@@ -259,47 +252,38 @@ test.describe('工作台 - 服务端分页与数据库筛选验证', () => {
 
   test('单条件筛选 - 等于操作符 SQL 生成', async ({ page }) => {
     await openWorkbench(page, ctx)
-    await setEditorSql(page, `SELECT * FROM \`${ctx.tableName}\` LIMIT 1000`)
+    await setEditorSql(page, `SELECT * FROM \`${ctx.tableName}\``)
     await executeSql(page)
     await switchToDatabaseMode(page)
 
     // 添加筛选条件：department = 'IT'
-    await addDatabaseFilter(page, 'department', '=', 'IT')
-
-    // 获取 SQL 预览
+    await addDatabaseFilter(page, 'department', 'EQ', 'IT')
+    const { requestBody } = await applyDatabaseQuery(page)
     const preview = await getSqlPreview(page)
+
     expect(preview).toContain('WHERE')
     expect(preview).toMatch(/`?department`?\s*=\s*\?/)
-
-    // 应用并验证请求参数
-    const { requestBody } = await applyDatabaseQuery(page)
-
     expect(requestBody.filters).toHaveLength(1)
     expect(requestBody.filters[0].column).toBe('department')
-    expect(requestBody.filters[0].operator).toBe('=')
+    expect(requestBody.filters[0].operator).toBe('EQ')
     expect(requestBody.filters[0].value).toBe('IT')
   })
 
   test('多条件 AND 逻辑 - SQL 生成验证', async ({ page }) => {
     await openWorkbench(page, ctx)
-    await setEditorSql(page, `SELECT * FROM \`${ctx.tableName}\` LIMIT 1000`)
+    await setEditorSql(page, `SELECT * FROM \`${ctx.tableName}\``)
     await executeSql(page)
     await switchToDatabaseMode(page)
 
-    // 添加两个 AND 条件
-    await addDatabaseFilter(page, 'department', '=', 'IT')
-    await addDatabaseFilter(page, 'status', '=', 'active')
-
+    await addDatabaseFilter(page, 'department', 'EQ', 'IT')
+    await addDatabaseFilter(page, 'status', 'EQ', 'active')
+    const { requestBody } = await applyDatabaseQuery(page)
     const preview = await getSqlPreview(page)
 
-    // 验证 SQL 包含 AND
     expect(preview).toContain('WHERE')
     expect(preview).toContain('AND')
     expect(preview).toMatch(/`?department`?\s*=\s*\?/)
     expect(preview).toMatch(/`?status`?\s*=\s*\?/)
-
-    const { requestBody } = await applyDatabaseQuery(page)
-
     expect(requestBody.filters).toHaveLength(2)
     expect(requestBody.filters[0].conjunction).toBe('AND')
     expect(requestBody.filters[1].conjunction).toBe('AND')
@@ -307,53 +291,39 @@ test.describe('工作台 - 服务端分页与数据库筛选验证', () => {
 
   test('多条件 OR 逻辑 - SQL 生成验证', async ({ page }) => {
     await openWorkbench(page, ctx)
-    await setEditorSql(page, `SELECT * FROM \`${ctx.tableName}\` LIMIT 1000`)
+    await setEditorSql(page, `SELECT * FROM \`${ctx.tableName}\``)
     await executeSql(page)
     await switchToDatabaseMode(page)
 
-    // 添加第一个条件
-    await addDatabaseFilter(page, 'department', '=', 'IT')
+    await addDatabaseFilter(page, 'department', 'EQ', 'IT')
+    await addDatabaseFilter(page, 'department', 'EQ', 'HR')
 
-    // 添加第二个条件并修改为 OR
-    await addDatabaseFilter(page, 'department', '=', 'HR')
-
-    // 修改第二个条件的连接词为 OR
     const rules = page.locator('.result-database-rule')
     const secondRule = rules.nth(1)
     const conjunctionSelect = secondRule.locator('.rule-conjunction').first()
     await conjunctionSelect.click()
-    await page.waitForTimeout(200)
-    await page.locator('.el-select-dropdown__item').filter({ hasText: 'OR' }).first().click()
-    await page.waitForTimeout(300)
-
-    const preview = await getSqlPreview(page)
-
-    // 验证 SQL 包含 OR
-    expect(preview).toContain('WHERE')
-    expect(preview).toContain('OR')
+    await page.locator('.el-select-dropdown:visible .el-select-dropdown__item').filter({ hasText: 'OR' }).click()
 
     const { requestBody } = await applyDatabaseQuery(page)
+    const preview = await getSqlPreview(page)
 
+    expect(preview).toContain('WHERE')
+    expect(preview).toContain('OR')
     expect(requestBody.filters).toHaveLength(2)
     expect(requestBody.filters[1].conjunction).toBe('OR')
   })
 
   test('BETWEEN 操作符 - 参数绑定验证', async ({ page }) => {
     await openWorkbench(page, ctx)
-    await setEditorSql(page, `SELECT * FROM \`${ctx.tableName}\` LIMIT 1000`)
+    await setEditorSql(page, `SELECT * FROM \`${ctx.tableName}\``)
     await executeSql(page)
     await switchToDatabaseMode(page)
 
-    // 添加 BETWEEN 条件：age BETWEEN 25 AND 35
     await addDatabaseFilter(page, 'age', 'BETWEEN', '25', '35')
-
+    const { requestBody } = await applyDatabaseQuery(page)
     const preview = await getSqlPreview(page)
 
-    // 验证 SQL 包含 BETWEEN
     expect(preview).toMatch(/`?age`?\s+BETWEEN\s+\?\s+AND\s+\?/)
-
-    const { requestBody } = await applyDatabaseQuery(page)
-
     expect(requestBody.filters).toHaveLength(1)
     expect(requestBody.filters[0].operator).toBe('BETWEEN')
     expect(requestBody.filters[0].value).toBe('25')
@@ -362,86 +332,67 @@ test.describe('工作台 - 服务端分页与数据库筛选验证', () => {
 
   test('IN 操作符 - 多值参数绑定', async ({ page }) => {
     await openWorkbench(page, ctx)
-    await setEditorSql(page, `SELECT * FROM \`${ctx.tableName}\` LIMIT 1000`)
+    await setEditorSql(page, `SELECT * FROM \`${ctx.tableName}\``)
     await executeSql(page)
     await switchToDatabaseMode(page)
 
-    // 添加 IN 条件：department IN ('IT', 'HR', 'Finance')
     await addDatabaseFilter(page, 'department', 'IN', 'IT,HR,Finance')
-
+    const { requestBody } = await applyDatabaseQuery(page)
     const preview = await getSqlPreview(page)
 
-    // 验证 SQL 包含 IN 和占位符
     expect(preview).toMatch(/`?department`?\s+IN\s*\(/)
     expect(preview).toContain('?')
-
-    const { requestBody } = await applyDatabaseQuery(page)
-
     expect(requestBody.filters).toHaveLength(1)
     expect(requestBody.filters[0].operator).toBe('IN')
-    expect(requestBody.filters[0].value).toBe('IT,HR,Finance')
+    expect(requestBody.filters[0].values).toEqual(['IT', 'HR', 'Finance'])
+    expect(requestBody.filters[0].value).toBeUndefined()
   })
 
   test('IS NULL 操作符 - 无参数验证', async ({ page }) => {
     await openWorkbench(page, ctx)
-    await setEditorSql(page, `SELECT * FROM \`${ctx.tableName}\` LIMIT 1000`)
+    await setEditorSql(page, `SELECT * FROM \`${ctx.tableName}\``)
     await executeSql(page)
     await switchToDatabaseMode(page)
 
-    // 添加 IS NULL 条件
-    await addDatabaseFilter(page, 'name', 'IS NULL')
-
+    await addDatabaseFilter(page, 'name', 'IS_NULL')
+    const { requestBody } = await applyDatabaseQuery(page)
     const preview = await getSqlPreview(page)
 
-    // 验证 SQL 包含 IS NULL
     expect(preview).toMatch(/`?name`?\s+IS\s+NULL/)
     expect(preview).not.toContain('= ?')
-
-    const { requestBody } = await applyDatabaseQuery(page)
-
     expect(requestBody.filters).toHaveLength(1)
-    expect(requestBody.filters[0].operator).toBe('IS NULL')
+    expect(requestBody.filters[0].operator).toBe('IS_NULL')
     expect(requestBody.filters[0].value).toBeUndefined()
   })
 
-  test('LIKE 操作符 - 模糊查询', async ({ page }) => {
+  test('包含操作符 - 模糊查询', async ({ page }) => {
     await openWorkbench(page, ctx)
-    await setEditorSql(page, `SELECT * FROM \`${ctx.tableName}\` LIMIT 1000`)
+    await setEditorSql(page, `SELECT * FROM \`${ctx.tableName}\``)
     await executeSql(page)
     await switchToDatabaseMode(page)
 
-    // 添加 LIKE 条件：name LIKE '%Employee1%'
-    await addDatabaseFilter(page, 'name', 'LIKE', '%Employee1%')
-
+    await addDatabaseFilter(page, 'name', 'CONTAINS', 'Employee1')
+    const { requestBody } = await applyDatabaseQuery(page)
     const preview = await getSqlPreview(page)
 
-    // 验证 SQL 包含 LIKE
     expect(preview).toMatch(/`?name`?\s+LIKE\s+\?/)
-
-    const { requestBody } = await applyDatabaseQuery(page)
-
     expect(requestBody.filters).toHaveLength(1)
-    expect(requestBody.filters[0].operator).toBe('LIKE')
-    expect(requestBody.filters[0].value).toBe('%Employee1%')
+    expect(requestBody.filters[0].operator).toBe('CONTAINS')
+    expect(requestBody.filters[0].value).toBe('Employee1')
   })
 
   test('排序功能 - ORDER BY 生成', async ({ page }) => {
     await openWorkbench(page, ctx)
-    await setEditorSql(page, `SELECT * FROM \`${ctx.tableName}\` LIMIT 1000`)
+    await setEditorSql(page, `SELECT * FROM \`${ctx.tableName}\``)
     await executeSql(page)
     await switchToDatabaseMode(page)
 
-    // 添加排序：age DESC
     await addDatabaseSort(page, 'age', 'DESC')
-
+    const { requestBody } = await applyDatabaseQuery(page)
     const preview = await getSqlPreview(page)
 
-    // 验证 SQL 包含 ORDER BY
     expect(preview).toContain('ORDER BY')
     expect(preview).toMatch(/`?age`?\s+DESC/)
-
-    const { requestBody } = await applyDatabaseQuery(page)
-
     expect(requestBody.sorts).toHaveLength(1)
     expect(requestBody.sorts[0].column).toBe('age')
     expect(requestBody.sorts[0].direction).toBe('DESC')
@@ -449,91 +400,72 @@ test.describe('工作台 - 服务端分页与数据库筛选验证', () => {
 
   test('筛选 + 排序组合 - 完整 SQL 生成', async ({ page }) => {
     await openWorkbench(page, ctx)
-    await setEditorSql(page, `SELECT * FROM \`${ctx.tableName}\` LIMIT 1000`)
+    await setEditorSql(page, `SELECT * FROM \`${ctx.tableName}\``)
     await executeSql(page)
     await switchToDatabaseMode(page)
 
-    // 添加筛选和排序
-    await addDatabaseFilter(page, 'department', '=', 'IT')
-    await addDatabaseFilter(page, 'age', '>', '30')
+    await addDatabaseFilter(page, 'department', 'EQ', 'IT')
+    await addDatabaseFilter(page, 'age', 'GT', '30')
     await addDatabaseSort(page, 'salary', 'DESC')
-
+    const { requestBody } = await applyDatabaseQuery(page)
     const preview = await getSqlPreview(page)
 
-    // 验证 SQL 结构完整
     expect(preview).toContain('WHERE')
     expect(preview).toContain('AND')
     expect(preview).toContain('ORDER BY')
     expect(preview).toMatch(/`?department`?\s*=\s*\?/)
     expect(preview).toMatch(/`?age`?\s*>\s*\?/)
     expect(preview).toMatch(/`?salary`?\s+DESC/)
-
-    const { requestBody } = await applyDatabaseQuery(page)
-
     expect(requestBody.filters).toHaveLength(2)
     expect(requestBody.sorts).toHaveLength(1)
   })
 
   test('清空筛选与排序 - 验证重置', async ({ page }) => {
     await openWorkbench(page, ctx)
-    await setEditorSql(page, `SELECT * FROM \`${ctx.tableName}\` LIMIT 1000`)
+    await setEditorSql(page, `SELECT * FROM \`${ctx.tableName}\``)
     await executeSql(page)
     await switchToDatabaseMode(page)
 
-    // 添加筛选和排序
-    await addDatabaseFilter(page, 'department', '=', 'IT')
+    await addDatabaseFilter(page, 'department', 'EQ', 'IT')
     await addDatabaseSort(page, 'age', 'ASC')
 
-    // 点击清空按钮
     const clearBtn = page.locator('.result-database-query button').filter({ hasText: '清空' }).first()
     await clearBtn.click()
-    await page.waitForTimeout(500)
 
-    // 验证筛选和排序都被清空
     const filterRules = page.locator('.result-database-rule').filter({ hasNotText: '排序' })
     const sortRules = page.locator('.result-database-rule').filter({ hasText: '排序' })
-
-    expect(await filterRules.count()).toBe(0)
-    expect(await sortRules.count()).toBe(0)
-
-    const preview = await getSqlPreview(page)
-    expect(preview).not.toContain('WHERE')
-    expect(preview).not.toContain('ORDER BY')
+    await expect(filterRules).toHaveCount(0)
+    await expect(sortRules).toHaveCount(0)
+    await expect(page.locator('.result-query-preview')).toHaveCount(0)
   })
 
   test('SQL 预览与实际执行一致性验证', async ({ page }) => {
     await openWorkbench(page, ctx)
-    await setEditorSql(page, `SELECT id, name, department FROM \`${ctx.tableName}\` LIMIT 1000`)
+    await setEditorSql(page, `SELECT id, name, age, department FROM \`${ctx.tableName}\``)
     await executeSql(page)
     await switchToDatabaseMode(page)
 
-    // 添加复杂条件
-    await addDatabaseFilter(page, 'department', '=', 'IT')
+    await addDatabaseFilter(page, 'department', 'EQ', 'IT')
     await addDatabaseFilter(page, 'age', 'BETWEEN', '25', '35')
     await addDatabaseSort(page, 'id', 'ASC')
 
-    // 获取预览 SQL
+    const { requestBody } = await applyDatabaseQuery(page)
     const preview = await getSqlPreview(page)
 
-    // 应用并捕获实际请求
-    const { requestBody } = await applyDatabaseQuery(page)
-
-    // 验证请求参数与预览 SQL 一致
     expect(requestBody.filters).toHaveLength(2)
     expect(requestBody.filters[0].column).toBe('department')
+    expect(requestBody.filters[0].operator).toBe('EQ')
     expect(requestBody.filters[0].value).toBe('IT')
     expect(requestBody.filters[1].column).toBe('age')
     expect(requestBody.filters[1].operator).toBe('BETWEEN')
     expect(requestBody.filters[1].value).toBe('25')
     expect(requestBody.filters[1].endValue).toBe('35')
-
     expect(requestBody.sorts).toHaveLength(1)
     expect(requestBody.sorts[0].column).toBe('id')
     expect(requestBody.sorts[0].direction).toBe('ASC')
 
-    // 验证预览 SQL 包含所有条件
     expect(preview).toMatch(/`?department`?\s*=\s*\?/)
     expect(preview).toMatch(/`?age`?\s+BETWEEN\s+\?\s+AND\s+\?/)
-    expect(preview).toMatch(/ORDER BY\s+`?id`?\s+ASC/)
+    expect(preview).toMatch(/ORDER BY[\s\S]*`?id`?\s+ASC/)
   })
 })

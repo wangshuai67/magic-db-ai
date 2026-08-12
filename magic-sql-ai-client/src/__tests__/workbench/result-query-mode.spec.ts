@@ -8,15 +8,20 @@ const outputPanel = read('src/components/workbench/OutputPanel.vue')
 const workbench = read('src/views/WorkbenchView.vue')
 
 describe('结果筛选与排序双模式', () => {
-  it('服务端分页始终显示明确的当前页/数据库模式入口', () => {
-    expect(outputPanel).toContain('v-if="resultState.serverPaginated"')
-    expect(outputPanel).toContain("{ label: '当前页', value: 'current-page' }")
-    expect(outputPanel).toContain("{ label: '数据库', value: 'database' }")
+  it('服务端分页使用紧凑下拉选择当前页搜索或数据库筛选', () => {
+    expect(outputPanel).toContain('data-testid="result-query-mode-trigger"')
+    expect(outputPanel).toContain('data-testid="result-query-mode-current-page"')
+    expect(outputPanel).toContain('data-testid="result-query-mode-database"')
+    expect(outputPanel).toContain('<span>当前页搜索</span>')
+    expect(outputPanel).toContain('<span>数据库筛选</span>')
+    expect(outputPanel).toContain('@command="onResultQueryModeCommand"')
+    expect(outputPanel).toContain("emit('update:queryMode', mode)")
+    expect(outputPanel).toContain('v-if="queryMode === \'current-page\'"')
     expect(outputPanel).toContain('placeholder="搜索当前页已加载数据"')
-    expect(outputPanel).toContain(':disabled="queryMode === \'database\'"')
   })
 
   it('数据库模式使用结构化规则，不从 AG Grid 筛选模型拼 SQL', () => {
+    expect(outputPanel).toContain(':data-testid="`result-database-operator-${item.value}`"')
     expect(outputPanel).toContain("emit('apply-database-query', { filters, sorts:")
     expect(workbench).toContain('filters: filters.map(({ id: _id, ...rule }) => rule)')
     expect(workbench).toContain('sorts,')

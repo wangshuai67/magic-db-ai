@@ -347,24 +347,51 @@
               </div>
 
               <div class="result-toolbar-spacer" />
-              <el-segmented
+              <el-dropdown
                 v-if="resultState.serverPaginated"
-                class="result-query-mode"
-                size="small"
-                :model-value="queryMode"
-                :options="[
-                  { label: '当前页', value: 'current-page' },
-                  { label: '数据库', value: 'database' }
-                ]"
-                @update:model-value="(v: unknown) => emit('update:queryMode', String(v) as 'current-page' | 'database')"
-              />
+                trigger="click"
+                placement="bottom-end"
+                @command="onResultQueryModeCommand"
+              >
+                <el-button
+                  class="wb-icon-btn result-query-mode"
+                  :class="{ 'is-active': queryMode === 'database' }"
+                  native-type="button"
+                  data-testid="result-query-mode-trigger"
+                  :title="queryMode === 'database' ? '搜索范围：数据库全部数据' : '搜索范围：当前页数据'"
+                  aria-label="选择搜索范围"
+                >
+                  <el-icon><Search /></el-icon>
+                  <el-icon class="dropdown-arrow"><ArrowDown /></el-icon>
+                </el-button>
+                <template #dropdown>
+                  <el-dropdown-menu>
+                    <el-dropdown-item
+                      command="current-page"
+                      data-testid="result-query-mode-current-page"
+                      :class="{ 'is-active': queryMode === 'current-page' }"
+                    >
+                      <span>当前页搜索</span>
+                      <small>仅筛选已加载数据</small>
+                    </el-dropdown-item>
+                    <el-dropdown-item
+                      command="database"
+                      data-testid="result-query-mode-database"
+                      :class="{ 'is-active': queryMode === 'database' }"
+                    >
+                      <span>数据库筛选</span>
+                      <small>查询全部数据，可组合条件</small>
+                    </el-dropdown-item>
+                  </el-dropdown-menu>
+                </template>
+              </el-dropdown>
               <el-input
+                v-if="queryMode === 'current-page'"
                 :model-value="search"
                 size="small"
                 class="result-filter"
-                :prefix-icon="Search"
+                :prefix-icon="resultState.serverPaginated ? undefined : Search"
                 clearable
-                :disabled="queryMode === 'database'"
                 placeholder="搜索当前页已加载数据"
                 @update:model-value="(v: unknown) => emit('update:search', String(v))"
               />
@@ -387,7 +414,13 @@
                   <el-option v-for="column in resultState.columns" :key="column.prop" :label="column.label" :value="column.prop" />
                 </el-select>
                 <el-select v-model="rule.operator" size="small" class="rule-operator" placeholder="操作符">
-                  <el-option v-for="item in databaseOperators" :key="item.value" :label="item.label" :value="item.value" />
+                  <el-option
+                    v-for="item in databaseOperators"
+                    :key="item.value"
+                    :label="item.label"
+                    :value="item.value"
+                    :data-testid="`result-database-operator-${item.value}`"
+                  />
                 </el-select>
                 <el-input v-if="!['IS_NULL', 'IS_NOT_NULL'].includes(rule.operator)" v-model="rule.rawValue" size="small" class="rule-value" :placeholder="rule.operator === 'IN' ? '逗号分隔多个值' : '值'" />
                 <el-input v-if="rule.operator === 'BETWEEN'" v-model="rule.rawEndValue" size="small" class="rule-value" placeholder="结束值" />
@@ -1426,6 +1459,9 @@ const highlightedJsonView = computed(() => {
 })
 
 const queryMode = computed<ResultQueryMode>(() => props.queryMode || 'current-page')
+function onResultQueryModeCommand(mode: ResultQueryMode) {
+  emit('update:queryMode', mode)
+}
 type DatabaseFilterDraft = ResultDatabaseFilter & { rawValue: string; rawEndValue: string }
 const databaseFiltersDraft = ref<DatabaseFilterDraft[]>([])
 const databaseSortsDraft = ref<ResultDatabaseSort[]>([])
@@ -4018,7 +4054,20 @@ defineExpose({
   width: 200px;
 }
 .result-query-mode {
+  position: relative;
   flex: 0 0 auto;
+  width: 40px;
+}
+.result-query-mode .dropdown-arrow {
+  position: absolute;
+  right: 2px;
+  bottom: 2px;
+  font-size: 9px;
+  opacity: 0.7;
+}
+.result-query-mode.is-active {
+  color: var(--el-color-primary, #409eff);
+  background: color-mix(in srgb, var(--el-color-primary, #409eff) 12%, transparent);
 }
 .result-database-query {
   display: flex;
@@ -4148,6 +4197,11 @@ defineExpose({
   background: color-mix(in srgb, var(--accent) 10%, transparent);
   color: var(--text-primary);
 }
+:deep(.el-dropdown-menu__item small) {
+  margin-left: auto;
+  color: var(--text-secondary);
+  font-size: 11px;
+}
 
 @media (max-width: 1180px) {
   .result-toolbar-row {
@@ -4167,7 +4221,8 @@ defineExpose({
     height: 24px;
     border-radius: 6px;
   }
-  .view-switcher-btn {
+  .view-switcher-btn,
+  .result-query-mode {
     width: 36px;
   }
 }

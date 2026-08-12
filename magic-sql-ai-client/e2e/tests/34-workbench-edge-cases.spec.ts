@@ -227,8 +227,9 @@ test.describe('工作台 - 边界情况与错误处理', () => {
     await setEditorSql(page, `SELECT * FROM \`${ctx.tableName}\``)
     await executeSql(page)
 
-    await page.locator('.result-query-mode label').filter({ hasText: '数据库' }).click()
-    await page.waitForTimeout(500)
+    await page.getByTestId('result-query-mode-trigger').click()
+    await page.getByTestId('result-query-mode-database').click()
+    await expect(page.locator('.result-database-query')).toBeVisible()
 
     // 添加筛选条件，尝试 SQL 注入
     const addFilterBtn = page.locator('.result-database-query button').filter({ hasText: '添加条件' }).first()
@@ -240,16 +241,14 @@ test.describe('工作台 - 边界情况与错误处理', () => {
 
     const columnSelect = lastRule.locator('.rule-column').first()
     await columnSelect.click()
-    await page.waitForTimeout(200)
-    await page.locator('.el-select-dropdown__item').filter({ hasText: 'text_field' }).first().click()
+    await page.locator('.el-select-dropdown:visible .el-select-dropdown__item').filter({ hasText: 'text_field' }).click()
 
     const operatorSelect = lastRule.locator('.rule-operator').first()
     await operatorSelect.click()
-    await page.waitForTimeout(200)
-    await page.locator('.el-select-dropdown__item').filter({ hasText: '=' }).first().click()
+    await page.locator('.el-select-dropdown:visible').getByTestId('result-database-operator-EQ').click()
 
     // 输入恶意 SQL
-    const valueInput = lastRule.locator('.rule-value').first()
+    const valueInput = lastRule.locator('.rule-value input').first()
     await valueInput.fill("' OR '1'='1")
 
     // 获取 SQL 预览
