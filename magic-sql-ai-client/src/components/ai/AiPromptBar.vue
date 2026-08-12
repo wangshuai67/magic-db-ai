@@ -1,16 +1,7 @@
 <template>
   <transition name="ai-prompt-slide">
-    <section v-if="visible" class="ai-prompt-bar" :class="{ 'is-design-mode': props.mode === 'design-table' }">
-      <div class="ai-prompt-head">
-        <div class="ai-prompt-icon" :class="props.mode === 'design-table' ? 'is-design' : 'is-generate'">
-          {{ props.mode === 'design-table' ? '⚡' : '✨' }}
-        </div>
-        <div class="ai-prompt-title-wrap">
-          <div class="ai-prompt-title">{{ modeTitle }}</div>
-        </div>
-        <button class="ai-icon-btn" type="button" title="关闭" @click="$emit('close')">×</button>
-      </div>
-      <div class="ai-prompt-input-wrap">
+    <section v-if="visible" class="ai-prompt-bar" :class="{ 'is-design-mode': props.mode === 'design-table' && (tableDesignResult || loading || result) }">
+      <div class="ai-prompt-controls">
         <textarea
           ref="inputRef"
           v-model="prompt"
@@ -22,29 +13,9 @@
           @keydown.enter.ctrl.prevent="handleGenerate"
           @keydown.esc.prevent="$emit('close')"
         />
-      </div>
-      <div class="ai-prompt-footer">
-        <div class="ai-context-info">
-          <span class="ai-context-dbtype">{{ context.dbType || 'SQL' }}</span>
-          <span v-if="context.dataSourceName" class="ai-context-sep">·</span>
-          <span v-if="context.dataSourceName" class="ai-context-dsname">{{ context.dataSourceName }}</span>
-          <span v-if="context.databaseName" class="ai-context-sep">/</span>
-          <span v-if="context.databaseName" class="ai-context-dbname">{{ context.databaseName }}</span>
-          <span v-if="context.schemaName" class="ai-context-sep">/</span>
-          <span v-if="context.schemaName" class="ai-context-schema">{{ context.schemaName }}</span>
-        </div>
-        <select
-          v-if="providerOptions.length"
-          v-model="selectedProvider"
-          class="ai-provider-select"
-          :disabled="loading"
-          title="AI 供应商"
-        >
-          <option v-for="p in providerOptions" :key="p" :value="p">{{ p }}</option>
-        </select>
+        <button class="ai-icon-btn" type="button" title="关闭" aria-label="关闭" @click="$emit('close')">×</button>
         <button class="ai-btn-primary ai-prompt-submit" type="button" :aria-busy="loading" :disabled="loading || !prompt.trim()" @click="handleGenerate">
-          <span>{{ loading ? '生成中…' : '生成' }}</span>
-          <kbd v-if="!loading" class="ai-submit-shortcut">Enter</kbd>
+          {{ loading ? '生成中…' : '生成' }}
         </button>
       </div>
       <div v-if="activeChips.length" class="ai-prompt-chips">
@@ -78,7 +49,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import { designTableStream, generateSql, generateSqlStream, getProviders, type DesignTableResult } from '../../api/ai'
+import { designTableStream, generateSql, generateSqlStream, type DesignTableResult } from '../../api/ai'
 import AiResponseCard from './AiResponseCard.vue'
 import AiTableDesignCard from './AiTableDesignCard.vue'
 
@@ -109,8 +80,6 @@ const prompt = ref('')
 const result = ref('')
 const tableDesignResult = ref<DesignTableResult | null>(null)
 const loading = ref(false)
-const providerOptions = ref<string[]>([])
-const selectedProvider = ref('')
 let streamCtrl: AbortController | null = null
 
 const chips: string[] = []
@@ -128,13 +97,6 @@ const modePlaceholder = computed(() => {
   if (promptDataKind.value === 'mongo') return '描述你要生成的 MongoDB 脚本...'
   return '描述你要生成的 SQL...'
 })
-const modeTitle = computed(() => {
-  if (props.mode === 'design-table') return 'AI 设计表'
-  if (promptDataKind.value === 'redis') return 'AI 生成 Redis 命令'
-  if (promptDataKind.value === 'mongo') return 'AI 生成 MongoDB 脚本'
-  return 'AI 生成 SQL'
-})
-
 function resetState() {
   stopStream()
   prompt.value = ''
@@ -148,7 +110,6 @@ watch(
     if (visible) {
       // 每次重新打开都从空白状态开始，避免残留上一次的输入与结果
       resetState()
-      loadProviderOptions()
       nextTick(() => inputRef.value?.focus())
     } else {
       stopStream()
@@ -179,24 +140,8 @@ function aiSettings() {
   const rawTemperature = Number(localStorage.getItem('ui.aiTemperature') ?? '0.3')
   return {
     streaming: localStorage.getItem('ui.aiStreaming') !== 'false',
-    modelProvider: selectedProvider.value || localStorage.getItem('ui.aiDefaultProvider') || undefined,
+    modelProvider: localStorage.getItem('ui.aiDefaultProvider') || undefined,
     temperature: Number.isFinite(rawTemperature) ? rawTemperature : 0.3,
-  }
-}
-
-async function loadProviderOptions() {
-  try {
-    const res = await getProviders()
-    const data = (res as any)?.data ?? res ?? {}
-    const providers = Array.isArray(data.providers) ? data.providers : []
-    providerOptions.value = providers
-    const stored = localStorage.getItem('ui.aiDefaultProvider') || ''
-    const preferred = providers.includes(stored) ? stored : data.defaultProvider
-    selectedProvider.value = providers.includes(preferred) ? preferred : (providers[0] || '')
-  } catch {
-    const stored = localStorage.getItem('ui.aiDefaultProvider') || ''
-    providerOptions.value = stored ? [stored] : []
-    selectedProvider.value = stored
   }
 }
 
@@ -299,31 +244,29 @@ function handleDesignTable(text: string) {
 <style scoped>
 .ai-prompt-bar {
   position: fixed;
-  top: 92px;
+  top: 88px;
   left: 50%;
-  width: min(760px, calc(100vw - 48px));
-  max-height: min(720px, calc(100vh - 128px));
+  width: min(560px, calc(100vw - 48px));
+  max-height: min(680px, calc(100vh - 120px));
   overflow: auto;
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
   z-index: 2200;
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 12px;
-  border: 1px solid color-mix(in srgb, var(--ai-border) 78%, var(--border-color));
-  border-radius: 8px;
-  background:
-    radial-gradient(circle at 18% 0, color-mix(in srgb, var(--ai-primary) 12%, transparent), transparent 34%),
-    linear-gradient(180deg, color-mix(in srgb, var(--bg-panel) 97%, var(--ai-surface)), var(--bg-panel));
+  gap: 8px;
+  padding: 8px;
+  border: 1px solid color-mix(in srgb, var(--ai-border) 62%, var(--border-color));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--bg-panel) 98%, var(--ai-surface));
   box-shadow:
-    0 18px 46px rgba(15, 23, 42, 0.22),
-    0 0 0 1px color-mix(in srgb, var(--ai-primary) 10%, transparent);
+    0 14px 36px rgba(15, 23, 42, 0.18),
+    0 0 0 1px color-mix(in srgb, var(--ai-primary) 7%, transparent);
   transform: translateX(-50%);
   transition: width var(--ai-transition-panel);
 }
 
-/* 设计表模式：结果是数据字典表格 + SQL，需要更大的展示空间 */
+/* 设计表结果是数据字典表格 + SQL，生成后需要更大的展示空间 */
 .ai-prompt-bar.is-design-mode {
   width: min(960px, calc(100vw - 48px));
   max-height: min(760px, calc(100vh - 112px));
@@ -361,48 +304,14 @@ function handleDesignTable(text: string) {
   background-clip: content-box;
 }
 
-.ai-prompt-head {
-  display: grid;
-  grid-template-columns: 28px 1fr 24px;
-  align-items: center;
-  gap: 8px;
-}
-
-.ai-prompt-icon {
-  width: 28px;
-  height: 28px;
-  border-radius: 6px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  background: var(--ai-gradient);
-  color: #fff;
-  font-size: 14px;
-  box-shadow: 0 4px 12px color-mix(in srgb, var(--ai-primary) 26%, transparent);
-}
-.ai-prompt-icon.is-design {
-  background: var(--warning-gradient);
-}
-.ai-prompt-icon.is-generate {
-  background: var(--ai-gradient);
-}
-
-.ai-prompt-title-wrap {
-  min-width: 0;
-}
-
-.ai-prompt-title {
-  color: var(--text-primary);
-  font-size: 13px;
-  font-weight: 600;
-  line-height: 1.25;
-}
-
-.ai-prompt-subtitle {
-  display: none;
+.ai-prompt-controls {
+  position: relative;
 }
 
 .ai-icon-btn {
+  position: absolute;
+  top: 8px;
+  right: 8px;
   width: 24px;
   height: 24px;
   border: 1px solid transparent;
@@ -420,119 +329,37 @@ function handleDesignTable(text: string) {
   color: var(--text-primary);
 }
 
-.ai-prompt-input-wrap {
-  position: relative;
-  flex: 1;
-  min-width: 0;
-}
-
 .ai-prompt-input {
+  display: block;
   width: 100%;
-  min-height: 60px;
-  max-height: 140px;
+  min-height: 96px;
+  max-height: 180px;
   box-sizing: border-box;
-  padding: 8px 10px;
+  padding: 12px 40px 42px 12px;
   border: 1px solid var(--border-color);
-  border-radius: 6px;
+  border-radius: 8px;
   outline: none;
   background: var(--bg-panel);
   color: var(--text-primary);
   font-size: 13px;
   line-height: 1.5;
-  resize: vertical;
-}
-.ai-prompt-input:focus {
-  border-color: var(--ai-border-active);
+  resize: none;
 }
 
 .ai-prompt-input:focus {
   border-color: var(--ai-border-active);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ai-primary) 12%, transparent);
-}
-
-.ai-prompt-footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.ai-context-info {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-  flex: 1;
-  font-size: 11px;
-  color: var(--text-muted);
-}
-
-.ai-provider-select {
-  width: 150px;
-  height: 28px;
-  border: 1px solid var(--border-color);
-  border-radius: 6px;
-  background: var(--bg-panel);
-  color: var(--text-primary);
-  font-size: 12px;
-  padding: 0 8px;
-  outline: none;
-}
-
-.ai-provider-select:focus {
-  border-color: var(--ai-border-active);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ai-primary) 12%, transparent);
-}
-
-.ai-context-dbtype {
-  padding: 1px 6px;
-  border-radius: 4px;
-  background: color-mix(in srgb, var(--ai-primary) 12%, transparent);
-  color: var(--ai-primary);
-  font-weight: 600;
-  font-size: 10px;
-  text-transform: uppercase;
-}
-
-.ai-context-sep {
-  color: var(--text-muted);
-  opacity: 0.5;
-}
-
-.ai-context-dsname {
-  color: var(--text-primary);
-  font-weight: 600;
-}
-
-.ai-context-dbname,
-.ai-context-schema {
-  color: var(--text-secondary);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ai-primary) 10%, transparent);
 }
 
 .ai-prompt-submit {
-  min-height: 28px;
-  min-width: 104px;
-  flex-shrink: 0;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  min-height: 30px;
+  min-width: 64px;
   font-size: 12px;
-  padding: 0 10px 0 14px;
+  padding: 0 14px;
   border-radius: 6px;
-}
-
-.ai-submit-shortcut {
-  min-width: 36px;
-  padding: 1px 5px;
-  border: 1px solid color-mix(in srgb, currentColor 30%, transparent);
-  border-radius: 4px;
-  background: color-mix(in srgb, currentColor 10%, transparent);
-  color: inherit;
-  font: inherit;
-  font-size: 10px;
-  line-height: 16px;
-  text-align: center;
 }
 
 .ai-prompt-chips {
@@ -553,24 +380,12 @@ function handleDesignTable(text: string) {
 }
 
 @media (max-width: 720px) {
-  .ai-prompt-bar {
+  .ai-prompt-bar,
+  .ai-prompt-bar.is-design-mode {
     top: 72px;
     width: calc(100% - 20px);
     max-height: calc(100vh - 92px);
-    padding: 12px;
-  }
-
-  .ai-prompt-footer {
-    align-items: stretch;
-    flex-direction: column;
-  }
-
-  .ai-provider-select {
-    width: 100%;
-  }
-
-  .ai-prompt-submit {
-    width: 100%;
+    padding: 8px;
   }
 }
 </style>
