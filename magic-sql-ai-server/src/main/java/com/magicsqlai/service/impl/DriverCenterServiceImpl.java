@@ -1,10 +1,16 @@
 package com.magicsqlai.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.magicsqlai.common.BusinessException;
 import com.magicsqlai.dto.DriverDTO;
+import com.magicsqlai.driver.DriverKeyPolicy;
+import com.magicsqlai.driver.registry.ArtifactSet;
+import com.magicsqlai.driver.registry.DriverRegistryService;
+import com.magicsqlai.driver.registry.Gavec;
+import com.magicsqlai.driver.registry.RegistryDriver;
 import com.magicsqlai.entity.DriverDescriptor;
 import com.magicsqlai.entity.DriverLibrary;
 import com.magicsqlai.enums.DbTypeEnum;
@@ -15,12 +21,19 @@ import com.magicsqlai.service.DriverRuntimeService;
 import com.magicsqlai.vo.DriverFileInfoVO;
 import com.magicsqlai.vo.DriverLibraryVO;
 import com.magicsqlai.vo.DriverVO;
-import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.multipart.MultipartFile;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.Comparator;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -30,17 +43,57 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 @Service
-@RequiredArgsConstructor
 public class DriverCenterServiceImpl implements DriverCenterService {
 
     private static final TypeReference<Map<String, String>> STRING_MAP = new TypeReference<>() {};
     private static final TypeReference<List<DriverFileInfoVO>> FILE_LIST = new TypeReference<>() {};
     private static final Pattern SAFE_KEY = Pattern.compile("[^a-z0-9-]+");
+    private static final String REDSHIFT_DRIVER_KEY = "redshift";
+    private static final String LEGACY_REDSHIFT_DRIVER_CLASS = "com.amazon.redshift.jdbc.Driver";
+    private static final String REDSHIFT_DRIVER_CLASS = "com.amazon.redshift.Driver";
+    private static final String GBASE8S_DRIVER_KEY = "gbase8s";
+    private static final String LEGACY_GBASE8S_DRIVER_CLASS = "com.gbasedbt.jdbc.IfxDriver";
+    private static final String GBASE8S_DRIVER_CLASS = "com.gbasedbt.jdbc.Driver";
+    private static final String BIGQUERY_DRIVER_KEY = "bigquery";
+    private static final String LEGACY_BIGQUERY_DRIVER_CLASS = "com.simba.googlebigquery.jdbc.Driver";
+    private static final String BIGQUERY_DRIVER_CLASS = "com.google.cloud.bigquery.jdbc.BigQueryDriver";
+    private static final String LEGACY_BIGQUERY_SAMPLE_URL =
+            "jdbc:bigquery://https://www.googleapis.com/bigquery/v2:443;ProjectId=${database}";
 
     private final DriverDescriptorMapper descriptorMapper;
     private final DriverLibraryMapper libraryMapper;
     private final ObjectMapper objectMapper;
     private final DriverRuntimeService driverRuntimeService;
+    private final DriverLifecycleCoordinator lifecycleCoordinator;
+    private final DriverRegistryService driverRegistryService;
+    private final PlatformTransactionManager transactionManager;
+
+    public DriverCenterServiceImpl(DriverDescriptorMapper descriptorMapper,
+                                   DriverLibraryMapper libraryMapper,
+                                   ObjectMapper objectMapper,
+                                   DriverRuntimeService driverRuntimeService,
+                                   DriverLifecycleCoordinator lifecycleCoordinator,
+                                   DriverRegistryService driverRegistryService) {
+        this(descriptorMapper, libraryMapper, objectMapper, driverRuntimeService,
+                lifecycleCoordinator, driverRegistryService, null);
+    }
+
+    @Autowired
+    public DriverCenterServiceImpl(DriverDescriptorMapper descriptorMapper,
+                                   DriverLibraryMapper libraryMapper,
+                                   ObjectMapper objectMapper,
+                                   DriverRuntimeService driverRuntimeService,
+                                   DriverLifecycleCoordinator lifecycleCoordinator,
+                                   DriverRegistryService driverRegistryService,
+                                   PlatformTransactionManager transactionManager) {
+        this.descriptorMapper = descriptorMapper;
+        this.libraryMapper = libraryMapper;
+        this.objectMapper = objectMapper;
+        this.driverRuntimeService = driverRuntimeService;
+        this.lifecycleCoordinator = lifecycleCoordinator;
+        this.driverRegistryService = driverRegistryService;
+        this.transactionManager = transactionManager;
+    }
 
     @Override
     public List<DriverVO> list(boolean includeDisabled) {
@@ -53,6 +106,8 @@ public class DriverCenterServiceImpl implements DriverCenterService {
                 .orderByAsc(DriverDescriptor::getCategory)
                 .orderByAsc(DriverDescriptor::getName);
         return descriptorMapper.selectList(qw).stream()
+                .filter(descriptor -> !DriverKeyPolicy.isApplicationClasspathOnly(
+                        descriptor.getDriverKey()))
                 .map(this::toVO)
                 .collect(Collectors.toList());
     }
@@ -60,6 +115,10 @@ public class DriverCenterServiceImpl implements DriverCenterService {
     @Override
     public DriverVO get(String driverKey) {
         ensureSeedData();
+        DriverDTO defaults = defaultDriver(driverKey);
+        if (defaults != null) {
+            reconcileBuiltinDriver(defaults);
+        }
         return toVO(required(driverKey));
     }
 
@@ -67,7 +126,16 @@ public class DriverCenterServiceImpl implements DriverCenterService {
     @Transactional
     public DriverVO create(DriverDTO dto) {
         ensureSeedData();
+        String requestedKey = dto.getId() == null || dto.getId().isBlank()
+                ? dto.getName()
+                : dto.getId();
+        if (DriverKeyPolicy.isApplicationClasspathOnly(requestedKey)) {
+            throw new BusinessException(400, "H2 由应用 classpath 提供，不在驱动中心管理");
+        }
         String key = uniqueKey(dto.getId(), dto.getName());
+        if (DriverKeyPolicy.isApplicationClasspathOnly(key)) {
+            throw new BusinessException(400, "H2 由应用 classpath 提供，不在驱动中心管理");
+        }
         DriverDescriptor descriptor = new DriverDescriptor();
         descriptor.setDriverKey(key);
         applyDto(descriptor, dto, true);
@@ -83,11 +151,12 @@ public class DriverCenterServiceImpl implements DriverCenterService {
     public DriverVO update(String driverKey, DriverDTO dto) {
         ensureSeedData();
         DriverDescriptor descriptor = required(driverKey);
-        applyDto(descriptor, dto, false);
-        descriptorMapper.updateById(descriptor);
-        replaceLibraries(descriptor.getId(), dto.getLibraries());
-        driverRuntimeService.invalidate(driverKey);
-        return toVO(required(driverKey));
+        return lifecycleCoordinator.execute(driverKey, () -> {
+            applyDto(descriptor, dto, false);
+            descriptorMapper.updateById(descriptor);
+            replaceLibraries(descriptor.getId(), dto.getLibraries());
+            return toVO(required(driverKey));
+        });
     }
 
     @Override
@@ -109,7 +178,7 @@ public class DriverCenterServiceImpl implements DriverCenterService {
         dto.setEmbedded(source.getEmbedded());
         dto.setPromoted(false);
         dto.setCustom(true);
-        dto.setLibraries(source.getLibraries());
+        dto.setLibraries(copyLibraryDefinitions(source.getLibraries()));
         dto.setConnectionProperties(source.getConnectionProperties());
         dto.setProviderId(source.getProviderId());
         dto.setAnonymousAccess(source.getAnonymousAccess());
@@ -126,16 +195,20 @@ public class DriverCenterServiceImpl implements DriverCenterService {
     @Transactional
     public void disable(String driverKey) {
         DriverDescriptor descriptor = required(driverKey);
-        descriptor.setDisabled(1);
-        descriptorMapper.updateById(descriptor);
+        lifecycleCoordinator.execute(driverKey, () -> {
+            descriptor.setDisabled(1);
+            descriptorMapper.updateById(descriptor);
+        });
     }
 
     @Override
     @Transactional
     public void restore(String driverKey) {
         DriverDescriptor descriptor = required(driverKey);
-        descriptor.setDisabled(0);
-        descriptorMapper.updateById(descriptor);
+        lifecycleCoordinator.execute(driverKey, () -> {
+            descriptor.setDisabled(0);
+            descriptorMapper.updateById(descriptor);
+        });
     }
 
     @Override
@@ -150,18 +223,24 @@ public class DriverCenterServiceImpl implements DriverCenterService {
         if (defaults == null) {
             throw new BusinessException("未找到内置默认值: " + driverKey);
         }
-        applyDto(current, defaults, false);
-        current.setCustom(0);
-        current.setDisabled(0);
-        descriptorMapper.updateById(current);
-        replaceLibraries(current.getId(), defaults.getLibraries());
-        driverRuntimeService.invalidate(driverKey);
-        return toVO(required(driverKey));
+        return lifecycleCoordinator.execute(driverKey, () -> {
+            applyDto(current, defaults, false);
+            current.setCustom(0);
+            current.setDisabled(0);
+            descriptorMapper.updateById(current);
+            replaceLibraries(current.getId(), defaults.getLibraries());
+            return toVO(required(driverKey));
+        });
     }
 
     @Override
     public String resolveDriverKey(String requestedDriverKey, String dbType, String driverClass) {
         ensureSeedData();
+        if (DriverKeyPolicy.isApplicationClasspathOnly(requestedDriverKey)
+                || ((requestedDriverKey == null || requestedDriverKey.isBlank())
+                && DriverKeyPolicy.isApplicationClasspathOnly(dbType))) {
+            return null;
+        }
         if (requestedDriverKey != null && !requestedDriverKey.isBlank()) {
             DriverDescriptor requested = activeByKey(requestedDriverKey);
             if (requested == null) {
@@ -174,7 +253,7 @@ public class DriverCenterServiceImpl implements DriverCenterService {
         String defaultKey = "";
         try {
             resolvedType = DbTypeEnum.fromName(dbType);
-            if (resolvedType.isNoSql()) {
+            if (resolvedType.isNative()) {
                 return null;
             }
             defaultKey = keyOf(resolvedType);
@@ -209,20 +288,11 @@ public class DriverCenterServiceImpl implements DriverCenterService {
 
     @Override
     @Transactional
-    public DriverLibraryVO installLibrary(String driverKey, int libraryIndex) {
-        DriverDescriptor descriptor = required(driverKey);
-        DriverLibrary library = libraryByIndex(descriptor.getId(), libraryIndex);
-        DriverLibrary installed = driverRuntimeService.installLibrary(descriptor, library);
-        return toLibraryVO(installed);
-    }
-
-    @Override
-    @Transactional
     public DriverLibraryVO uploadLibrary(String driverKey, MultipartFile file) {
         DriverDescriptor descriptor = required(driverKey);
         int sortOrder = libraries(descriptor.getId()).size();
         DriverLibrary library = driverRuntimeService.storeUploadedJar(descriptor, file, sortOrder);
-        return toLibraryVO(library);
+        return toLibraryVO(descriptor, library);
     }
 
     @Override
@@ -230,12 +300,18 @@ public class DriverCenterServiceImpl implements DriverCenterService {
     public void removeLibrary(String driverKey, int libraryIndex) {
         DriverDescriptor descriptor = required(driverKey);
         DriverLibrary library = libraryByIndex(descriptor.getId(), libraryIndex);
-        driverRuntimeService.deleteLibraryFiles(library);
-        libraryMapper.deleteById(library.getId());
-        driverRuntimeService.invalidate(descriptor.getDriverKey());
+        lifecycleCoordinator.execute(descriptor.getDriverKey(), () -> {
+            if (libraryMapper.deleteById(library.getId()) != 1) {
+                throw new BusinessException("驱动库状态已变化，请刷新后重试");
+            }
+            driverRuntimeService.deleteLibraryFilesAfterCommit(library);
+        });
     }
 
     private DriverDescriptor required(String driverKey) {
+        if (DriverKeyPolicy.isApplicationClasspathOnly(driverKey)) {
+            throw new BusinessException(404, "驱动中心不管理应用内置 H2 驱动");
+        }
         DriverDescriptor descriptor = descriptorMapper.selectOne(new LambdaQueryWrapper<DriverDescriptor>()
                 .eq(DriverDescriptor::getDriverKey, driverKey)
                 .last("LIMIT 1"));
@@ -299,37 +375,92 @@ public class DriverCenterServiceImpl implements DriverCenterService {
         descriptor.setDriverParameters(writeJson(dto.getDriverParameters()));
     }
 
-    private void replaceLibraries(Long driverId, List<DriverLibraryVO> source) {
-        libraryMapper.delete(new LambdaQueryWrapper<DriverLibrary>().eq(DriverLibrary::getDriverId, driverId));
+    private List<DriverLibraryVO> copyLibraryDefinitions(List<DriverLibraryVO> source) {
         if (source == null) {
-            return;
+            return List.of();
         }
-        for (int i = 0; i < source.size(); i++) {
-            DriverLibraryVO item = source.get(i);
-            DriverLibrary library = new DriverLibrary();
-            library.setDriverId(driverId);
-            library.setName(defaultString(item.getName(), ""));
-            library.setType(defaultString(item.getType(), "maven"));
-            library.setVersion(defaultString(item.getVersion(), ""));
-            library.setSize(defaultString(item.getSize(), ""));
-            String status = defaultString(item.getStatus(), "missing");
-            String path = defaultString(item.getPath(), "");
-            if ("available".equals(status) || "unknown".equals(status) || "downloading".equals(status)) {
-                status = "missing";
+        return source.stream().map(item -> {
+            DriverLibraryVO copy = new DriverLibraryVO();
+            copy.setName(item.getName());
+            copy.setType(item.getType());
+            copy.setVersion(item.getVersion());
+            copy.setSize("");
+            copy.setStatus("missing");
+            copy.setPath("");
+            copy.setMavenCoords(item.getMavenCoords());
+            copy.setFiles(List.of());
+            return copy;
+        }).toList();
+    }
+
+    private void replaceLibraries(Long driverId, List<DriverLibraryVO> source) {
+        Map<Long, DriverLibrary> remaining = new LinkedHashMap<>();
+        for (DriverLibrary library : libraries(driverId)) {
+            remaining.put(library.getId(), library);
+        }
+
+        java.util.Set<Long> submittedIds = new java.util.HashSet<>();
+        List<DriverLibraryVO> requested = source == null ? List.of() : source;
+        for (DriverLibraryVO item : requested) {
+            if (item == null) {
+                throw new BusinessException("驱动库配置不能为空");
             }
-            if (path.startsWith("classpath:")) {
-                path = "";
+            if (item.getId() == null) {
+                continue;
             }
-            library.setStatus(status);
-            library.setPath(path);
-            library.setMavenCoords(defaultString(item.getMavenCoords(), ""));
-            library.setFiles(writeJson(item.getFiles()));
-            library.setSortOrder(i);
-            libraryMapper.insert(library);
+            if (!submittedIds.add(item.getId())) {
+                throw new BusinessException("驱动库 ID 重复: " + item.getId());
+            }
+            if (!remaining.containsKey(item.getId())) {
+                throw new BusinessException("驱动库不存在或不属于当前驱动: " + item.getId());
+            }
+        }
+
+        for (int i = 0; i < requested.size(); i++) {
+            DriverLibraryVO item = requested.get(i);
+            DriverLibrary library;
+            if (item.getId() == null) {
+                library = new DriverLibrary();
+                library.setDriverId(driverId);
+                library.setSize("");
+                library.setStatus("missing");
+                library.setPath("");
+                library.setFiles("[]");
+                applyLibraryDefinition(library, item, i);
+                if (libraryMapper.insert(library) != 1) {
+                    throw new BusinessException("驱动库保存失败，请刷新后重试");
+                }
+                continue;
+            }
+
+            library = remaining.remove(item.getId());
+            applyLibraryDefinition(library, item, i);
+            if (libraryMapper.updateById(library) != 1) {
+                throw new BusinessException("驱动库状态已变化，请刷新后重试");
+            }
+        }
+
+        for (DriverLibrary removed : remaining.values()) {
+            if (libraryMapper.deleteById(removed.getId()) != 1) {
+                throw new BusinessException("驱动库状态已变化，请刷新后重试");
+            }
+            driverRuntimeService.deleteLibraryFilesAfterCommit(removed);
         }
     }
 
+    private void applyLibraryDefinition(DriverLibrary library, DriverLibraryVO item, int sortOrder) {
+        library.setName(defaultString(item.getName(), ""));
+        library.setType(defaultString(item.getType(), "maven"));
+        library.setVersion(defaultString(item.getVersion(), ""));
+        library.setMavenCoords(defaultString(item.getMavenCoords(), ""));
+        library.setSortOrder(sortOrder);
+    }
+
     private DriverVO toVO(DriverDescriptor descriptor) {
+        RegistryDriver registryDriver = driverRegistryService.findDriver(descriptor.getDriverKey()).orElse(null);
+        List<DriverLibraryVO> libraryVOs = libraries(descriptor.getId()).stream()
+                .map(library -> toLibraryVO(descriptor, library))
+                .toList();
         DriverVO vo = new DriverVO();
         vo.setId(descriptor.getDriverKey());
         vo.setName(descriptor.getName());
@@ -345,9 +476,12 @@ public class DriverCenterServiceImpl implements DriverCenterService {
         vo.setEmbedded(truthy(descriptor.getEmbedded()));
         vo.setPromoted(truthy(descriptor.getPromoted()));
         vo.setCustom(truthy(descriptor.getCustom()));
-        vo.setLibraries(libraries(descriptor.getId()).stream()
-                .map(library -> toLibraryVO(descriptor, library))
-                .toList());
+        vo.setDistribution(registryDriver == null ? null : registryDriver.distribution());
+        vo.setRuntimeKind(registryDriver == null ? null : registryDriver.runtimeKind());
+        vo.setRegistryManaged(registryDriver != null);
+        vo.setAvailability(availability(registryDriver, libraryVOs));
+        vo.setRegistryRevision(driverRegistryService.registry().revision());
+        vo.setLibraries(libraryVOs);
         vo.setConnectionProperties(readMap(descriptor.getConnectionProperties()));
         vo.setProviderId(descriptor.getProviderId());
         vo.setAnonymousAccess(truthy(descriptor.getAnonymousAccess()));
@@ -384,7 +518,57 @@ public class DriverCenterServiceImpl implements DriverCenterService {
                 vo.setPath("classpath:" + descriptor.getDriverClass());
             }
         }
+        driverRegistryService.findCurated(descriptor.getDriverKey(), library.getMavenCoords())
+                .ifPresent(selection -> {
+                    vo.setArtifactSetId(selection.artifactSet().id());
+                    vo.setInstallKey(installKey(selection.driver(), selection.artifactSet()));
+                });
         return vo;
+    }
+
+    private String availability(RegistryDriver registryDriver, List<DriverLibraryVO> libraries) {
+        if (registryDriver != null && registryDriver.isBundled()) {
+            return "BUILT_IN";
+        }
+        if (libraries == null || libraries.isEmpty()) {
+            return "UNKNOWN";
+        }
+        if (libraries.stream().allMatch(this::isInstalled)) {
+            return "INSTALLED";
+        }
+        if (libraries.stream().anyMatch(library -> {
+            String status = defaultString(library.getStatus(), "unknown").toLowerCase(Locale.ROOT);
+            return "unknown".equals(status) || "downloading".equals(status);
+        })) {
+            return "UNKNOWN";
+        }
+        return "MISSING";
+    }
+
+    private boolean isInstalled(DriverLibraryVO library) {
+        return library != null && Set.of("installed", "available")
+                .contains(defaultString(library.getStatus(), "").toLowerCase(Locale.ROOT));
+    }
+
+    private String installKey(RegistryDriver driver, ArtifactSet artifactSet) {
+        String lock = artifactSet.artifacts().stream()
+                .sorted(Comparator.comparing(artifact -> artifact.gavec().normalizedKey()))
+                .map(artifact -> artifact.gavec().canonical() + '\u001f'
+                        + artifact.size() + '\u001f'
+                        + artifact.sha256() + '\u001f'
+                        + artifact.canonicalSource() + '\n')
+                .collect(Collectors.joining());
+        String fingerprint = sha256(lock);
+        return sha256(driver.id() + "\n" + artifactSet.id() + "\n" + fingerprint);
+    }
+
+    private String sha256(String value) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(digest);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 不可用", e);
+        }
     }
 
     private boolean isClasspathAvailable(DriverDescriptor descriptor, DriverLibrary library) {
@@ -394,63 +578,184 @@ public class DriverCenterServiceImpl implements DriverCenterService {
                 && classAvailable(descriptor.getDriverClass());
     }
 
+    /**
+     * Request-time repair remains as a fallback for callers that race startup or tests that build
+     * this service directly. The eager initializer invokes the same ordered transactional method.
+     */
     private void ensureSeedData() {
-        if (descriptorMapper.selectCount(null) > 0) {
-            syncBuiltinLibraryDefaults();
+        List<DriverDTO> defaults = defaultDrivers();
+        long builtinCount = descriptorMapper.selectCount(new LambdaQueryWrapper<DriverDescriptor>()
+                .eq(DriverDescriptor::getCustom, 0));
+        if (builtinCount < defaults.size()) {
+            reconcileCatalog();
+        }
+    }
+
+    public void reconcileCatalog() {
+        if (transactionManager == null) {
+            reconcileCatalogInTransaction();
             return;
         }
-        List<DriverDTO> defaults = defaultDrivers();
-        for (DriverDTO dto : defaults) {
-            insertBuiltinDriver(dto);
-        }
+        new TransactionTemplate(transactionManager).executeWithoutResult(status -> reconcileCatalogInTransaction());
     }
 
-    private void syncBuiltinLibraryDefaults() {
+    private void reconcileCatalogInTransaction() {
         for (DriverDTO defaults : defaultDrivers()) {
-            DriverDescriptor descriptor = descriptorMapper.selectOne(new LambdaQueryWrapper<DriverDescriptor>()
-                    .eq(DriverDescriptor::getDriverKey, defaults.getId())
+            reconcileBuiltinDriver(defaults);
+        }
+    }
+
+    void reconcileBuiltinDriver(DriverDTO defaults) {
+        DriverDescriptor descriptor = descriptorMapper.selectOne(new LambdaQueryWrapper<DriverDescriptor>()
+                .eq(DriverDescriptor::getDriverKey, defaults.getId())
+                .last("LIMIT 1"));
+        if (descriptor == null) {
+            insertBuiltinDriver(defaults);
+            return;
+        }
+        if (truthy(descriptor.getCustom())) {
+            throw new IllegalStateException("驱动目录 key 与自定义驱动冲突: " + defaults.getId());
+        }
+        migrateLegacyRedshiftDriverClass(descriptor, defaults);
+        migrateLegacyGBase8sDriverClass(descriptor, defaults);
+        migrateLegacyBigQueryDescriptor(descriptor, defaults);
+        appendMissingBuiltinLibraries(descriptor.getId(), defaults.getLibraries());
+    }
+
+    private void migrateLegacyRedshiftDriverClass(DriverDescriptor descriptor, DriverDTO defaults) {
+        if (!REDSHIFT_DRIVER_KEY.equals(descriptor.getDriverKey())
+                || !LEGACY_REDSHIFT_DRIVER_CLASS.equals(descriptor.getDriverClass())
+                || !REDSHIFT_DRIVER_CLASS.equals(defaults.getDriverClass())) {
+            return;
+        }
+        int updated = descriptorMapper.update(null, new LambdaUpdateWrapper<DriverDescriptor>()
+                .set(DriverDescriptor::getDriverClass, defaults.getDriverClass())
+                .eq(DriverDescriptor::getId, descriptor.getId())
+                .eq(DriverDescriptor::getDriverKey, REDSHIFT_DRIVER_KEY)
+                .eq(DriverDescriptor::getCustom, 0)
+                .eq(DriverDescriptor::getDriverClass, LEGACY_REDSHIFT_DRIVER_CLASS));
+        if (updated == 1) {
+            descriptor.setDriverClass(defaults.getDriverClass());
+        }
+    }
+
+    private void migrateLegacyGBase8sDriverClass(DriverDescriptor descriptor, DriverDTO defaults) {
+        if (!GBASE8S_DRIVER_KEY.equals(descriptor.getDriverKey())
+                || !LEGACY_GBASE8S_DRIVER_CLASS.equals(descriptor.getDriverClass())
+                || !GBASE8S_DRIVER_CLASS.equals(defaults.getDriverClass())) {
+            return;
+        }
+        int updated = descriptorMapper.update(null, new LambdaUpdateWrapper<DriverDescriptor>()
+                .set(DriverDescriptor::getDriverClass, defaults.getDriverClass())
+                .eq(DriverDescriptor::getId, descriptor.getId())
+                .eq(DriverDescriptor::getDriverKey, GBASE8S_DRIVER_KEY)
+                .eq(DriverDescriptor::getCustom, 0)
+                .eq(DriverDescriptor::getDriverClass, LEGACY_GBASE8S_DRIVER_CLASS));
+        if (updated == 1) {
+            descriptor.setDriverClass(defaults.getDriverClass());
+        }
+    }
+
+    private void migrateLegacyBigQueryDescriptor(DriverDescriptor descriptor, DriverDTO defaults) {
+        if (!BIGQUERY_DRIVER_KEY.equals(descriptor.getDriverKey())) {
+            return;
+        }
+        if (LEGACY_BIGQUERY_DRIVER_CLASS.equals(descriptor.getDriverClass())
+                && BIGQUERY_DRIVER_CLASS.equals(defaults.getDriverClass())) {
+            int updated = descriptorMapper.update(null, new LambdaUpdateWrapper<DriverDescriptor>()
+                    .set(DriverDescriptor::getDriverClass, defaults.getDriverClass())
+                    .eq(DriverDescriptor::getId, descriptor.getId())
+                    .eq(DriverDescriptor::getDriverKey, BIGQUERY_DRIVER_KEY)
                     .eq(DriverDescriptor::getCustom, 0)
-                    .last("LIMIT 1"));
-            if (descriptor == null) {
-                insertBuiltinDriver(defaults);
-                continue;
+                    .eq(DriverDescriptor::getDriverClass, LEGACY_BIGQUERY_DRIVER_CLASS));
+            if (updated == 1) {
+                descriptor.setDriverClass(defaults.getDriverClass());
             }
-            if (defaults.getLibraries() == null || defaults.getLibraries().isEmpty()) {
-                continue;
-            }
-            List<DriverLibrary> currentLibraries = libraries(descriptor.getId());
-            int count = Math.min(currentLibraries.size(), defaults.getLibraries().size());
-            for (int i = 0; i < count; i++) {
-                DriverLibrary current = currentLibraries.get(i);
-                DriverLibraryVO defaultLibrary = defaults.getLibraries().get(i);
-                if (!shouldSyncBuiltinLibrary(current, defaultLibrary)) {
-                    continue;
-                }
-                String status = defaultString(defaultLibrary.getStatus(), "missing");
-                if ("available".equals(status) || "unknown".equals(status) || "downloading".equals(status)) {
-                    status = "missing";
-                }
-                current.setName(defaultString(defaultLibrary.getName(), current.getName()));
-                current.setType("maven");
-                current.setVersion(defaultString(defaultLibrary.getVersion(), ""));
-                current.setSize(defaultString(defaultLibrary.getSize(), ""));
-                current.setStatus(status);
-                current.setPath("");
-                current.setMavenCoords(defaultString(defaultLibrary.getMavenCoords(), ""));
-                current.setFiles(writeJson(defaultLibrary.getFiles()));
-                libraryMapper.updateById(current);
+        }
+        if (LEGACY_BIGQUERY_SAMPLE_URL.equals(descriptor.getSampleUrl())
+                && hasText(defaults.getSampleUrl())) {
+            int updated = descriptorMapper.update(null, new LambdaUpdateWrapper<DriverDescriptor>()
+                    .set(DriverDescriptor::getSampleUrl, defaults.getSampleUrl())
+                    .eq(DriverDescriptor::getId, descriptor.getId())
+                    .eq(DriverDescriptor::getDriverKey, BIGQUERY_DRIVER_KEY)
+                    .eq(DriverDescriptor::getCustom, 0)
+                    .eq(DriverDescriptor::getSampleUrl, LEGACY_BIGQUERY_SAMPLE_URL));
+            if (updated == 1) {
+                descriptor.setSampleUrl(defaults.getSampleUrl());
             }
         }
     }
 
-    private void insertBuiltinDriver(DriverDTO dto) {
-        DriverDescriptor descriptor = new DriverDescriptor();
-        descriptor.setDriverKey(dto.getId());
-        applyDto(descriptor, dto, true);
-        descriptor.setCustom(0);
-        descriptor.setDisabled(0);
-        descriptorMapper.insert(descriptor);
-        replaceLibraries(descriptor.getId(), dto.getLibraries());
+    private void appendMissingBuiltinLibraries(Long driverId, List<DriverLibraryVO> defaults) {
+        if (defaults == null || defaults.isEmpty()) {
+            return;
+        }
+        List<DriverLibrary> current = libraries(driverId);
+        Set<String> positionallySatisfied = new java.util.HashSet<>();
+        int pairedCount = Math.min(current.size(), defaults.size());
+        for (int i = 0; i < pairedCount; i++) {
+            DriverLibrary existing = current.get(i);
+            DriverLibraryVO definition = defaults.get(i);
+            if (shouldSyncBuiltinLibrary(existing, definition)) {
+                syncBuiltinLibraryDefinition(existing, definition, i);
+                positionallySatisfied.add(libraryIdentity(definition));
+            } else if (isInstalledLibrary(existing)) {
+                positionallySatisfied.add(libraryIdentity(definition));
+            }
+        }
+
+        current = libraries(driverId);
+        Set<String> identities = current.stream()
+                .map(this::libraryIdentity)
+                .collect(Collectors.toSet());
+        identities.addAll(positionallySatisfied);
+        int nextSortOrder = current.stream()
+                .map(DriverLibrary::getSortOrder)
+                .filter(java.util.Objects::nonNull)
+                .max(Integer::compareTo)
+                .orElse(-1) + 1;
+        for (DriverLibraryVO definition : defaults) {
+            String identity = libraryIdentity(definition);
+            if (!identities.add(identity)) {
+                continue;
+            }
+            DriverLibrary library = newMissingLibrary(driverId, definition, nextSortOrder++);
+            if (libraryMapper.insert(library) != 1) {
+                throw new IllegalStateException("内置驱动库保存失败: " + definition.getName());
+            }
+        }
+    }
+
+    private void syncBuiltinLibraryDefinition(DriverLibrary current, DriverLibraryVO defaults, int sortOrder) {
+        LambdaUpdateWrapper<DriverLibrary> update = new LambdaUpdateWrapper<DriverLibrary>()
+                .set(DriverLibrary::getName, defaultString(defaults.getName(), ""))
+                .set(DriverLibrary::getType, defaultString(defaults.getType(), "maven"))
+                .set(DriverLibrary::getVersion, defaultString(defaults.getVersion(), ""))
+                .set(DriverLibrary::getMavenCoords, defaultString(defaults.getMavenCoords(), ""))
+                .set(DriverLibrary::getSortOrder, sortOrder)
+                .eq(DriverLibrary::getId, current.getId())
+                .eq(DriverLibrary::getDriverId, current.getDriverId())
+                .eq(current.getName() != null, DriverLibrary::getName, current.getName())
+                .isNull(current.getName() == null, DriverLibrary::getName)
+                .eq(current.getType() != null, DriverLibrary::getType, current.getType())
+                .isNull(current.getType() == null, DriverLibrary::getType)
+                .eq(current.getVersion() != null, DriverLibrary::getVersion, current.getVersion())
+                .isNull(current.getVersion() == null, DriverLibrary::getVersion)
+                .eq(current.getSize() != null, DriverLibrary::getSize, current.getSize())
+                .isNull(current.getSize() == null, DriverLibrary::getSize)
+                .eq(current.getStatus() != null, DriverLibrary::getStatus, current.getStatus())
+                .isNull(current.getStatus() == null, DriverLibrary::getStatus)
+                .eq(current.getPath() != null, DriverLibrary::getPath, current.getPath())
+                .isNull(current.getPath() == null, DriverLibrary::getPath)
+                .eq(current.getMavenCoords() != null, DriverLibrary::getMavenCoords, current.getMavenCoords())
+                .isNull(current.getMavenCoords() == null, DriverLibrary::getMavenCoords)
+                .eq(current.getFiles() != null, DriverLibrary::getFiles, current.getFiles())
+                .isNull(current.getFiles() == null, DriverLibrary::getFiles)
+                .eq(current.getSortOrder() != null, DriverLibrary::getSortOrder, current.getSortOrder())
+                .isNull(current.getSortOrder() == null, DriverLibrary::getSortOrder);
+        if (libraryMapper.update(null, update) == 1) {
+            applyLibraryDefinition(current, defaults, sortOrder);
+        }
     }
 
     private boolean shouldSyncBuiltinLibrary(DriverLibrary current, DriverLibraryVO defaults) {
@@ -465,6 +770,11 @@ public class DriverCenterServiceImpl implements DriverCenterService {
                 && isEmptyFiles(current.getFiles())
                 && (!"maven".equalsIgnoreCase(defaultString(current.getType(), ""))
                 || !hasText(current.getMavenCoords()));
+    }
+
+    private boolean isInstalledLibrary(DriverLibrary library) {
+        return library != null && ("installed".equalsIgnoreCase(defaultString(library.getStatus(), ""))
+                || hasText(library.getPath()) || !isEmptyFiles(library.getFiles()));
     }
 
     private boolean isEmptyFiles(String json) {
@@ -482,12 +792,72 @@ public class DriverCenterServiceImpl implements DriverCenterService {
         }
     }
 
+    private void insertBuiltinDriver(DriverDTO dto) {
+        DriverDescriptor descriptor = new DriverDescriptor();
+        descriptor.setDriverKey(dto.getId());
+        applyDto(descriptor, dto, true);
+        descriptor.setCustom(0);
+        descriptor.setDisabled(0);
+        try {
+            if (descriptorMapper.insert(descriptor) != 1) {
+                throw new IllegalStateException("内置驱动保存失败: " + dto.getId());
+            }
+        } catch (DataIntegrityViolationException e) {
+            DriverDescriptor concurrent = descriptorMapper.selectOne(new LambdaQueryWrapper<DriverDescriptor>()
+                    .eq(DriverDescriptor::getDriverKey, dto.getId())
+                    .last("LIMIT 1"));
+            if (concurrent != null && truthy(concurrent.getCustom())) {
+                throw new IllegalStateException("驱动目录 key 与自定义驱动冲突: " + dto.getId(), e);
+            }
+            throw e;
+        }
+        appendMissingBuiltinLibraries(descriptor.getId(), dto.getLibraries());
+    }
+
+    private DriverLibrary newMissingLibrary(Long driverId, DriverLibraryVO definition, int sortOrder) {
+        DriverLibrary library = new DriverLibrary();
+        library.setDriverId(driverId);
+        library.setSize("");
+        library.setStatus("missing");
+        library.setPath("");
+        library.setFiles("[]");
+        applyLibraryDefinition(library, definition, sortOrder);
+        return library;
+    }
+
+    private String libraryIdentity(DriverLibrary library) {
+        return libraryIdentity(library.getMavenCoords(), library.getType(), library.getName());
+    }
+
+    private String libraryIdentity(DriverLibraryVO library) {
+        return libraryIdentity(library.getMavenCoords(), library.getType(), library.getName());
+    }
+
+    private String libraryIdentity(String coordinates, String type, String name) {
+        if (hasText(coordinates)) {
+            try {
+                return "maven:" + Gavec.parse(coordinates).normalizedKey();
+            } catch (RuntimeException ignored) {
+                return "maven:" + coordinates.trim().toLowerCase(Locale.ROOT);
+            }
+        }
+        return "local:" + defaultString(type, "jar").trim().toLowerCase(Locale.ROOT) + ":"
+                + defaultString(name, "").trim().toLowerCase(Locale.ROOT);
+    }
+
     private List<DriverDTO> defaultDrivers() {
         return DbTypeEnum.getSupportedTypes().stream()
-                .filter(e -> !e.isNoSql())
+                .filter(e -> !DriverKeyPolicy.isApplicationClasspathOnly(keyOf(e)))
+                .filter(e -> !e.isNative() || isRegistryManagedNative(e))
                 .map(e -> defaultDriver(keyOf(e)))
                 .sorted(Comparator.comparing(DriverDTO::getCategory).thenComparing(DriverDTO::getName))
                 .toList();
+    }
+
+    private boolean isRegistryManagedNative(DbTypeEnum dbType) {
+        return driverRegistryService.findDriver(keyOf(dbType))
+                .map(driver -> "NATIVE".equals(driver.runtimeKind()))
+                .orElse(false);
     }
 
     private DriverDTO defaultDriver(String key) {
@@ -504,7 +874,12 @@ public class DriverCenterServiceImpl implements DriverCenterService {
         DriverDTO dto = new DriverDTO();
         dto.setId(key);
         dto.setName(dbType.getDisplayName());
-        dto.setDescription(dbType.getDisplayName() + " JDBC 驱动");
+        dto.setDescription(switch (dbType) {
+            case NEO4J -> "Neo4j 官方 JDBC 图数据库驱动";
+            case ORIENTDB -> "OrientDB JDBC 多模型图数据库驱动";
+            default -> dbType.getDisplayName()
+                    + (dbType.isNative() ? " Native 客户端" : " JDBC 驱动");
+        });
         dto.setCategory(category(dbType));
         dto.setDriverClass(dbType.getDriverClass());
         dto.setSampleUrl(dbType.getUrlTemplate());
@@ -530,6 +905,9 @@ public class DriverCenterServiceImpl implements DriverCenterService {
     }
 
     private List<DriverLibraryVO> defaultLibraries(DbTypeEnum dbType) {
+        if (dbType.isNative()) {
+            return List.of();
+        }
         String coords = dbType.getDriverFamily().getMavenCoords();
         if (coords.isBlank()) {
             String name = dbType.getDriverClass() == null || dbType.getDriverClass().isBlank()
@@ -577,9 +955,12 @@ public class DriverCenterServiceImpl implements DriverCenterService {
     private String category(DbTypeEnum dbType) {
         return switch (dbType) {
             case H2, SQLITE, DUCKDB -> "embedded";
-            case HIVE, CLICKHOUSE, DORIS, STARROCKS, PRESTO, APACHE_KYLIN, REDSHIFT, BIGQUERY, GBASE8A -> "analytic";
-            case ELASTICSEARCH, MONGODB -> "nosql";
-            case TDENGINE -> "timeseries";
+            case HIVE, CLICKHOUSE, DORIS, STARROCKS, PRESTO, APACHE_KYLIN, REDSHIFT, BIGQUERY, GBASE8A,
+                    CLOUDBERRY, SELECTDB, TRINO, SPARK, SNOWFLAKE,
+                    VERTICA, EXASOL, TERADATA -> "analytic";
+            case ELASTICSEARCH, MONGODB, MONGODB_NATIVE, REDIS, KAFKA, MANTICORE -> "nosql";
+            case TDENGINE, IOTDB, KWDB, QUESTDB -> "timeseries";
+            case NEO4J, ORIENTDB -> "graph";
             default -> "sql";
         };
     }
@@ -592,8 +973,18 @@ public class DriverCenterServiceImpl implements DriverCenterService {
 
     private Integer defaultPort(DbTypeEnum dbType) {
         return switch (dbType) {
-            case MYSQL, MARIADB -> 3306;
-            case POSTGRESQL, GREENPLUM, OPENGAUSS, GAUSSDB, SUNDB -> 5432;
+            case MYSQL, MARIADB, GOLDENDB, TDSQL, POLARDB, GREATSQL, SINGLESTORE -> 3306;
+            case POSTGRESQL, GREENPLUM, OPENGAUSS, GAUSSDB, SUNDB, CLOUDBERRY, ALLOYDB -> 5432;
+            case YUGABYTEDB -> 5433;
+            case SELECTDB -> 9030;
+            case SNOWFLAKE -> 443;
+            case SAP_HANA -> 30015;
+            case SYBASE -> 5000;
+            case FIREBIRD -> 3050;
+            case VERTICA -> 5433;
+            case TERADATA -> 1025;
+            case EXASOL -> 8563;
+            case HIGHGO, VASTBASE -> 5866;
             case KINGBASE, KINGBASE_ES -> 54321;
             case ORACLE -> 1521;
             case DM -> 5236;
@@ -602,39 +993,70 @@ public class DriverCenterServiceImpl implements DriverCenterService {
             case DB2 -> 50000;
             case SQLSERVER -> 1433;
             case H2 -> 9092;
-            case HIVE -> 10000;
+            case HIVE, SPARK -> 10000;
             case CLICKHOUSE -> 8123;
             case DORIS, STARROCKS -> 9030;
             case OCEANBASE, OCEANBASE_ORACLE -> 2881;
             case TIDB -> 4000;
-            case PRESTO -> 8080;
+            case PRESTO, TRINO -> 8080;
             case APACHE_KYLIN -> 7070;
             case XUGUDB -> 5138;
             case BIGQUERY -> 443;
             case ELASTICSEARCH -> 9200;
             case TDENGINE -> 6041;
             case MONGODB -> 27017;
+            case IOTDB -> 6667;
+            case KWDB -> 26257;
+            case QUESTDB -> 8812;
+            case MANTICORE -> 9306;
+            case NEO4J -> 7687;
+            case ORIENTDB -> 2424;
             default -> null;
         };
     }
 
     private String defaultDatabase(DbTypeEnum dbType) {
         return switch (dbType) {
-            case MYSQL -> "mysql";
-            case POSTGRESQL, GREENPLUM -> "postgres";
+            case MYSQL, GOLDENDB, TDSQL, POLARDB, GREATSQL -> "mysql";
+            case SINGLESTORE -> "information_schema";
+            case POSTGRESQL, GREENPLUM, CLOUDBERRY, ALLOYDB -> "postgres";
+            case YUGABYTEDB -> "yugabyte";
             case ORACLE -> "ORCL";
             case SQLSERVER -> "master";
-            case HIVE, CLICKHOUSE -> "default";
+            case SYBASE -> "master";
+            case SNOWFLAKE -> "SNOWFLAKE";
+            case SAP_HANA -> "SYSTEMDB";
+            case VERTICA -> "VMart";
+            case TERADATA -> "DBC";
+            case EXASOL -> "SYS";
+            case HIGHGO, VASTBASE -> "highgo";
+            case HIVE, CLICKHOUSE, SELECTDB, SPARK -> "default";
             case H2 -> "test";
             case TIDB -> "test";
+            case KWDB -> "defaultdb";
+            case QUESTDB -> "qdb";
+            case TRINO -> "hive";
+            case NEO4J -> "neo4j";
+            case ORIENTDB -> "demodb";
             default -> "";
         };
     }
 
     private String defaultUser(DbTypeEnum dbType) {
         return switch (dbType) {
-            case MYSQL, MARIADB, GBASE8A, OCEANBASE, TIDB, DORIS, STARROCKS -> "root";
-            case POSTGRESQL, GREENPLUM -> "postgres";
+            case MYSQL, MARIADB, GBASE8A, OCEANBASE, TIDB, DORIS, STARROCKS,
+                    GOLDENDB, TDSQL, POLARDB, GREATSQL, IOTDB, KWDB, SINGLESTORE -> "root";
+            case POSTGRESQL, GREENPLUM, ALLOYDB -> "postgres";
+            case YUGABYTEDB -> "yugabyte";
+            case SYBASE -> "sa";
+            case SAP_HANA -> "SYSTEM";
+            case FIREBIRD -> "SYSDBA";
+            case VERTICA -> "dbadmin";
+            case TERADATA -> "dbc";
+            case EXASOL -> "sys";
+            case HIGHGO, VASTBASE -> "highgo";
+            case CLOUDBERRY -> "gpadmin";
+            case SELECTDB -> "admin";
             case OPENGAUSS -> "omm";
             case ORACLE -> "system";
             case DM, XUGUDB -> "SYSDBA";
@@ -643,6 +1065,11 @@ public class DriverCenterServiceImpl implements DriverCenterService {
             case DB2 -> "db2inst1";
             case INFORMIX -> "informix";
             case H2 -> "sa";
+            case QUESTDB -> "admin";
+            case TRINO -> "trino";
+            case SPARK -> "hive";
+            case NEO4J -> "neo4j";
+            case ORIENTDB -> "admin";
             default -> "";
         };
     }
@@ -657,6 +1084,8 @@ public class DriverCenterServiceImpl implements DriverCenterService {
             case H2 -> "https://www.h2database.com/";
             case CLICKHOUSE -> "https://clickhouse.com/";
             case DUCKDB -> "https://duckdb.org/";
+            case NEO4J -> "https://neo4j.com/docs/jdbc-manual/current/";
+            case ORIENTDB -> "https://orientdb.dev/docs/3.2.x/jdbc-driver/";
             default -> "";
         };
     }

@@ -17,14 +17,19 @@ public final class SqlIdentifierUtils {
     /** 使用双引号的数据库类型；UNKNOWN（未识别方言）按 SQL 标准走双引号 */
     private static final Set<String> DOUBLE_QUOTE = Set.of(
             "POSTGRESQL", "GREENPLUM", "OPENGAUSS", "GAUSSDB", "KINGBASE", "KINGBASE_ES", "SUNDB",
-            "COCKROACHDB", "REDSHIFT", "DUCKDB", "ORACLE", "DM", "GBASE8S", "INFORMIX",
-            "OCEANBASE_ORACLE", "XUGUDB", "DB2", "H2",
+            "COCKROACHDB", "REDSHIFT", "CLOUDBERRY", "KWDB", "QUESTDB", "DUCKDB",
+            "YUGABYTEDB", "ALLOYDB", "HIGHGO", "VASTBASE", "VERTICA",
+            "TIMESCALEDB", "EDB", "NEON", "SUPABASE", "RISINGWAVE", "MATERIALIZE", "CRATEDB",
+            "AURORA_POSTGRESQL", "STARBURST",
+            "ORACLE", "DM", "GBASE8S", "INFORMIX", "OCEANBASE_ORACLE", "ORACLE_AUTONOMOUS", "XUGUDB", "DB2", "H2",
+            "SNOWFLAKE", "SAP_HANA", "FIREBIRD", "TERADATA", "EXASOL",
             "TRINO", "PRESTO", "ELASTICSEARCH", "APACHE_KYLIN", "UNKNOWN"
     );
 
     /** Oracle/DB2/DM 等数据库默认将未引号标识符存储为 UPPERCASE */
     private static final Set<String> UPPER_CASE_DB = Set.of(
-            "ORACLE", "DM", "DB2", "H2", "OCEANBASE_ORACLE", "XUGUDB"
+            "ORACLE", "DM", "DB2", "H2", "OCEANBASE_ORACLE", "ORACLE_AUTONOMOUS", "XUGUDB",
+            "SNOWFLAKE", "SAP_HANA", "FIREBIRD", "TERADATA", "EXASOL"
     );
 
     /**
@@ -48,7 +53,14 @@ public final class SqlIdentifierUtils {
             return name;
         }
         String upper = normalizeDbType(dbType);
-        if ("SQLSERVER".equals(upper)) {
+        if ("IOTDB".equals(upper) && name.indexOf('.') >= 0) {
+            // IoTDB tree-model paths are node sequences. Quoting root.sg.device
+            // as one identifier changes its meaning.
+            return name;
+        }
+        // Sybase ASE speaks T-SQL through jTDS, so it uses the same bracket quoting.
+        if ("SQLSERVER".equals(upper) || "SYBASE".equals(upper)
+                || "AZURE_SQL".equals(upper) || "AZURE_SYNAPSE".equals(upper) || "BABELFISH".equals(upper)) {
             return "[" + name.replace("]", "]]") + "]";
         }
         if (DOUBLE_QUOTE.contains(upper)) {

@@ -93,7 +93,7 @@ describe('亮色主题按钮对比度覆盖', () => {
     ).toMatch(/background:/)
   })
 
-  it('结果工具栏 wb-mini-btn（导入/导出/对比/DDL）在亮色下有加强覆盖', () => {
+  it('结果工具栏 wb-mini-btn（AI 问数/DDL）在亮色下有加强覆盖', () => {
     expect(ruleFor(outputPanel, "html[data-theme='light'] .wb-mini-btn")).toMatch(
       /background:\s*var\(--bg-elevated\)/
     )

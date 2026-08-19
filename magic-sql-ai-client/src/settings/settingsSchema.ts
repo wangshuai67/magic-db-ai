@@ -43,10 +43,11 @@ export const DEFAULT_SETTINGS = {
   // 0 = 不超时。查询能跑多久由数据库和用户决定，客户端不默认替它砍断。
   queryTimeoutSec: 0,
   resultRowLimit: 1000,
-  // 默认不自动统计总数：首屏性能优先。大表上 COUNT(*) 常比取第一页慢一到两个数量级，
-  // 而"这个结果一共多少行"多数时候并不影响下一步操作 —— 需要的用户点一下"统计总数"即可。
+  // 默认自动统计总数：绝大多数表不大，COUNT 很快，用户翻到后面时页码和总数直接可用。
+  // 真正的大表上 COUNT(*) 可能比取第一页慢一到两个数量级 —— 它在后台独立请求里跑，
+  // 不阻塞首屏；介意这次额外查询的用户可以在设置里关掉。
   // 结果不足一页时总数本来就能免费推导出来，这个开关对小结果集没有影响。
-  autoCalculateTotalRows: false,
+  autoCalculateTotalRows: true,
   // 每个 SQL Tab 保留多少个结果标签。每个结果都攥着一整页数据，大表下就是几十 MB，
   // 所以这是拿内存换「回头看上一次执行」的能力，超出上限按 LRU 淘汰（活动/固定/运行中的不动）。
   maxResultRuns: DEFAULT_MAX_RESULT_RUNS,

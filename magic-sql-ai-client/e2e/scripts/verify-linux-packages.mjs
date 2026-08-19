@@ -12,8 +12,8 @@ const clientRoot = path.resolve(scriptDir, '..', '..')
 const pkg = JSON.parse(fs.readFileSync(path.join(clientRoot, 'package.json'), 'utf8'))
 
 export const EXPECTED_JRE = Object.freeze({
-  implementor: 'Oracle Corporation',
-  version: '17.0.11',
+  implementor: 'Eclipse Adoptium',
+  version: '21.0.11',
   os: 'Linux',
   arch: 'x86_64',
 })
@@ -184,7 +184,7 @@ async function verifyRuntimeAndJar(payload, label) {
       return result.stderr.trim()
     })
   const combinedVersion = javaVersion || (await run(payload.java, ['-version'])).stderr
-  if (!/java version "17\.0\.11"/.test(combinedVersion)) {
+  if (!/openjdk version "21\.0\.11"/.test(combinedVersion)) {
     throw new Error(`${label} 内嵌 Java 版本异常：${combinedVersion}`)
   }
   await assertCommand('unzip', ['-tqq', payload.backendJar], `${label} 后端 jar 完整性`)
@@ -287,7 +287,7 @@ export async function verifyLinuxPackages({ artifactsDir, version = pkg.version 
       if (payload.errors.length) throw new Error(`${kind} payload 校验失败：\n- ${payload.errors.join('\n- ')}`)
       await verifyRuntimeAndJar(payload, kind)
       payloads[kind] = payload
-      console.log(`[PASS] ${kind}: Electron/JRE x86-64, Oracle JDK 17.0.11, Spring Boot jar, app.asar, MCP bridge, desktop entry`)
+      console.log(`[PASS] ${kind}: Electron/JRE x86-64, Temurin 21.0.11, Spring Boot jar, app.asar, MCP bridge, desktop entry`)
     }
     const digests = Object.fromEntries(Object.entries(payloads).map(([kind, payload]) => [kind, payloadDigest(payload)]))
     const baseline = JSON.stringify(digests.appImage)

@@ -13,7 +13,7 @@
     E2E 默认只跑 chromium project：三个 project 全跑会把碰真实数据库的用例放大三倍，
     对回归没有额外收益。需要跨浏览器时用 -E2EProject 覆盖。
 
-    缺依赖时一律显式 SKIPPED，不会假装通过：E2E 套件不存在（公开仓库不含 e2e/）就跳过 E2E；
+    缺依赖时一律显式 SKIPPED，不会假装通过：E2E 套件不存在或当前快照未包含时就跳过 E2E；
     -Env 对应的 profile 没有配置文件就跳过 Python 层。汇总里 SKIPPED 与 PASS 是分开的。
 .PARAMETER TestEnv
     Python 回归使用的 profile。local 读仓库内 config/python-local.env（对应
@@ -108,7 +108,7 @@ function Get-PythonProfileConfigPath {
     return $null
 }
 
-# 公开仓库不含 e2e/ 套件，此时 Playwright 层显式跳过而不是报错。
+# E2E 套件不存在或当前快照未包含时，Playwright 层显式跳过而不是报错。
 $e2eSuiteDir = Join-Path $frontendDir "e2e"
 $e2eSuiteAvailable = Test-Path -LiteralPath $e2eSuiteDir
 

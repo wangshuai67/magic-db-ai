@@ -25,10 +25,10 @@ test('nextDateVersion accepts an explicit serial', () => {
   assert.equal(nextDateVersion('2026.8.1001', releaseDate, 7).version, '2026.8.1107')
 })
 
-test('updateLockfileVersions updates only both lockfile version fields', () => {
+test('updateLockfileVersions repairs a missing top-level separator and updates both lockfile versions', () => {
   const source = `{
   "name": "magic-sql-ai-client",
-  "version": "2026.8.401",
+  "version": "2026.8.401"
   "lockfileVersion": 3,
   "packages": {
     "": {

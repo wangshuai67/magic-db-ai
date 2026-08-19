@@ -303,10 +303,11 @@ public class SqlRewriteRules {
         if (dbType == null) return "UNKNOWN";
         String upper = dbType.toUpperCase();
 
-        if (upper.matches("MYSQL|MARIADB|TIDB|DORIS|STARROCKS|OCEANBASE|GBASE8A")) return "MYSQL";
-        if (upper.matches("POSTGRESQL|POSTGRES|GREENPLUM|OPENGAUSS|GAUSSDB|KINGBASE|KINGBASE_ES|SUNDB|COCKROACHDB|VASTBASE")) return "PG";
-        if (upper.matches("ORACLE|DM|DAMENG|OCEANBASE_ORACLE|XUGUDB")) return "ORACLE";
-        if (upper.equals("SQLSERVER") || upper.equals("MSSQL")) return "SQLSERVER";
+        if (upper.matches("MYSQL|MARIADB|TIDB|DORIS|STARROCKS|OCEANBASE|GBASE8A|PERCONA|MATRIXONE|GREPTIMEDB|AURORA_MYSQL")) return "MYSQL";
+        if (upper.matches("POSTGRESQL|POSTGRES|GREENPLUM|OPENGAUSS|GAUSSDB|KINGBASE|KINGBASE_ES|SUNDB|COCKROACHDB|VASTBASE|TIMESCALEDB|EDB|NEON|SUPABASE|RISINGWAVE|MATERIALIZE|CRATEDB|AURORA_POSTGRESQL")) return "PG";
+        if (upper.matches("ORACLE|DM|DAMENG|OCEANBASE_ORACLE|ORACLE_AUTONOMOUS|XUGUDB")) return "ORACLE";
+        if (upper.equals("SQLSERVER") || upper.equals("MSSQL") || upper.equals("AZURE_SQL")
+                || upper.equals("AZURE_SYNAPSE") || upper.equals("BABELFISH")) return "SQLSERVER";
 
         return upper;
     }

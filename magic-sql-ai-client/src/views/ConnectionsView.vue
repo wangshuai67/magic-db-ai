@@ -164,7 +164,7 @@
                   class="conn-color-dot"
                   :style="{ backgroundColor: row.color }"
                 />
-                <DbIcon :db-type="row.dbType" :size="16" />
+                <DbIcon :db-type="row.dbType" :icon-key="resolveDatabaseIconKey(row.dbType)" :size="16" />
                 <el-tooltip v-if="row.description" :content="row.description" placement="top">
                   <span>{{ row.name }}</span>
                 </el-tooltip>
@@ -315,7 +315,7 @@
 
     <el-dialog
       v-model="dialogVisible"
-      width="820px"
+      width="960px"
       class="conn-dialog"
       :show-close="true"
       :close-on-click-modal="false"
@@ -341,28 +341,62 @@
       </template>
       <div class="dialog-body">
         <aside class="db-types">
-          <div class="db-types-title">{{ translateOr('connections.dbTypeLabel', '数据库类型') }}</div>
-          <div class="db-type-groups">
-            <section v-for="group in dbTypeGroups" :key="group.key" class="db-type-group">
+          <div class="db-types-title-row">
+            <div class="db-types-title">{{ translateOr('connections.dbTypeLabel', '数据库类型') }}</div>
+            <span class="db-types-count">{{ filteredDbTypeCount }}</span>
+          </div>
+          <input
+            v-model.trim="dbTypeSearch"
+            class="db-type-search"
+            type="search"
+            placeholder="搜索名称、类型或驱动"
+            aria-label="搜索数据库类型"
+            data-testid="db-type-search"
+          />
+          <div class="db-facet-filters" aria-label="数据库特征筛选">
+            <button
+              type="button"
+              class="db-facet-filter"
+              :class="{ active: dbFacetFilter === null }"
+              @click="dbFacetFilter = null"
+            >全部</button>
+            <button
+              v-for="facet in availableDbFacets"
+              :key="facet"
+              type="button"
+              class="db-facet-filter"
+              :class="{ active: dbFacetFilter === facet }"
+              :data-facet="facet"
+              @click="dbFacetFilter = dbFacetFilter === facet ? null : facet"
+            >{{ dbFacetLabel(facet) }}</button>
+          </div>
+          <div v-if="dbTypeGroups.length" class="db-type-groups">
+            <section v-for="group in dbTypeGroups" :key="group.key" class="db-type-group" :data-category="group.key">
               <button type="button" class="db-group-toggle" @click="toggleDbGroup(group.key)">
                 <span class="db-group-arrow">{{ isDbGroupOpen(group.key) ? '▾' : '▸' }}</span>
                 <span class="db-group-name">{{ group.label }}</span>
+                <span class="db-group-count">{{ group.items.length }}</span>
               </button>
               <div v-show="isDbGroupOpen(group.key)" class="db-type-list">
                 <button
-                  v-for="t in group.items"
-                  :key="t"
+                  v-for="option in group.items"
+                  :key="option.name"
                   type="button"
                   class="db-type-item"
-                  :class="{ active: form.dbType === t }"
-                  @click="onChooseDbType(t, group.key)"
+                  :class="{ active: form.dbType === option.displayName }"
+                  :data-db-type-name="option.name"
+                  :data-driver-class="option.driverClass"
+                  :title="option.driverClass || option.displayName"
+                  @click="onChooseDbType(option, group.key)"
                 >
-                  <DbIcon :db-type="t" :size="16" />
-                  <span class="db-type-text">{{ t }}</span>
+                  <DbIcon :db-type="option.name" :icon-key="option.iconKey" :size="18" />
+                  <span class="db-type-text">{{ option.displayName }}</span>
+                  <span v-if="option.facets.includes('domestic')" class="db-type-facet" data-facet="domestic">国产</span>
                 </button>
               </div>
             </section>
           </div>
+          <div v-else class="db-type-empty">未找到匹配的数据库</div>
         </aside>
 
         <section class="form-area">
@@ -376,10 +410,27 @@
                 status-icon
                 hide-required-asterisk
               >
-                <el-form-item label="数据库类型" prop="dbType">
-                  <el-select :model-value="form.dbType" class="full" @update:model-value="onDbTypeSelect">
-                    <el-option v-for="t in allDbTypes" :key="t" :label="t" :value="t" />
-                  </el-select>
+                <el-form-item v-if="form.dbType === 'Elasticsearch'">
+                  <el-alert
+                    data-testid="elasticsearch-version-warning"
+                    type="warning"
+                    show-icon
+                    :closable="false"
+                    :title="translateOr('connections.elasticsearchVersionWarning', '内置 Elasticsearch 驱动版本为 8.11.3，驱动版本不能高于服务端；服务端版本需为 8.11.3 或更高。')"
+                  />
+                </el-form-item>
+                <el-form-item v-if="missingDriver">
+                  <el-alert
+                    type="warning"
+                    show-icon
+                    :closable="false"
+                    class="driver-missing-alert"
+                    :title="translateOrWith('connections.driverMissingAlert', `尚未安装 ${form.dbType} 驱动，测试或连接前需要先在驱动中心安装`, { dbType: form.dbType })"
+                  >
+                    <el-button size="small" type="warning" plain @click="goInstallDriver()">
+                      {{ translateOr('connections.driverMissingGoInstall', '去驱动中心安装') }}
+                    </el-button>
+                  </el-alert>
                 </el-form-item>
                 <el-form-item :label="translateOr('connections.labelName', '名称')" prop="name">
                   <el-input v-model="form.name" maxlength="64" show-word-limit :placeholder="translateOr('connections.formNamePlaceholder', '例如：生产主库-MySQL')" />
@@ -415,17 +466,17 @@
                       <el-option label="LDAP" value="ldap" />
                     </el-select>
                   </el-form-item>
-                  <el-form-item :label="translateOr('connections.labelUsername', '用户名')" prop="username">
+                  <el-form-item v-if="form.dbType !== 'Qdrant'" data-testid="generic-username-field" :label="translateOr('connections.labelUsername', '用户名')" prop="username">
                     <el-input v-model="form.username" />
                   </el-form-item>
-                  <el-form-item :label="translateOr('connections.labelPassword', '密码')" prop="password">
+                  <el-form-item data-testid="generic-password-field" :label="form.dbType === 'Qdrant' ? 'API Key' : translateOr('connections.labelPassword', '密码')" prop="password">
                     <el-input v-model="form.password" type="password" show-password :placeholder="translateOr('connections.formPasswordPlaceholder', '留空则使用保存的密码')" />
                   </el-form-item>
                 </template>
                 <el-form-item v-if="showDatabaseNameField" :label="databaseNameLabel" prop="databaseName">
                   <el-input v-model="form.databaseName" :placeholder="databaseNamePlaceholder" />
                 </el-form-item>
-                <el-form-item v-if="isPostgresFamily" :label="translateOr('connections.labelSchema', 'Schema')">
+                <el-form-item v-if="showSchemaField" :label="translateOr('connections.labelSchema', 'Schema')">
                   <el-input v-model="form.schema" :placeholder="translateOr('connections.formSchemaPlaceholder', '默认 public')" />
                 </el-form-item>
                 <el-form-item v-if="form.dbType === 'Oracle' || form.dbType === 'OceanBase Oracle'" :label="translateOr('connections.labelServiceName', 'Service Name')" prop="serviceName">
@@ -465,8 +516,9 @@
                   </el-form-item>
                 </template>
                 <template v-if="form.dbType === 'Kafka'">
-                  <el-form-item :label="translateOr('connections.labelBootstrap', 'Bootstrap')">
-                    <el-input v-model="form.kafkaBootstrapServers" type="textarea" :rows="2" placeholder="host1:9092, host2:9092" />
+                  <el-form-item :label="translateOr('connections.labelBootstrap', 'Bootstrap Servers')">
+                    <el-input v-model="form.kafkaBootstrapServers" type="textarea" :rows="2" :placeholder="translateOr('connections.kafkaBootstrapPlaceholder', '多个地址用逗号分隔，例如 broker1:9092,broker2:9092')" />
+                    <span style="margin-top:4px;color:var(--text-muted);font-size:12px;display:block">{{ translateOr('connections.kafkaClusterHint', '支持多 Broker 集群，多个地址请使用逗号分隔。') }}</span>
                   </el-form-item>
                   <el-form-item :label="translateOr('connections.labelSecurity', 'Security')">
                     <el-select v-model="form.kafkaSecurityProtocol" class="full">
@@ -484,6 +536,12 @@
                     </el-select>
                   </el-form-item>
                 </template>
+                <template v-if="form.dbType === 'Qdrant'">
+                  <el-form-item :label="translateOr('connections.labelSsl', 'SSL')">
+                    <el-switch v-model="form.ssl" data-testid="qdrant-ssl-switch" />
+                    <span style="margin-left:8px;color:var(--text-muted);font-size:12px">{{ translateOr('connections.qdrantSslHint', '开启后使用 HTTPS 连接（Qdrant Cloud 通常需要）') }}</span>
+                  </el-form-item>
+                </template>
                 <el-form-item v-if="form.dbType === 'MongoDB' || form.dbType === 'MongoDB Native'" :label="translateOr('connections.labelAuthDatabase', '认证库')">
                   <el-input v-model="form.authDatabase" placeholder="默认 admin" />
                 </el-form-item>
@@ -491,9 +549,29 @@
                   <el-switch v-model="form.allowWrite" />
                   <span style="margin-left:8px;color:var(--text-muted);font-size:12px">{{ translateOr('connections.mongoWriteHint', '开启后允许 insert/update/delete') }}</span>
                 </el-form-item>
-                <el-form-item v-if="form.dbType === 'BigQuery'" :label="translateOr('connections.labelDataset', 'Dataset')">
-                  <el-input v-model="form.bigQueryDataset" placeholder="可选，例如 analytics" />
-                </el-form-item>
+                <template v-if="form.dbType === 'BigQuery'">
+                  <el-form-item :label="translateOr('connections.bigQueryAuthMode', '认证方式')">
+                    <el-select v-model="form.bigQueryAuthMode" class="full" data-testid="bigquery-auth-mode">
+                      <el-option :label="translateOr('connections.bigQueryAuthAdc', '应用默认凭据（ADC）')" value="adc" />
+                      <el-option :label="translateOr('connections.bigQueryAuthServiceAccount', '服务账号密钥文件')" value="service-account" />
+                    </el-select>
+                    <span class="form-hint">{{ translateOr('connections.bigQueryAuthHint', 'ADC 使用当前运行环境的 Google 应用默认凭据，不会把访问令牌写入 JDBC URL。') }}</span>
+                  </el-form-item>
+                  <el-form-item
+                    v-if="form.bigQueryAuthMode === 'service-account'"
+                    :label="translateOr('connections.bigQueryServiceAccountKeyPath', '服务账号密钥路径')"
+                    prop="bigQueryServiceAccountKeyPath"
+                  >
+                    <el-input
+                      v-model="form.bigQueryServiceAccountKeyPath"
+                      data-testid="bigquery-service-account-key-path"
+                      :placeholder="translateOr('connections.bigQueryServiceAccountKeyPathPlaceholder', '例如 C:\\path\\to\\bigquery-service-account.json')"
+                    />
+                  </el-form-item>
+                  <el-form-item :label="translateOr('connections.labelDataset', 'Dataset')">
+                    <el-input v-model="form.bigQueryDataset" :placeholder="translateOr('connections.bigQueryDatasetPlaceholder', '可选，例如 analytics')" />
+                  </el-form-item>
+                </template>
                 <el-form-item v-if="form.dbType === 'ClickHouse'" :label="translateOr('connections.labelProtocol', '协议')">
                   <el-select v-model="form.clickhouseProtocol" class="full">
                     <el-option label="http" value="http" />
@@ -569,9 +647,10 @@
             </el-tab-pane>
             <el-tab-pane :label="translateOr('connections.tabSsl', 'SSL')" name="ssl">
               <el-form-item :label="translateOr('connections.enableSsl', '启用 SSL')">
-                <el-switch v-model="form.ssl" />
+                <el-switch v-model="form.ssl" :disabled="!supportsSsl" data-testid="ssl-switch" />
+                <span v-if="!supportsSsl" style="margin-left:8px;color:var(--text-muted);font-size:12px;">QuestDB 不支持 SSL 连接</span>
               </el-form-item>
-              <template v-if="form.ssl">
+              <template v-if="form.ssl && supportsSsl">
                 <el-form-item :label="translateOr('connections.sslSkipVerify', '跳过证书验证')">
                   <el-switch v-model="form.sslSkipVerify" />
                   <span style="margin-left:8px;color:var(--text-muted);font-size:12px;">{{ translateOr('connections.sslSkipVerifyHint', '仅用于开发/测试环境') }}</span>
@@ -772,6 +851,12 @@
             <div v-if="importUrlParsed.extraParams"><span class="k">参数</span><span class="v">{{ importUrlParsed.extraParams }}</span></div>
           </div>
         </el-form-item>
+        <el-form-item v-if="importUrlParsed?.ambiguousDbTypes?.length" label="数据库类型（URL 子协议存在歧义）">
+          <el-select v-model="importUrlDbTypeChoice" class="full" placeholder="请选择实际数据库类型">
+            <el-option v-for="candidate in importUrlParsed.ambiguousDbTypes" :key="candidate" :label="candidate" :value="candidate" />
+          </el-select>
+          <div class="form-hint">该 JDBC 子协议被多个数据库复用，必须主动确认实际数据库类型后才能导入。</div>
+        </el-form-item>
         <el-alert
           v-if="importUrlError"
           :title="importUrlError"
@@ -790,7 +875,7 @@
               type="primary"
               class="dlg-btn"
               :loading="importingJdbcUrl"
-              :disabled="!importUrlParsed || importingJdbcUrl"
+              :disabled="!canApplyImportUrl || importingJdbcUrl"
               @click="applyImportUrl"
             >
               {{ importUrlTarget === 'new' ? '导入并新建连接' : '填充到表单' }}
@@ -899,15 +984,32 @@ import {
   importDBeaverConnections,
   importNavicatConnections,
   testConnection,
-  testConnectionWithoutSave
+  testConnectionWithoutSave,
+  type BatchDataSourceResult,
+  type DbTypeMeta
 } from '../api/datasource'
+import {
+  DATABASE_FACET_ORDER,
+  DATABASE_PRIMARY_CATEGORY_ORDER,
+  getDatabasePrimaryCategoryLabel,
+  resolveDatabaseIconKey,
+  resolveDatabasePresentation,
+  type DatabaseFacet,
+  type DatabasePrimaryCategory
+} from '../catalog/databasePresentation'
 import { mongoTestConnection, redisTestConnection } from '../api/nosql'
+import { vectorTestConnection } from '../api/vector'
 import { sshProfileApi, type SshProfile } from '../api/ssh-profile'
 import { kafkaTestConnection } from '../modules/kafka/api'
 import { explainSql } from '../api/ai'
+import {
+  findMissingDriverForDbType,
+  invalidateDriverStatusCache,
+  isDriverMissingError
+} from '../composables/useDriverInstallStatus'
+import type { DriverInfo } from '../api/driver'
 import { detectSystemProxy } from '../api/system-proxy'
 import { saveBlob, textBlob } from '../utils/fileDownload'
-import type { BatchDataSourceResult } from '../api/datasource'
 import type { BackupRestoreResult } from '../api/datasource-backup'
 import type { ConnectionCenterMode } from '../utils/connectionCenterEvents'
 
@@ -985,6 +1087,8 @@ interface ConnectionForm {
   kafkaSecurityProtocol: string
   kafkaSaslMechanism: string
   bigQueryDataset: string
+  bigQueryAuthMode: 'adc' | 'service-account'
+  bigQueryServiceAccountKeyPath: string
   schema: string
   clickhouseProtocol: 'http' | 'native'
   ssl: boolean
@@ -1021,6 +1125,7 @@ interface DbTypePreset {
   port: number
   databaseName?: string
   username: string
+  schema?: string
 }
 
 interface AiConnectionDiagnosisContext {
@@ -1062,10 +1167,21 @@ const duplicatingIds = ref<Set<number>>(new Set())
 // 批量按钮常显在主工具栏；未勾选时置灰，勾选后自动启用。
 const batchDisabled = computed(() => batchAction.value !== '' || selectedRows.value.length === 0)
 
+const dbTypeNameToDisplay = new Map<string, DbType>()
+const dbTypeDisplayToName = new Map<string, string>()
+
+function dbTypeLookupKey(value: string): string {
+  return String(value || '').trim().toUpperCase().replace(/[\s_-]+/g, '')
+}
+
 function normalizeDbType(dbType: string): string {
-  const v = String(dbType || '').trim()
-  const match = dbTypeList.value.find(t => t.toLowerCase() === v.toLowerCase())
-  return match || v || 'MySQL'
+  const value = String(dbType || '').trim()
+  if (!value) return 'MySQL'
+  const lookupKey = dbTypeLookupKey(value)
+  const enumName = dbTypeDisplayToName.get(lookupKey) || value
+  const mapped = dbTypeNameToDisplay.get(dbTypeLookupKey(enumName))
+  const displayMatch = dbTypeList.value.find(t => dbTypeLookupKey(t) === lookupKey)
+  return mapped || displayMatch || value
 }
 
 function mapRowFromDataSource(d: any): Row {
@@ -1313,81 +1429,121 @@ watch(dialogVisible, async (v) => {
 const editing = ref(false)
 const editingId = ref<number | null>(null)
 const tab = ref('general')
-const dbTypeList = ref<DbType[]>(['MySQL', 'PostgreSQL', 'Greenplum', 'Oracle', 'SQL Server', 'SQLite', 'H2'])
-
-interface DbTypeGroup {
-  key: string
-  label: string
-  items: DbType[]
-}
-
-const dbTypeGroups = ref<DbTypeGroup[]>([
-  { key: 'rel', label: '关系型', items: ['MySQL', 'PostgreSQL', 'Greenplum', 'Oracle', 'SQL Server'] },
-  { key: 'local', label: '文件型', items: ['SQLite', 'H2'] }
+const FALLBACK_DB_TYPE_META: readonly DbTypeMeta[] = Object.freeze([
+  { name: 'MYSQL', displayName: 'MySQL', driverClass: 'com.mysql.cj.jdbc.Driver' },
+  { name: 'POSTGRESQL', displayName: 'PostgreSQL', driverClass: 'org.postgresql.Driver' },
+  { name: 'GREENPLUM', displayName: 'Greenplum', driverClass: 'org.postgresql.Driver' },
+  { name: 'ORACLE', displayName: 'Oracle', driverClass: 'oracle.jdbc.OracleDriver' },
+  { name: 'SQLSERVER', displayName: 'SQL Server', driverClass: 'com.microsoft.sqlserver.jdbc.SQLServerDriver' },
+  { name: 'SQLITE', displayName: 'SQLite', driverClass: 'org.sqlite.JDBC' },
+  { name: 'H2', displayName: 'H2', driverClass: 'org.h2.Driver' },
+  { name: 'RABBITMQ', displayName: 'RabbitMQ', driverClass: '' },
+  { name: 'ROCKETMQ', displayName: 'Apache RocketMQ', driverClass: '' },
+  { name: 'ZOOKEEPER', displayName: 'Apache ZooKeeper', driverClass: '' },
+  { name: 'PULSAR', displayName: 'Apache Pulsar', driverClass: '' },
+  { name: 'QDRANT', displayName: 'Qdrant', driverClass: '' }
 ])
 
+interface DbTypeOption extends DbTypeMeta {
+  iconKey: string
+  primaryCategory: DatabasePrimaryCategory
+  facets: readonly DatabaseFacet[]
+  searchText: string
+}
+
+interface DbTypeGroup {
+  key: DatabasePrimaryCategory
+  label: string
+  items: DbTypeOption[]
+}
+
+const DATABASE_FACET_LABELS: Readonly<Record<DatabaseFacet, string>> = Object.freeze({
+  domestic: '国产',
+  commercial: '商业',
+  cloud: '云服务',
+  promoted: '常用'
+})
+const dbTypeMetaList = ref<DbTypeMeta[]>([...FALLBACK_DB_TYPE_META])
+const dbTypeSearch = ref('')
+const dbFacetFilter = ref<DatabaseFacet | null>(null)
 const collapsedDbGroups = reactive<Record<string, boolean>>({})
 
-function mergeFrontendBuiltinDbTypes(names: DbType[]): DbType[] {
-  const merged = [...names]
-  const hasGreenplum = merged.some(n => String(n).toLowerCase() === 'greenplum')
+function mergeFrontendBuiltinDbTypes(items: DbTypeMeta[]): DbTypeMeta[] {
+  const merged = items.filter(item => item?.name && item?.displayName)
+  const hasGreenplum = merged.some(item => dbTypeLookupKey(item.name) === 'GREENPLUM'
+    || dbTypeLookupKey(item.displayName) === 'GREENPLUM')
   if (!hasGreenplum) {
-    const pgIndex = merged.findIndex(n => String(n).toLowerCase() === 'postgresql')
-    if (pgIndex >= 0) merged.splice(pgIndex + 1, 0, 'Greenplum')
-    else merged.push('Greenplum')
+    const greenplum = FALLBACK_DB_TYPE_META.find(item => item.name === 'GREENPLUM')!
+    const pgIndex = merged.findIndex(item => dbTypeLookupKey(item.name) === 'POSTGRESQL')
+    if (pgIndex >= 0) merged.splice(pgIndex + 1, 0, greenplum)
+    else merged.push(greenplum)
   }
   return merged
+}
+
+function toDbTypeOption(meta: DbTypeMeta): DbTypeOption {
+  const byName = resolveDatabasePresentation(meta.name)
+  const presentation = byName.iconKey === 'database'
+    ? resolveDatabasePresentation(meta.displayName)
+    : byName
+  return {
+    ...meta,
+    iconKey: presentation.iconKey,
+    primaryCategory: presentation.primaryCategory,
+    facets: presentation.facets,
+    searchText: [meta.name, meta.displayName, meta.driverClass, ...presentation.aliases].join(' ').toLocaleLowerCase()
+  }
+}
+
+const dbTypeOptions = computed<DbTypeOption[]>(() => {
+  const options = dbTypeMetaList.value.map(toDbTypeOption)
+  const activeType = String(form.dbType || '').trim()
+  if (activeType && !options.some(option => dbTypeLookupKey(option.displayName) === dbTypeLookupKey(activeType))) {
+    options.push(toDbTypeOption({
+      name: dbTypeDisplayToName.get(dbTypeLookupKey(activeType)) || activeType,
+      displayName: activeType,
+      driverClass: ''
+    }))
+  }
+  return options
+})
+const dbTypeList = computed<DbType[]>(() => dbTypeOptions.value.map(option => option.displayName))
+const availableDbFacets = computed<DatabaseFacet[]>(() => DATABASE_FACET_ORDER.filter(facet =>
+  dbTypeOptions.value.some(option => option.facets.includes(facet))))
+const filteredDbTypeOptions = computed(() => {
+  const query = dbTypeSearch.value.trim().toLocaleLowerCase()
+  return dbTypeOptions.value.filter(option =>
+    (!dbFacetFilter.value || option.facets.includes(dbFacetFilter.value))
+    && (!query || option.searchText.includes(query)))
+})
+const filteredDbTypeCount = computed(() => filteredDbTypeOptions.value.length)
+const dbTypeGroups = computed<DbTypeGroup[]>(() => DATABASE_PRIMARY_CATEGORY_ORDER.flatMap(category => {
+  const items = filteredDbTypeOptions.value.filter(option => option.primaryCategory === category)
+  return items.length ? [{ key: category, label: getDatabasePrimaryCategoryLabel(category), items }] : []
+}))
+
+function dbFacetLabel(facet: DatabaseFacet): string {
+  return DATABASE_FACET_LABELS[facet]
 }
 
 onMounted(async () => {
   try {
     const res = await getDbTypes()
-    const arr = Array.isArray(res) ? res : []
-    const loadedNames = arr.map((t: any) => t.displayName as DbType).filter(Boolean)
-    if (loadedNames.length) {
-      const names = mergeFrontendBuiltinDbTypes(loadedNames)
-      dbTypeList.value = names
-      const CHINESE_DBS = ['DM', 'Kingbase', 'KingbaseES', 'GaussDB', 'openGauss', 'GBase8a', 'GBase8s', 'xuguDB', 'SUNDB', 'OceanBase', 'OceanBase Oracle']
-      const COMMON_REL_DBS = ['MySQL', 'MariaDB', 'PostgreSQL', 'Greenplum', 'Oracle', 'SQL Server']
-      const NEW_SQL_DBS = ['TiDB', 'CockroachDB']
-      const OLAP_DBS = ['ClickHouse', 'Hive', 'Doris', 'StarRocks', 'Presto', 'Apache Kylin', 'Redshift']
-      const LOCAL_DBS = ['SQLite', 'H2', 'DuckDB']
-      const NOSQL_DBS = ['MongoDB Native', 'Redis', 'MongoDB']
-      const MESSAGE_QUEUE_DBS = ['Kafka']
-      const SEARCH_TIME_CLOUD_DBS = ['Elasticsearch', 'TDengine', 'BigQuery']
-      dbTypeGroups.value = [
-        { key: 'common', label: '常用关系型', items: names.filter((n: DbType) => COMMON_REL_DBS.includes(n)) },
-        { key: 'chinese', label: '国产数据库', items: names.filter((n: DbType) => CHINESE_DBS.includes(n)) },
-        { key: 'newdb', label: '分布式 / NewSQL', items: names.filter((n: DbType) => NEW_SQL_DBS.includes(n)) },
-        { key: 'olap', label: 'OLAP / 大数据', items: names.filter((n: DbType) => OLAP_DBS.includes(n)) },
-        { key: 'local', label: '文件 / 嵌入式', items: names.filter((n: DbType) => LOCAL_DBS.includes(n)) },
-        { key: 'nosql', label: 'NoSQL', items: names.filter((n: DbType) => NOSQL_DBS.includes(n)) },
-        { key: 'mq', label: '消息队列', items: names.filter((n: DbType) => MESSAGE_QUEUE_DBS.includes(n)) },
-        { key: 'special', label: '搜索 / 时序 / 云数仓', items: names.filter((n: DbType) => SEARCH_TIME_CLOUD_DBS.includes(n)) },
-        {
-          key: 'other',
-          label: '其他 JDBC',
-          items: names.filter((n: DbType) => ![
-            ...COMMON_REL_DBS,
-            ...CHINESE_DBS,
-            ...NEW_SQL_DBS,
-            ...OLAP_DBS,
-            ...LOCAL_DBS,
-            ...NOSQL_DBS,
-            ...MESSAGE_QUEUE_DBS,
-            ...SEARCH_TIME_CLOUD_DBS
-          ].includes(n))
-        },
-      ].filter(g => g.items.length > 0)
-      for (const g of dbTypeGroups.value) collapsedDbGroups[g.key] = false
+    const arr: DbTypeMeta[] = Array.isArray(res) ? res : []
+    if (!arr.length) return
+    const catalog = mergeFrontendBuiltinDbTypes(arr)
+    dbTypeNameToDisplay.clear()
+    dbTypeDisplayToName.clear()
+    for (const item of catalog) {
+      dbTypeNameToDisplay.set(dbTypeLookupKey(item.name), item.displayName as DbType)
+      dbTypeDisplayToName.set(dbTypeLookupKey(item.displayName), item.name)
     }
-  } catch { /* 保留默认值 */ }
+    dbTypeMetaList.value = catalog
+    rows.value = rows.value.map(row => ({ ...row, dbType: normalizeDbType(row.dbType) }))
+    if (editing.value) form.dbType = normalizeDbType(form.dbType) as DbType
+    for (const category of DATABASE_PRIMARY_CATEGORY_ORDER) collapsedDbGroups[category] = false
+  } catch { /* 保留默认 catalog */ }
 })
-
-// dbIconClass 已废弃，统一使用 DbIcon 组件
-// function dbIconClass(t: DbType): string { ... }
-
-const allDbTypes = dbTypeList
 const DB_PRESETS: Record<string, DbTypePreset> = {
   MySQL: { port: 3306, databaseName: '', username: 'root' },
   PostgreSQL: { port: 5432, databaseName: 'postgres', username: 'postgres' },
@@ -1398,6 +1554,17 @@ const DB_PRESETS: Record<string, DbTypePreset> = {
   MariaDB: { port: 3306, databaseName: '', username: 'root' },
   DM: { port: 5236, databaseName: '', username: 'SYSDBA' },
   Presto: { port: 8080, databaseName: 'hive', username: 'presto' },
+  Trino: { port: 8080, databaseName: 'hive', username: 'trino', schema: 'default' },
+  'Apache Cloudberry': { port: 5432, databaseName: 'postgres', username: 'gpadmin', schema: 'public' },
+  SelectDB: { port: 9030, databaseName: 'default', username: 'admin' },
+  KWDB: { port: 26257, databaseName: 'defaultdb', username: 'root', schema: 'public' },
+  GoldenDB: { port: 3306, databaseName: 'mysql', username: 'root' },
+  TDSQL: { port: 3306, databaseName: 'mysql', username: 'root' },
+  PolarDB: { port: 3306, databaseName: 'mysql', username: 'root' },
+  GreatSQL: { port: 3306, databaseName: 'mysql', username: 'root' },
+  QuestDB: { port: 8812, databaseName: 'qdb', username: 'admin' },
+  'Manticore Search': { port: 9306, databaseName: '', username: '' },
+  'Apache Spark': { port: 10000, databaseName: 'default', username: 'hive' },
   DB2: { port: 50000, databaseName: '', username: 'db2inst1' },
   OceanBase: { port: 2881, databaseName: '', username: 'root' },
   'OceanBase Oracle': { port: 2883, databaseName: '', username: 'system' },
@@ -1406,6 +1573,7 @@ const DB_PRESETS: Record<string, DbTypePreset> = {
   Kingbase: { port: 54321, databaseName: '', username: 'system' },
   Redis: { port: 6379, databaseName: '', username: '' },
   Kafka: { port: 9092, databaseName: '', username: '' },
+  Qdrant: { port: 6333, databaseName: '', username: '' },
   openGauss: { port: 5432, databaseName: 'postgres', username: 'gaussdb' },
   SUNDB: { port: 5432, databaseName: '', username: 'sundb' },
   TiDB: { port: 4000, databaseName: '', username: 'root' },
@@ -1415,6 +1583,7 @@ const DB_PRESETS: Record<string, DbTypePreset> = {
   DuckDB: { port: 0, databaseName: '', username: '' },
   Elasticsearch: { port: 9200, databaseName: '', username: 'elastic' },
   TDengine: { port: 6041, databaseName: '', username: 'root' },
+  'Apache IoTDB': { port: 6667, databaseName: '', username: 'root' },
   BigQuery: { port: 443, databaseName: '', username: 'service_account' },
   Redshift: { port: 5439, databaseName: 'dev', username: 'awsuser' },
   Informix: { port: 9088, databaseName: '', username: 'informix' },
@@ -1427,7 +1596,21 @@ const DB_PRESETS: Record<string, DbTypePreset> = {
   ClickHouse: { port: 8123, databaseName: 'default', username: 'default' },
   MongoDB: { port: 27017, databaseName: 'admin', username: 'root' },
   'MongoDB Native': { port: 27017, databaseName: '', username: '' },
-  SQLite: { port: 0, databaseName: '', username: '' }
+  SQLite: { port: 0, databaseName: '', username: '' },
+  YugabyteDB: { port: 5433, databaseName: 'yugabyte', username: 'yugabyte', schema: 'public' },
+  AlloyDB: { port: 5432, databaseName: 'postgres', username: 'postgres', schema: 'public' },
+  SingleStore: { port: 3306, databaseName: 'information_schema', username: 'root' },
+  Snowflake: { port: 443, databaseName: 'SNOWFLAKE', username: '' },
+  'SAP HANA': { port: 30015, databaseName: 'SYSTEMDB', username: 'SYSTEM' },
+  'Sybase ASE': { port: 5000, databaseName: 'master', username: 'sa' },
+  Firebird: { port: 3050, databaseName: '', username: 'SYSDBA' },
+  Vertica: { port: 5433, databaseName: 'VMart', username: 'dbadmin', schema: 'public' },
+  Teradata: { port: 1025, databaseName: 'DBC', username: 'dbc' },
+  Exasol: { port: 8563, databaseName: 'SYS', username: 'sys' },
+  HighGo: { port: 5866, databaseName: 'highgo', username: 'highgo', schema: 'public' },
+  Vastbase: { port: 5866, databaseName: 'highgo', username: 'highgo', schema: 'public' },
+  Neo4j: { port: 7687, databaseName: 'neo4j', username: 'neo4j' },
+  OrientDB: { port: 2424, databaseName: 'demodb', username: 'admin' }
 }
 const form = reactive<ConnectionForm>({
   id: 0,
@@ -1456,6 +1639,8 @@ const form = reactive<ConnectionForm>({
   kafkaSecurityProtocol: 'PLAINTEXT',
   kafkaSaslMechanism: 'PLAIN',
   bigQueryDataset: '',
+  bigQueryAuthMode: 'adc',
+  bigQueryServiceAccountKeyPath: '',
   schema: 'public',
   clickhouseProtocol: 'http',
   ssl: false,
@@ -1587,7 +1772,9 @@ const aiConnectionDiagnosisText = ref('')
 const aiConnectionDiagnosisContext = ref<AiConnectionDiagnosisContext | null>(null)
 
 const FILE_DB_TYPES = new Set(['SQLite', 'DuckDB'])
-const POSTGRES_FAMILY = new Set(['PostgreSQL', 'GaussDB', 'Kingbase', 'KingbaseES', 'openGauss', 'SUNDB', 'CockroachDB', 'Redshift'])
+const POSTGRES_FAMILY = new Set(['PostgreSQL', 'GaussDB', 'Kingbase', 'KingbaseES', 'openGauss', 'SUNDB', 'CockroachDB', 'Redshift', 'Apache Cloudberry'])
+const SCHEMA_FIELD_TYPES = new Set([...POSTGRES_FAMILY, 'Trino', 'KWDB'])
+const OPTIONAL_USERNAME_TYPES = new Set(['Manticore Search'])
 const REQUIRED_DATABASE_TYPES = new Set([
   'PostgreSQL',
   'openGauss',
@@ -1601,8 +1788,14 @@ const REQUIRED_DATABASE_TYPES = new Set([
   'GBase8s',
   'Informix',
   'Presto',
+  'Trino',
+  'Apache Cloudberry',
+  'QuestDB',
+  'Apache Spark',
   'Apache Kylin',
-  'BigQuery'
+  'BigQuery',
+  'Neo4j',
+  'OrientDB'
 ])
 const OPTIONAL_DATABASE_TYPES = new Set([
   'MySQL',
@@ -1618,11 +1811,19 @@ const OPTIONAL_DATABASE_TYPES = new Set([
   'Hive',
   'xuguDB',
   'TDengine',
+  'Apache IoTDB',
+  'SelectDB',
+  'KWDB',
+  'GoldenDB',
+  'TDSQL',
+  'PolarDB',
+  'GreatSQL',
+  'Manticore Search',
   'Elasticsearch',
   'MongoDB',
   'MongoDB Native'
 ])
-const NO_SQL_TYPES = new Set(['Redis', 'MongoDB Native', 'Kafka'])
+const NO_SQL_TYPES = new Set(['Redis', 'MongoDB Native', 'Kafka', 'Qdrant'])
 const h2ModeOptions = [
   { label: 'Server', value: 'server' },
   { label: 'File', value: 'file' },
@@ -1632,10 +1833,12 @@ const isH2FileMode = computed(() => form.dbType === 'H2' && form.h2Mode === 'fil
 const isH2MemoryMode = computed(() => form.dbType === 'H2' && form.h2Mode === 'memory')
 const isFileDbType = computed(() => FILE_DB_TYPES.has(form.dbType) || isH2FileMode.value)
 const isPostgresFamily = computed(() => POSTGRES_FAMILY.has(form.dbType))
+const showSchemaField = computed(() => SCHEMA_FIELD_TYPES.has(form.dbType))
+const supportsSsl = computed(() => form.dbType !== 'QuestDB')
 const isNativeNoSql = computed(() => NO_SQL_TYPES.has(form.dbType))
 const requiresHost = computed(() => !isFileDbType.value && !isH2MemoryMode.value && form.dbType !== 'BigQuery' && form.dbType !== 'Kafka')
-const showAuthFields = computed(() => !isFileDbType.value && !isH2MemoryMode.value)
-const showAuthMethod = computed(() => showAuthFields.value && !isNativeNoSql.value && form.dbType !== 'BigQuery')
+const showAuthFields = computed(() => !isFileDbType.value && !isH2MemoryMode.value && form.dbType !== 'BigQuery')
+const showAuthMethod = computed(() => showAuthFields.value && !isNativeNoSql.value)
 
 /* ============ 行右键菜单 ============ */
 interface ConnCtxMenuState {
@@ -1710,11 +1913,14 @@ function buildFormFromRow(row: Row): Partial<ConnectionForm> {
     redisSentinelNodes: props.sentinelNodes || '',
     redisClusterNodes: props.clusterNodes || '',
     bigQueryDataset: props.bigQueryDataset || '',
-    schema: props.schema || 'public',
+    bigQueryAuthMode: props.bigQueryAuthMode === 'service-account' ? 'service-account' : 'adc',
+    bigQueryServiceAccountKeyPath: props.bigQueryServiceAccountKeyPath || '',
+    schema: props.schema || DB_PRESETS[normalizedType]?.schema || 'public',
     clickhouseProtocol: props.clickhouseProtocol || 'http',
     ssl: !!props.ssl,
     sslSkipVerify: !!props.sslSkipVerify,
     extraParams: props.extraParams || '',
+    driverProps: Array.isArray(props.driverProps) ? props.driverProps : parseExtraParamsToDriverProps(props.extraParams || ''),
     sshEnabled: row.sshEnabled ?? 0,
     sshHost: row.sshHost || '',
     sshPort: row.sshPort || 22,
@@ -1797,7 +2003,7 @@ const formRules: FormRules = {
   username: [
     {
       validator: (_r, _v, cb) => {
-        if (!showAuthFields.value || isNativeNoSql.value || form.dbType === 'BigQuery') return cb()
+        if (!showAuthFields.value || isNativeNoSql.value || form.dbType === 'BigQuery' || OPTIONAL_USERNAME_TYPES.has(form.dbType)) return cb()
         if (!form.username?.trim()) return cb(new Error('请输入用户名'))
         cb()
       },
@@ -1821,6 +2027,18 @@ const formRules: FormRules = {
       validator: (_r, _v, cb) => {
         if (form.dbType !== 'Oracle' && form.dbType !== 'OceanBase Oracle') return cb()
         if (!form.serviceName?.trim() && !form.sid?.trim()) return cb(new Error('请输入 Service Name 或 SID'))
+        cb()
+      },
+      trigger: 'blur'
+    }
+  ],
+  bigQueryServiceAccountKeyPath: [
+    {
+      validator: (_r, _v, cb) => {
+        if (form.dbType !== 'BigQuery' || form.bigQueryAuthMode !== 'service-account') return cb()
+        if (!form.bigQueryServiceAccountKeyPath.trim()) {
+          return cb(new Error(translateOr('connections.bigQueryServiceAccountKeyPathRequired', '请输入服务账号密钥文件路径')))
+        }
         cb()
       },
       trigger: 'blur'
@@ -1868,7 +2086,10 @@ const httpProxyPortText = computed({
 })
 
 // MySQL 驱动家族：SOCKS4/5 only, no auth
-const MYSQL_FAMILY_DBS = ['MySQL', 'TiDB', 'Doris', 'StarRocks', 'OceanBase']
+const MYSQL_FAMILY_DBS = [
+  'MySQL', 'TiDB', 'Doris', 'StarRocks', 'OceanBase',
+  'SelectDB', 'GoldenDB', 'TDSQL', 'PolarDB', 'GreatSQL', 'Manticore Search'
+]
 
 const proxySupport = computed(() => {
   const t = form.dbType
@@ -1937,11 +2158,14 @@ const databaseNameLabel = computed(() => {
     case 'SUNDB':
     case 'CockroachDB':
     case 'Redshift':
+    case 'Apache Cloudberry':
+    case 'QuestDB':
     case 'DB2':
     case 'GBase8s':
     case 'Informix':
       return '连接数据库'
     case 'Presto':
+    case 'Trino':
       return 'Catalog'
     case 'Apache Kylin':
       return 'Project'
@@ -1977,6 +2201,18 @@ function getDatabaseNamePlaceholder(dbType: string, h2Mode?: string): string {
     GBase8s: '例如 gbasedbt',
     Informix: '例如 sysmaster',
     Presto: '例如 hive',
+    Trino: '例如 hive',
+    'Apache Cloudberry': '默认 postgres',
+    SelectDB: '默认 default',
+    KWDB: '默认 defaultdb',
+    GoldenDB: '默认 mysql',
+    TDSQL: '默认 mysql',
+    PolarDB: '默认 mysql',
+    GreatSQL: '默认 mysql',
+    QuestDB: '默认 qdb',
+    'Manticore Search': '可留空',
+    'Apache Spark': '默认 default',
+    'Apache IoTDB': '可留空，例如 root.database',
     'Apache Kylin': '例如 DEFAULT',
     BigQuery: '请输入 GCP Project ID',
     'SQL Server': '可留空，常用 master',
@@ -2036,13 +2272,98 @@ function kafkaBootstrapEndpoint() {
   return { host: first || undefined, port: undefined }
 }
 
-function allExtraParams() {
-  return driverPropsToExtraParams(form.driverProps).trim() || form.extraParams.trim()
+const BIGQUERY_UNSAFE_PROPERTY_KEYS = new Set([
+  'oauthaccesstoken',
+  'oauthrefreshtoken',
+  'oauthclientsecret',
+  'oauthpvtkey'
+])
+
+function connectionPropertyEntries(formLike: ConnectionForm): { key: string; value: string }[] {
+  const merged = new Map<string, { key: string; value: string }>()
+  const add = (key: string, value: string) => {
+    const trimmedKey = key.trim()
+    const normalizedKey = trimmedKey.toLowerCase()
+    if (!trimmedKey || merged.has(normalizedKey)) return
+    merged.set(normalizedKey, { key: trimmedKey, value })
+  }
+  for (const item of formLike.driverProps || []) add(item.key, item.value)
+  for (const rawPair of (formLike.extraParams || '').split(/[&;]/)) {
+    const pair = rawPair.trim()
+    if (!pair) continue
+    const separator = pair.indexOf('=')
+    add(separator >= 0 ? pair.slice(0, separator) : pair, separator >= 0 ? pair.slice(separator + 1) : '')
+  }
+  return [...merged.values()]
+}
+
+function allExtraParams(formLike: ConnectionForm = form) {
+  return connectionPropertyEntries(formLike).map(item => `${item.key}=${item.value}`).join('&')
+}
+
+function isRawBigQueryCredentialValue(value: string): boolean {
+  return /^[{[]/.test(value.trim())
+}
+
+function findUnsafeBigQueryProperty(formLike: ConnectionForm): string | undefined {
+  if (formLike.dbType !== 'BigQuery') return undefined
+  if (isRawBigQueryCredentialValue(formLike.bigQueryServiceAccountKeyPath)) return 'OAuthPvtKeyPath'
+  return connectionPropertyEntries(formLike).find(item => {
+    const key = item.key.toLowerCase()
+    return BIGQUERY_UNSAFE_PROPERTY_KEYS.has(key)
+      || (key === 'oauthpvtkeypath' && isRawBigQueryCredentialValue(item.value))
+  })?.key
+}
+
+function blockUnsafeBigQueryProperties(): boolean {
+  const property = findUnsafeBigQueryProperty(form)
+  if (!property) return false
+  ElMessage.error(translateOrWith(
+    'connections.bigQueryUnsafePropertyError',
+    `BigQuery 高级属性 ${property} 包含令牌或原始私钥，不能保存或测试连接。请改用 ADC 或服务账号密钥文件路径。`,
+    { property }
+  ))
+  return true
+}
+
+function buildBigQueryJdbcUrl(formLike: ConnectionForm): string {
+  const serviceAccountKeyPath = formLike.bigQueryServiceAccountKeyPath.trim()
+  const properties = [
+    { key: 'ProjectId', value: formLike.databaseName.trim() || '<project_id>' },
+    ...(formLike.bigQueryDataset.trim() ? [{ key: 'DefaultDataset', value: formLike.bigQueryDataset.trim() }] : []),
+    { key: 'OAuthType', value: formLike.bigQueryAuthMode === 'service-account' ? '0' : '3' },
+    ...(formLike.bigQueryAuthMode === 'service-account' && serviceAccountKeyPath && !isRawBigQueryCredentialValue(serviceAccountKeyPath)
+      ? [{ key: 'OAuthPvtKeyPath', value: serviceAccountKeyPath }]
+      : [])
+  ]
+  const reservedKeys = new Set(properties.map(item => item.key.toLowerCase()))
+  const unknownProperties = connectionPropertyEntries(formLike).filter(item => {
+    const key = item.key.toLowerCase()
+    return !reservedKeys.has(key)
+      && !BIGQUERY_UNSAFE_PROPERTY_KEYS.has(key)
+      && !(key === 'oauthpvtkeypath' && isRawBigQueryCredentialValue(item.value))
+  })
+  return `jdbc:bigquery://https://www.googleapis.com/bigquery/v2:443;${[...properties, ...unknownProperties]
+    .map(item => `${item.key}=${item.value}`)
+    .join(';')}`
 }
 
 function appendQuery(url: string, params: string) {
-  if (!params) return url
-  return `${url}${url.includes('?') ? '&' : '?'}${params}`
+  const queryIndex = url.indexOf('?')
+  const base = queryIndex >= 0 ? url.slice(0, queryIndex) : url
+  const defaults = queryIndex >= 0 ? url.slice(queryIndex + 1) : ''
+  const merged = new Map<string, string>()
+  for (const query of [defaults, params]) {
+    for (const rawPair of query.replace(/^[?&]+/, '').split('&')) {
+      const pair = rawPair.trim()
+      if (!pair) continue
+      const separator = pair.indexOf('=')
+      const key = (separator >= 0 ? pair.slice(0, separator) : pair).trim().toLowerCase()
+      if (key) merged.set(key, pair)
+    }
+  }
+  const query = [...merged.values()].join('&')
+  return query ? `${base}?${query}` : base
 }
 
 function appendSemicolonParams(url: string, params: string) {
@@ -2061,7 +2382,7 @@ function mysqlDefaultParams(formLike: ConnectionForm) {
 }
 
 function buildJdbcUrl(formLike: ConnectionForm): string {
-  const params = driverPropsToExtraParams(formLike.driverProps).trim() || formLike.extraParams.trim()
+  const params = allExtraParams(formLike)
   const db = formLike.databaseName.trim()
   const path = db ? `/${db}` : ''
   switch (formLike.dbType) {
@@ -2074,7 +2395,10 @@ function buildJdbcUrl(formLike: ConnectionForm): string {
     case 'openGauss':
     case 'SUNDB':
     case 'CockroachDB':
+    case 'Apache Cloudberry':
       return appendQuery(`jdbc:postgresql://${formLike.host}:${formLike.port}/${db || getDatabaseNamePlaceholder(formLike.dbType, formLike.h2Mode)}?ssl=${formLike.ssl}${formLike.ssl && formLike.sslSkipVerify ? '&sslfactory=org.postgresql.ssl.NonValidatingFactory' : ''}`, params)
+    case 'QuestDB':
+      return appendQuery(`jdbc:postgresql://${formLike.host}:${formLike.port}/${db || 'qdb'}`, params)
     case 'Oracle': {
       const service = formLike.serviceName.trim() || '<service_name>'
       const sid = formLike.sid.trim()
@@ -2106,18 +2430,31 @@ function buildJdbcUrl(formLike: ConnectionForm): string {
     case 'OceanBase':
     case 'Doris':
     case 'StarRocks':
+    case 'SelectDB':
+    case 'GoldenDB':
+    case 'TDSQL':
+    case 'PolarDB':
+    case 'GreatSQL':
       return appendQuery(`jdbc:mysql://${formLike.host}:${formLike.port}${path}?${mysqlDefaultParams(formLike)}`, params)
+    case 'Manticore Search':
+      return appendQuery(`jdbc:mysql://${formLike.host}:${formLike.port}${path}?characterEncoding=utf8&maxAllowedPacket=512000&serverTimezone=UTC`, params)
     case 'Kingbase':
     case 'KingbaseES':
       return appendQuery(`jdbc:kingbase8://${formLike.host}:${formLike.port}/${db || '<database>'}`, params)
     case 'GBase8a':
       return appendQuery(`jdbc:gbase://${formLike.host}:${formLike.port}${path}`, params)
     case 'BigQuery':
-      return `jdbc:bigquery://https://www.googleapis.com/bigquery/v2:443;ProjectId=${db || '<project_id>'}${formLike.bigQueryDataset ? `;DefaultDataset=${formLike.bigQueryDataset}` : ''}`
+      return buildBigQueryJdbcUrl(formLike)
     case 'Redshift':
       return appendQuery(`jdbc:redshift://${formLike.host}:${formLike.port}/${db || 'dev'}`, params)
     case 'Presto':
       return appendQuery(`jdbc:presto://${formLike.host}:${formLike.port}/${db || '<catalog>'}${formLike.schema ? `/${formLike.schema}` : ''}`, params)
+    case 'Trino':
+      return appendQuery(`jdbc:trino://${formLike.host}:${formLike.port}/${db || '<catalog>'}${formLike.schema ? `/${formLike.schema}` : ''}`, params)
+    case 'KWDB':
+      return appendQuery(`jdbc:kaiwudb://${formLike.host}:${formLike.port}/${db || 'defaultdb'}`, params)
+    case 'Snowflake':
+      return appendQuery(`jdbc:snowflake://${formLike.host}:${formLike.port}${path}`, params)
     case 'DB2':
       return `jdbc:db2://${formLike.host}:${formLike.port}/${db || '<database>'}`
     case 'Informix':
@@ -2128,12 +2465,16 @@ function buildJdbcUrl(formLike: ConnectionForm): string {
       return `jdbc:xugu://${formLike.host}:${formLike.port}/${db || '<database>'}`
     case 'TDengine':
       return `jdbc:TAOS-RS://${formLike.host}:${formLike.port}${path}`
+    case 'Apache IoTDB':
+      return appendQuery(`jdbc:iotdb://${formLike.host}:${formLike.port}/`, params)
     case 'H2':
       if (formLike.h2Mode === 'file') return `jdbc:h2:file:${formLike.filePath || '<h2_file>'}`
       if (formLike.h2Mode === 'memory') return `jdbc:h2:mem:${db || 'test'}`
       return `jdbc:h2:tcp://${formLike.host}:${formLike.port}/${db || '~/test'}`
     case 'Hive':
       return appendQuery(`jdbc:hive2://${formLike.host}:${formLike.port}/${db || 'default'}`, params)
+    case 'Apache Spark':
+      return appendQuery(`jdbc:hive2://${formLike.host}:${formLike.port}/${db || 'default'}${formLike.ssl ? ';ssl=true' : ''}`, params)
     case 'OceanBase Oracle': {
       const service = formLike.serviceName.trim()
       const sid = formLike.sid.trim()
@@ -2144,6 +2485,10 @@ function buildJdbcUrl(formLike: ConnectionForm): string {
       return `jdbc:mongodb://${formLike.host}:${formLike.port}/${db || ''}?authSource=${formLike.authDatabase || 'admin'}`
     case 'MongoDB Native':
       return `mongodb://${formLike.host}:${formLike.port}/${db || ''}?authSource=${formLike.authDatabase || 'admin'}`
+    case 'Neo4j':
+      return appendQuery(`jdbc:neo4j://${formLike.host}:${formLike.port}/${db || 'neo4j'}`, params)
+    case 'OrientDB':
+      return appendQuery(`jdbc:orient:remote:${formLike.host}:${formLike.port}/${db || 'demodb'}`, params)
     case 'SQLite':
       return `jdbc:sqlite:${formLike.filePath || '<sqlite_file>'}`
     default:
@@ -2159,6 +2504,11 @@ function applyDbPreset(dbType: DbType) {
   form.port = preset.port
   form.username = preset.username
   form.databaseName = preset.databaseName || ''
+  if (preset.schema !== undefined) form.schema = preset.schema
+  if (dbType === 'QuestDB') {
+    form.ssl = false
+    form.sslSkipVerify = false
+  }
   if (dbType === 'Oracle' || dbType === 'OceanBase Oracle') {
     form.serviceName = ''
     form.sid = ''
@@ -2188,6 +2538,10 @@ function applyDbPreset(dbType: DbType) {
   }
   if (dbType === 'BigQuery') {
     form.host = ''
+    form.username = ''
+    form.password = ''
+    form.bigQueryAuthMode = 'adc'
+    form.bigQueryServiceAccountKeyPath = ''
   }
   // 代理类型适配：切换数据库类型时，确保 httpProxyType 在新类型的支持范围内
   if (form.httpProxyEnabled === 1) {
@@ -2204,6 +2558,56 @@ function applyDbPreset(dbType: DbType) {
       form.httpProxyType = newSupport.types[0] as 'HTTP' | 'SOCKS4' | 'SOCKS5'
     }
   }
+  // 选定数据库类型后立即前置检查驱动安装状态，缺失时在表单内给出安装引导
+  void updateDriverWarning()
+}
+
+// ===== 驱动安装状态前置检查 =====
+const missingDriver = ref<DriverInfo | null>(null)
+
+async function updateDriverWarning() {
+  const dbType = form.dbType
+  try {
+    const missing = await findMissingDriverForDbType(dbType)
+    // 异步返回时用户可能已切换类型，避免错位提示
+    missingDriver.value = form.dbType === dbType ? missing : null
+  } catch {
+    missingDriver.value = null
+  }
+}
+
+function goInstallDriver(driver?: DriverInfo | null) {
+  const target = driver ?? missingDriver.value
+  dialogVisible.value = false
+  router.push(target ? { path: '/driver-center', query: { select: target.id } } : '/driver-center')
+}
+
+/**
+ * 驱动缺失统一拦截：弹出确认框并提供「去驱动中心安装」入口。
+ * 返回 true 表示已拦截（调用方不应再发起连接测试）。
+ */
+async function blockIfDriverMissing(dbType: DbType): Promise<boolean> {
+  let missing: DriverInfo | null = null
+  try {
+    missing = await findMissingDriverForDbType(dbType)
+  } catch {
+    return false
+  }
+  if (!missing) return false
+  if (form.dbType === dbType) missingDriver.value = missing
+  try {
+    await ElMessageBox.confirm(
+      translateOrWith('connections.driverMissingConfirm', `尚未安装 ${dbType} 驱动，无法进行连接测试。是否前往驱动中心安装？`, { dbType }),
+      translateOr('connections.driverMissingConfirmTitle', '驱动未安装'),
+      {
+        type: 'warning',
+        confirmButtonText: translateOr('connections.driverMissingGoInstall', '去驱动中心安装'),
+        cancelButtonText: '取消'
+      }
+    )
+    goInstallDriver(missing)
+  } catch { /* 用户取消 */ }
+  return true
 }
 
 function applyAiConnectionDefaults() {
@@ -2240,7 +2644,7 @@ function buildCurrentDiagnosisContext(failureMessage?: string): AiConnectionDiag
     databaseName: isFileDbType.value ? undefined : form.databaseName,
     username: showAuthFields.value ? form.username : undefined,
     filePath: isFileDbType.value ? form.filePath : undefined,
-    schema: isPostgresFamily.value ? form.schema : undefined,
+    schema: showSchemaField.value ? form.schema : undefined,
     authMethod: form.authMethod,
     ssl: form.ssl,
     sslSkipVerify: form.sslSkipVerify,
@@ -2317,29 +2721,23 @@ function diagnoseConnectionFailure(ctx: AiConnectionDiagnosisContext) {
   runAiConnectionDiagnosis()
 }
 
-function toggleDbGroup(key: string) {
+function toggleDbGroup(key: DatabasePrimaryCategory) {
   collapsedDbGroups[key] = !collapsedDbGroups[key]
 }
 
-function isDbGroupOpen(key: string) {
+function isDbGroupOpen(key: DatabasePrimaryCategory) {
+  if (dbTypeSearch.value || dbFacetFilter.value) return true
   return !collapsedDbGroups[key]
 }
 
-function onChooseDbType(dbType: DbType, groupKey: string) {
-  applyDbPreset(dbType)
+function onChooseDbType(option: DbTypeOption, groupKey: DatabasePrimaryCategory) {
+  applyDbPreset(option.displayName)
   syncDbGroupCollapsed(groupKey)
 }
 
-function onDbTypeSelect(v: string) {
-  const dbType = v as DbType
-  applyDbPreset(dbType)
-  const group = dbTypeGroups.value.find(g => g.items.includes(dbType))
-  if (group) syncDbGroupCollapsed(group.key)
-}
-
-function syncDbGroupCollapsed(activeGroupKey: string) {
-  for (const g of dbTypeGroups.value) {
-    collapsedDbGroups[g.key] = g.key !== activeGroupKey
+function syncDbGroupCollapsed(activeGroupKey: DatabasePrimaryCategory) {
+  for (const category of DATABASE_PRIMARY_CATEGORY_ORDER) {
+    collapsedDbGroups[category] = category !== activeGroupKey
   }
 }
 
@@ -2361,22 +2759,19 @@ function parseExtraParamsToDriverProps(extraParams: string): { key: string; valu
   return result
 }
 
-function driverPropsToExtraParams(props?: { key: string; value: string }[] | null): string {
-  return (props || []).filter(p => p.key.trim()).map(p => `${p.key.trim()}=${p.value}`).join('&')
-}
 
 function buildConnectionProperties() {
   const extraParams = allExtraParams()
   return {
-    ssl: form.ssl,
-    sslSkipVerify: form.sslSkipVerify,
+    ssl: supportsSsl.value && form.ssl,
+    sslSkipVerify: supportsSsl.value && form.sslSkipVerify,
     serviceName: (form.dbType === 'Oracle' || form.dbType === 'OceanBase Oracle') ? form.serviceName || undefined : undefined,
     sid: (form.dbType === 'Oracle' || form.dbType === 'OceanBase Oracle') ? form.sid || undefined : undefined,
     oracleDriver: (form.dbType === 'Oracle' || form.dbType === 'OceanBase Oracle') ? form.oracleDriver : undefined,
     instanceName: form.dbType === 'SQL Server' ? form.instanceName || undefined : undefined,
     authDatabase: (form.dbType === 'MongoDB' || form.dbType === 'MongoDB Native') ? form.authDatabase || 'admin' : undefined,
     allowWrite: (form.dbType === 'MongoDB' || form.dbType === 'MongoDB Native') ? form.allowWrite || undefined : undefined,
-    schema: isPostgresFamily.value || form.dbType === 'Presto' || form.dbType === 'BigQuery' ? form.schema || undefined : undefined,
+    schema: showSchemaField.value || form.dbType === 'Presto' ? form.schema || undefined : undefined,
     clickhouseProtocol: form.dbType === 'ClickHouse' ? form.clickhouseProtocol : undefined,
     h2Mode: form.dbType === 'H2' ? form.h2Mode : undefined,
     redisMode: form.dbType === 'Redis' ? form.redisMode : undefined,
@@ -2389,6 +2784,10 @@ function buildConnectionProperties() {
     saslMechanism: form.dbType === 'Kafka' && form.kafkaSecurityProtocol.startsWith('SASL') ? form.kafkaSaslMechanism || 'PLAIN' : undefined,
     clientProperties: kafkaClientProperties(),
     bigQueryDataset: form.dbType === 'BigQuery' ? form.bigQueryDataset || undefined : undefined,
+    bigQueryAuthMode: form.dbType === 'BigQuery' ? form.bigQueryAuthMode : undefined,
+    bigQueryServiceAccountKeyPath: form.dbType === 'BigQuery' && form.bigQueryAuthMode === 'service-account'
+      ? form.bigQueryServiceAccountKeyPath || undefined
+      : undefined,
     extraParams: extraParams || undefined,
     cloudProvider: form.cloudProvider || undefined,
     awsRegion: form.cloudProvider?.startsWith('aws-') ? form.awsRegion : undefined,
@@ -2406,6 +2805,7 @@ function buildConnectionProperties() {
 function shouldSendPreviewUrl() {
   // inline 与共享 SSH 配置（profile）模式都经 SSH 隧道，预览 URL 对后端不可用，一律不发
   if (form.sshEnabled === 1) return false
+  if (form.dbType === 'BigQuery') return true
   if (form.dbType === 'H2' && (form.h2Mode === 'file' || form.h2Mode === 'memory')) return true
   return !!allExtraParams()
 }
@@ -2454,6 +2854,7 @@ async function testConnectionPayload(payload: any) {
   if (payload.dbType === 'Redis') return redisTestConnection(payload)
   if (payload.dbType === 'MongoDB Native') return mongoTestConnection(payload)
   if (payload.dbType === 'Kafka') return kafkaTestConnection(payload)
+  if (payload.dbType === 'Qdrant') return vectorTestConnection(payload)
   return testConnectionWithoutSave(payload)
 }
 
@@ -2510,10 +2911,12 @@ function openDialog(row?: Row) {
       kafkaSecurityProtocol: props.securityProtocol || 'PLAINTEXT',
       kafkaSaslMechanism: props.saslMechanism || 'PLAIN',
       bigQueryDataset: props.bigQueryDataset || '',
-      schema: props.schema || 'public',
+      bigQueryAuthMode: props.bigQueryAuthMode === 'service-account' ? 'service-account' : 'adc',
+      bigQueryServiceAccountKeyPath: props.bigQueryServiceAccountKeyPath || '',
+      schema: props.schema || DB_PRESETS[normalizedType]?.schema || 'public',
       clickhouseProtocol: props.clickhouseProtocol || 'http',
-      ssl: !!props.ssl,
-      sslSkipVerify: !!props.sslSkipVerify,
+      ssl: normalizedType === 'QuestDB' ? false : !!props.ssl,
+      sslSkipVerify: normalizedType === 'QuestDB' ? false : !!props.sslSkipVerify,
       extraParams: props.extraParams || '',
       cloudProvider: props.cloudProvider || '',
       awsRegion: props.awsRegion || 'ap-northeast-1',
@@ -2571,6 +2974,8 @@ function openDialog(row?: Row) {
       kafkaSecurityProtocol: 'PLAINTEXT',
       kafkaSaslMechanism: 'PLAIN',
       bigQueryDataset: '',
+      bigQueryAuthMode: 'adc',
+      bigQueryServiceAccountKeyPath: '',
       schema: 'public',
       clickhouseProtocol: 'http',
       ssl: false,
@@ -2602,11 +3007,12 @@ function openDialog(row?: Row) {
   }
   // 展示模式以后端 sshProfileId 为准：引用了共享配置则进入 profile 模式，否则回退连接内 inline 配置
   sshConfigMode.value = form.sshProfileId != null ? 'profile' : 'inline'
-  const activeGroup = dbTypeGroups.value.find(g => g.items.includes(form.dbType))
+  const activeGroup = dbTypeGroups.value.find(group =>
+    group.items.some(option => option.displayName === form.dbType))
   if (row && activeGroup) {
     syncDbGroupCollapsed(activeGroup.key)
   } else {
-    for (const g of dbTypeGroups.value) collapsedDbGroups[g.key] = false
+    for (const category of DATABASE_PRIMARY_CATEGORY_ORDER) collapsedDbGroups[category] = false
   }
   dialogVisible.value = true
 }
@@ -2640,6 +3046,8 @@ function openWorkbench(row: Row) {
 
 async function testConn(row: Row) {
   if (testingIds.value.has(row.id)) return
+  // 驱动缺失是本地可判定的确定性问题，直接引导安装，不走后端测试与 AI 诊断
+  if (await blockIfDriverMissing(row.dbType)) return
   testingIds.value = new Set([...testingIds.value, row.id])
   try {
     const ok = row.dbType === 'Redis'
@@ -2648,7 +3056,9 @@ async function testConn(row: Row) {
         ? await mongoTestConnection({ id: row.id, name: row.name, dbType: row.dbType })
         : row.dbType === 'Kafka'
           ? await kafkaTestConnection({ id: row.id, name: row.name, dbType: row.dbType })
-          : await testConnection(row.id)
+          : row.dbType === 'Qdrant'
+            ? await vectorTestConnection({ id: row.id, name: row.name, dbType: row.dbType })
+            : await testConnection(row.id)
     if (ok) {
       row.status = 'online'
       dsStore.setConnectionStatus(row.id, row.status)
@@ -2667,6 +3077,11 @@ async function testConn(row: Row) {
   } catch (e: any) {
     row.status = 'offline'
     dsStore.setConnectionStatus(row.id, row.status)
+    // 驱动缺失类报错直接引导安装，不再触发 AI 诊断
+    if (await isDriverMissingError(row.dbType, e?.message)) {
+      invalidateDriverStatusCache()
+      if (await blockIfDriverMissing(row.dbType)) return
+    }
     // 后端/拦截器已弹出带 TraceId 的详细错误提示，这里不再重复弹窗，仅触发 AI 诊断
     diagnoseConnectionFailure(buildRowDiagnosisContext(row, e?.message || '连接测试异常'))
   } finally {
@@ -2696,6 +3111,9 @@ async function testCurrent() {
         return
       }
     }
+    if (blockUnsafeBigQueryProperties()) return
+    // 驱动缺失是本地可判定的确定性问题，直接引导安装，不走后端测试与 AI 诊断
+    if (await blockIfDriverMissing(form.dbType)) return
     const ok = await testConnectionPayload(buildDataSourcePayload(true))
     if (ok) {
       ElNotification({
@@ -2711,6 +3129,11 @@ async function testCurrent() {
       })
     }
   } catch (e: any) {
+    // 驱动缺失类报错直接引导安装，不再触发 AI 诊断
+    if (await isDriverMissingError(form.dbType, e?.message)) {
+      invalidateDriverStatusCache()
+      if (await blockIfDriverMissing(form.dbType)) return
+    }
     // 后端/拦截器已弹出带 TraceId 的详细错误提示，这里不再重复弹窗，仅触发 AI 诊断
     diagnoseConnectionFailure(buildCurrentDiagnosisContext(e?.message || '连接测试异常'))
   } finally {
@@ -2725,6 +3148,7 @@ async function save() {
     ElMessage.warning('请先修正表单中标红的字段')
     return
   }
+  if (blockUnsafeBigQueryProperties()) return
   const payload: any = buildDataSourcePayload(true)
   if (editing.value && editingId.value != null) {
     const existing = await getDataSourceDetail(editingId.value)
@@ -2738,6 +3162,12 @@ async function save() {
   dialogVisible.value = false
   await refreshRows()
   ElMessage.success('保存成功')
+  // 保存不要求驱动已安装，但缺失时给出提醒，避免用户保存后才发现无法连接
+  try {
+    if (await findMissingDriverForDbType(form.dbType)) {
+      ElMessage.warning(translateOrWith('connections.driverMissingSavedHint', `连接已保存，但尚未安装 ${form.dbType} 驱动，测试或连接前请先在驱动中心安装`, { dbType: form.dbType }))
+    }
+  } catch { /* 驱动状态查询失败不影响保存结果 */ }
 }
 function doRemove(id: number) {
   connStore.purge(id)
@@ -2863,15 +3293,22 @@ const importUrlVisible = ref(false)
 const importUrlText = ref('')
 const importUrlError = ref('')
 const importUrlParsed = ref<ParsedJdbc | null>(null)
+const importUrlDbTypeChoice = ref<DbType | ''>('')
 const importingJdbcUrl = ref(false)
 /** 'current' 填充到正在编辑的表单；'new' 直接落库成一条新连接 */
 const importUrlTarget = ref<'current' | 'new'>('current')
+const canApplyImportUrl = computed(() => {
+  const parsed = importUrlParsed.value
+  if (!parsed?.dbType) return false
+  return !parsed.ambiguousDbTypes?.length || Boolean(importUrlDbTypeChoice.value)
+})
 
 function openImportUrl() {
   importUrlTarget.value = 'current'
   importUrlText.value = ''
   importUrlError.value = ''
   importUrlParsed.value = null
+  importUrlDbTypeChoice.value = ''
   importUrlVisible.value = true
 }
 
@@ -2880,6 +3317,7 @@ function openImportUrlStandalone() {
   importUrlText.value = ''
   importUrlError.value = ''
   importUrlParsed.value = null
+  importUrlDbTypeChoice.value = ''
   importUrlVisible.value = true
 }
 
@@ -2893,19 +3331,17 @@ function parseJdbc(raw: string): ParsedJdbc | null {
 
 watch(importUrlText, val => {
   importUrlError.value = ''
+  importUrlDbTypeChoice.value = ''
   if (!val.trim()) {
     importUrlParsed.value = null
     return
   }
   try {
     const p = parseJdbc(val)
-    if (!p) {
-      importUrlError.value = '无法识别的 JDBC URL'
+    if (!p?.dbType) {
+      importUrlError.value = '无法识别的 JDBC URL 或数据库类型'
       importUrlParsed.value = null
       return
-    }
-    if (!p.dbType) {
-      importUrlError.value = '未识别的数据库类型（将以 MySQL 默认类型导入）'
     }
     importUrlParsed.value = p
   } catch (e: unknown) {
@@ -3182,35 +3618,80 @@ async function onImportFileSelected(e: Event) {
 
 async function applyImportUrl() {
   const p = importUrlParsed.value
-  if (!p) return
-  const dbType: DbType = (p.dbType || 'MySQL') as DbType
+  if (!p?.dbType) return
+  const hasAmbiguity = Boolean(p.ambiguousDbTypes?.length)
+  const selectedDbType = hasAmbiguity ? importUrlDbTypeChoice.value : p.dbType
+  if (!selectedDbType || (hasAmbiguity && !p.ambiguousDbTypes?.includes(selectedDbType))) {
+    ElMessage.warning('请先确认实际数据库类型')
+    return
+  }
+  const dbType = normalizeDbType(selectedDbType) as DbType
+  const importsSslConfig = /[?&;](?:ssl|usessl|sslmode|sslfactory|sslcert|sslkey|sslrootcert)=/i.test(importUrlText.value)
+  if (dbType === 'QuestDB' && importsSslConfig) {
+    ElMessage.error('QuestDB 不支持 SSL 连接配置，请移除 SSL 参数后重试')
+    return
+  }
+  const unsafeBigQueryMatch = dbType === 'BigQuery'
+    ? importUrlText.value.match(/[?&;](OAuthAccessToken|OAuthRefreshToken|OAuthClientSecret|OAuthPvtKey)=/i)
+    : null
+  const unsafeBigQueryProperty = unsafeBigQueryMatch?.[1]
+    || (dbType === 'BigQuery' && p.bigQueryServiceAccountKeyPath && isRawBigQueryCredentialValue(p.bigQueryServiceAccountKeyPath)
+      ? 'OAuthPvtKeyPath'
+      : undefined)
+  if (unsafeBigQueryProperty) {
+    const property = unsafeBigQueryProperty
+    ElMessage.error(translateOrWith(
+      'connections.bigQueryUnsafePropertyError',
+      `BigQuery 高级属性 ${property} 包含令牌或原始私钥，不能保存或测试连接。请改用 ADC 或服务账号密钥文件路径。`,
+      { property }
+    ))
+    return
+  }
 
   if (importUrlTarget.value === 'current') {
-    // 填充当前编辑中的表单
-    applyDbPreset(dbType)
-    if (p.host) form.host = p.host
-    if (p.port) form.port = p.port
-    if (p.databaseName) form.databaseName = p.databaseName
-    if (p.filePath) form.filePath = p.filePath
-    if (p.username) form.username = p.username
-    if (p.password) form.password = p.password
-    if (p.serviceName) form.serviceName = p.serviceName
-    if (p.sid) form.sid = p.sid
-    if (p.schema) form.schema = p.schema
-    if (p.authDatabase) form.authDatabase = p.authDatabase
-    if (p.extraParams) form.extraParams = p.extraParams
-    if (p.oracleDriver && (p.oracleDriver === 'thin' || p.oracleDriver === 'oci')) form.oracleDriver = p.oracleDriver
-    if (p.instanceName) form.instanceName = p.instanceName
-    if (p.h2Mode) form.h2Mode = p.h2Mode
-    if (p.clickhouseProtocol && (p.clickhouseProtocol === 'http' || p.clickhouseProtocol === 'native')) form.clickhouseProtocol = p.clickhouseProtocol
-    if (p.redisMode) form.redisMode = p.redisMode
-    if (p.redisDatabase !== undefined) form.redisDatabase = p.redisDatabase
-    if (p.redisSentinelMaster) form.redisSentinelMaster = p.redisSentinelMaster
-    if (p.redisSentinelNodes) form.redisSentinelNodes = p.redisSentinelNodes
-    if (p.redisClusterNodes) form.redisClusterNodes = p.redisClusterNodes
-    if (p.kafkaBootstrapServers) form.kafkaBootstrapServers = p.kafkaBootstrapServers
-    if (p.bigQueryDataset) form.bigQueryDataset = p.bigQueryDataset
-    if (p.ssl !== undefined) form.ssl = p.ssl
+    const preset = DB_PRESETS[dbType] || { port: 3306, databaseName: '', username: 'root' }
+    const isFileConnection = FILE_DB_TYPES.has(dbType) || (dbType === 'H2' && !!p.filePath)
+    Object.assign(form, {
+      dbType,
+      host: isFileConnection || dbType === 'BigQuery' ? '' : (p.host ?? 'localhost'),
+      port: p.port ?? (isFileConnection ? 0 : preset.port),
+      databaseName: p.databaseName ?? preset.databaseName ?? '',
+      username: isFileConnection || dbType === 'BigQuery' ? '' : (p.username ?? preset.username),
+      password: dbType === 'BigQuery' ? '' : (p.password ?? ''),
+      serviceName: p.serviceName ?? '',
+      sid: p.sid ?? '',
+      schema: p.schema ?? preset.schema ?? 'public',
+      instanceName: p.instanceName ?? '',
+      filePath: p.filePath ?? '',
+      authDatabase: p.authDatabase ?? 'admin',
+      allowWrite: false,
+      oracleDriver: p.oracleDriver === 'oci' ? 'oci' : 'thin',
+      h2Mode: p.h2Mode ?? 'server',
+      clickhouseProtocol: p.clickhouseProtocol === 'native' ? 'native' : 'http',
+      redisMode: p.redisMode ?? 'standalone',
+      redisDatabase: p.redisDatabase ?? 0,
+      redisSentinelMaster: p.redisSentinelMaster ?? 'mymaster',
+      redisSentinelNodes: p.redisSentinelNodes ?? '',
+      redisClusterNodes: p.redisClusterNodes ?? '',
+      kafkaBootstrapServers: p.kafkaBootstrapServers ?? 'localhost:9092',
+      kafkaSecurityProtocol: 'PLAINTEXT',
+      kafkaSaslMechanism: 'PLAIN',
+      bigQueryDataset: p.bigQueryDataset ?? '',
+      bigQueryAuthMode: p.bigQueryAuthMode === 'service-account' ? 'service-account' : 'adc',
+      bigQueryServiceAccountKeyPath: p.bigQueryServiceAccountKeyPath ?? '',
+      ssl: dbType === 'QuestDB' ? false : (p.ssl ?? false),
+      sslSkipVerify: false,
+      extraParams: p.extraParams ?? '',
+      driverProps: [],
+      authMethod: 'native'
+    } satisfies Partial<ConnectionForm>)
+    if (form.httpProxyEnabled === 1) {
+      if (!proxySupport.value.supported) form.httpProxyEnabled = 0
+      else if (!proxySupport.value.types.includes(form.httpProxyType)) {
+        form.httpProxyType = proxySupport.value.types[0] as 'HTTP' | 'SOCKS4' | 'SOCKS5'
+      }
+    }
+    void updateDriverWarning()
     importUrlVisible.value = false
     ElMessage.success('已填充到表单')
     formRef.value?.clearValidate()
@@ -3232,10 +3713,27 @@ async function applyImportUrl() {
       host: p.host,
       port: p.port ?? (isFileConnection ? 0 : (DB_PRESETS[dbType]?.port ?? 3306)),
       databaseName: p.databaseName ?? (p.filePath ?? ''),
-      username: p.username,
-      password: p.password,
+      username: dbType === 'BigQuery' ? undefined : p.username,
+      password: dbType === 'BigQuery' ? undefined : p.password,
       environment: 'TEST' as const,
-      url: importUrlText.value
+      url: importUrlText.value,
+      ...(dbType === 'Trino' ? {
+        properties: JSON.stringify({
+          schema: p.schema ?? DB_PRESETS.Trino.schema ?? 'default',
+          ssl: p.ssl ?? false,
+          sslSkipVerify: false,
+          extraParams: p.extraParams || undefined
+        })
+      } : dbType === 'BigQuery' ? {
+        properties: JSON.stringify({
+          bigQueryDataset: p.bigQueryDataset || undefined,
+          bigQueryAuthMode: p.bigQueryAuthMode === 'service-account' ? 'service-account' : 'adc',
+          bigQueryServiceAccountKeyPath: p.bigQueryAuthMode === 'service-account'
+            ? p.bigQueryServiceAccountKeyPath || undefined
+            : undefined,
+          extraParams: p.extraParams || undefined
+        })
+      } : {})
     }]
   }
   try {
@@ -3445,8 +3943,8 @@ onUnmounted(() => {
   min-height: 0;
   max-height: calc(85vh - 118px);
   display: grid;
-  grid-template-columns: 166px minmax(0, 1fr);
-  gap: 9px;
+  grid-template-columns: minmax(228px, 264px) minmax(0, 1fr);
+  gap: 12px;
   align-items: start;
   overflow: visible;
 }
@@ -3476,6 +3974,7 @@ onUnmounted(() => {
   border: 1px solid var(--border-color);
   border-radius: 10px;
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.2);
+  width: min(960px, calc(100vw - 32px)) !important;
   height: auto !important;
   max-height: min(90vh, 720px);
   display: block;
@@ -3765,36 +4264,92 @@ onUnmounted(() => {
 }
 
 .db-types {
-  border: 1px solid var(--border-color);
-  border-radius: 6px;
-  background: var(--bg-elevated);
-  padding: 6px 5px;
+  min-height: 0;
   max-height: min(500px, calc(85vh - 118px));
-  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 8px;
+  overflow: hidden;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: var(--bg-elevated);
 }
 
+.db-types-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
 .db-types-title {
-  font-size: 11px;
   color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 700;
   letter-spacing: 0.08em;
   text-transform: uppercase;
-  font-weight: 700;
-  padding: 1px 5px 6px;
 }
-
+.db-types-count,
+.db-group-count {
+  color: var(--text-muted);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+.db-type-search {
+  width: 100%;
+  height: 30px;
+  box-sizing: border-box;
+  padding: 0 9px;
+  border: 1px solid var(--border-color);
+  border-radius: 7px;
+  outline: none;
+  background: var(--bg-panel);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 12px;
+}
+.db-type-search:focus {
+  border-color: color-mix(in srgb, var(--accent) 65%, var(--border-color));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.db-type-search::placeholder {
+  color: var(--text-muted);
+}
+.db-facet-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.db-facet-filter {
+  min-height: 23px;
+  padding: 1px 7px;
+  border: 1px solid color-mix(in srgb, var(--border-color) 78%, transparent);
+  border-radius: 999px;
+  background: var(--bg-panel);
+  color: var(--text-secondary);
+  cursor: pointer;
+  font-size: 10px;
+}
+.db-facet-filter:hover,
+.db-facet-filter.active {
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--border-color));
+  background: color-mix(in srgb, var(--accent) 11%, var(--bg-panel));
+  color: var(--accent);
+}
 .db-type-groups {
+  min-height: 0;
   display: flex;
   flex-direction: column;
   gap: 5px;
+  overflow: auto;
 }
-
 .db-type-group {
-  border: 1px solid color-mix(in srgb, var(--border-color) 70%, transparent);
-  border-radius: 6px;
-  background: color-mix(in srgb, var(--bg-panel) 90%, var(--bg-elevated));
+  flex: 0 0 auto;
   overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--border-color) 70%, transparent);
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--bg-panel) 90%, var(--bg-elevated));
 }
-
 .db-group-toggle {
   width: 100%;
   display: flex;
@@ -3806,43 +4361,39 @@ onUnmounted(() => {
   color: var(--text-secondary);
   cursor: pointer;
   text-align: left;
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 600;
 }
-
 .db-group-toggle:hover {
   background: var(--bg-hover);
   color: var(--text-primary);
 }
-
 .db-group-arrow {
   width: 10px;
   text-align: center;
-  font-size: 11px;
+  font-size: 10px;
 }
-
 .db-group-name {
   flex: 1;
 }
-
 .db-type-list {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  padding: 2px 5px 6px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(102px, 1fr));
+  gap: 3px;
+  padding: 4px;
   border-top: 1px solid color-mix(in srgb, var(--border-color) 65%, transparent);
 }
-
 .db-type-item {
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--text-primary);
-  border-radius: 6px;
-  min-height: 28px;
-  padding: 3px 7px;
+  min-width: 0;
+  min-height: 31px;
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
+  padding: 4px 6px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-primary);
   cursor: pointer;
   text-align: left;
 }
@@ -3850,29 +4401,32 @@ onUnmounted(() => {
   background: var(--bg-hover);
 }
 .db-type-item.active {
-  background: color-mix(in srgb, var(--accent) 12%, var(--bg-panel));
   border-color: color-mix(in srgb, var(--accent) 38%, var(--border-color));
+  background: color-mix(in srgb, var(--accent) 12%, var(--bg-panel));
 }
-.db-type-item:hover .db-type-icon,
-.db-type-item.active .db-type-icon {
-  color: var(--accent);
-}
-
-.db-type-icon {
-  width: 20px;
-  height: 20px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 18px;
-  line-height: 20px;
-  flex-shrink: 0;
-  overflow: hidden;
-}
-/* 数据库品牌色 */
 .db-type-text {
-  font-size: 12px;
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  font-size: 11px;
   line-height: 1.2;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.db-type-facet {
+  flex: 0 0 auto;
+  padding: 1px 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: color-mix(in srgb, var(--accent) 82%, var(--text-primary));
+  font-size: 9px;
+  line-height: 1.35;
+}
+.db-type-empty {
+  padding: 20px 8px;
+  color: var(--text-muted);
+  font-size: 12px;
+  text-align: center;
 }
 
 .dlg-footer {
@@ -4056,6 +4610,16 @@ onUnmounted(() => {
 }
 .conn-tabs :deep(.el-tabs__item.is-active) {
   color: var(--text-primary);
+}
+
+.driver-missing-alert {
+  width: 100%;
+}
+.driver-missing-alert :deep(.el-alert__content) {
+  width: 100%;
+}
+.driver-missing-alert :deep(.el-alert__description) {
+  margin-top: 6px;
 }
 
 :global(html[data-theme='light']) .page {
@@ -4258,6 +4822,18 @@ onUnmounted(() => {
   background: var(--bg-panel);
   font-weight: 600;
 }
+@media (max-width: 820px) {
+  .dialog-body {
+    grid-template-columns: minmax(0, 1fr);
+    overflow: auto;
+  }
+  .db-types {
+    max-height: min(250px, 34vh);
+  }
+  .db-type-list {
+    grid-template-columns: repeat(auto-fit, minmax(116px, 1fr));
+  }
+}
 @media (max-width: 760px) {
   .dlg-hd {
     align-items: flex-start;
@@ -4327,5 +4903,11 @@ onUnmounted(() => {
   height: 1px;
   margin: 4px 6px;
   background: color-mix(in srgb, var(--border-color) 70%, transparent);
+}
+.form-hint {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--text-muted);
+  line-height: 1.4;
 }
 </style>

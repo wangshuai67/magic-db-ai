@@ -1,6 +1,6 @@
 """表结构 AI 功能 — 体检 + 注释生成（AI-TASK-050 / AI-TASK-051）"""
 from tests.config import *
-from tests.utils import api_get, api_post, ok, fail, skip, run_module, get_module_name
+from tests.utils import api_get, api_post, api_post_ai, ok, fail, skip, run_module, get_module_name
 
 
 def _find_test_table(ds_id):
@@ -73,7 +73,7 @@ def test_all():
             f"3. 问题描述\n"
             f"4. 建议修复方案（含DDL）"
         )
-        data = api_post("/api/ai/explain-sql", {"sql": prompt}, timeout=60)
+        data = api_post_ai("/api/ai/explain-sql", {"sql": prompt}, timeout=60)
         result = data.get("data", "")
         assert result, "AI 体检返回空结果"
         assert isinstance(result, str), f"结果应为字符串, 实际 {type(result)}"
@@ -97,7 +97,7 @@ def test_all():
             f"2. 字段注释建议（列名 → 建议注释）\n"
             f"3. 生成的 COMMENT DDL（{db_type} 方言）"
         )
-        data = api_post("/api/ai/explain-sql", {"sql": prompt}, timeout=60)
+        data = api_post_ai("/api/ai/explain-sql", {"sql": prompt}, timeout=60)
         result = data.get("data", "")
         assert result, "AI 注释生成返回空结果"
         assert isinstance(result, str), f"结果应为字符串, 实际 {type(result)}"

@@ -67,9 +67,17 @@ describe('Electron data source secret persistence', () => {
     mkdirSync(runtime.dataDir, { recursive: true })
     writeFileSync(path.join(runtime.dataDir, 'magic-sql-ai.mv.db'), 'existing database fixture')
 
-    expect(() => resolveDataSourceSecret({ env: {}, ...runtime })).toThrowError(
-      expect.objectContaining({ code: 'DATASOURCE_SECRET_MIGRATION_REQUIRED' }),
-    )
+    let failure: Error & { code?: string } | undefined
+    try {
+      resolveDataSourceSecret({ env: {}, ...runtime })
+    } catch (error) {
+      failure = error as Error & { code?: string }
+    }
+
+    expect(failure).toEqual(expect.objectContaining({ code: 'DATASOURCE_SECRET_MIGRATION_REQUIRED' }))
+    expect(failure?.message).toContain('existing local metadata database')
+    expect(failure?.message).toContain('no persisted Electron data source secret')
+    expect(failure?.message).not.toContain('encrypted data source passwords')
   })
 
   it('persists an explicitly supplied existing key for one-time migration', () => {

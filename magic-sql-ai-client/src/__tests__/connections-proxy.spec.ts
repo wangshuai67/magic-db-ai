@@ -230,9 +230,15 @@ describe('ConnectionsView - HTTP Proxy Feature', () => {
     routeMock.query = {}
     hoisted.fetchDataSources.mockResolvedValue([])
     hoisted.getDbTypes.mockResolvedValue([
-      { displayName: 'MySQL' },
-      { displayName: 'PostgreSQL' },
-      { displayName: 'ClickHouse' }
+      { name: 'MYSQL', displayName: 'MySQL', driverClass: 'com.mysql.cj.jdbc.Driver' },
+      { name: 'POSTGRESQL', displayName: 'PostgreSQL', driverClass: 'org.postgresql.Driver' },
+      { name: 'CLICKHOUSE', displayName: 'ClickHouse', driverClass: 'com.clickhouse.jdbc.ClickHouseDriver' },
+      { name: 'SELECTDB', displayName: 'SelectDB', driverClass: 'com.mysql.cj.jdbc.Driver' },
+      { name: 'GOLDENDB', displayName: 'GoldenDB', driverClass: 'com.mysql.cj.jdbc.Driver' },
+      { name: 'TDSQL', displayName: 'TDSQL', driverClass: 'com.mysql.cj.jdbc.Driver' },
+      { name: 'POLARDB', displayName: 'PolarDB', driverClass: 'com.mysql.cj.jdbc.Driver' },
+      { name: 'GREATSQL', displayName: 'GreatSQL', driverClass: 'com.mysql.cj.jdbc.Driver' },
+      { name: 'MANTICORE', displayName: 'Manticore Search', driverClass: 'com.mysql.cj.jdbc.Driver' }
     ])
     hoisted.create.mockResolvedValue({})
   })
@@ -269,6 +275,31 @@ describe('ConnectionsView - HTTP Proxy Feature', () => {
       httpProxyPassword: ''
     }))
   })
+
+  it.each(['SelectDB', 'GoldenDB', 'TDSQL', 'PolarDB', 'GreatSQL', 'Manticore Search'])(
+    '%s 真实组件路径允许导入并保存 SOCKS5 代理',
+    async dbType => {
+      hoisted.detectSystemProxy.mockResolvedValue({
+        detected: true,
+        host: '127.0.0.1',
+        port: 1080,
+        type: 'SOCKS5',
+        source: 'system_config'
+      })
+      const wrapper = await mountCreateView()
+      await selectDbType(wrapper, dbType)
+
+      await importProxy(wrapper)
+
+      expect(await save(wrapper)).toEqual(expect.objectContaining({
+        dbType,
+        httpProxyEnabled: 1,
+        httpProxyHost: '127.0.0.1',
+        httpProxyPort: 1080,
+        httpProxyType: 'SOCKS5'
+      }))
+    }
+  )
 
   it('ClickHouse 真实导入路径保留 HTTP 代理类型', async () => {
     hoisted.detectSystemProxy.mockResolvedValue({

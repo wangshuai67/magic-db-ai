@@ -21,11 +21,11 @@ public enum DbTypeEnum {
     GAUSSDB("GaussDB", "org.postgresql.Driver", "jdbc:postgresql://${host}:${port}/${database}", SchemaStrategy.CATALOG_THEN_SCHEMA, DriverFamily.POSTGRESQL),
     SUNDB("SUNDB", "org.postgresql.Driver", "jdbc:postgresql://${host}:${port}/${database}", SchemaStrategy.CATALOG_THEN_SCHEMA, DriverFamily.POSTGRESQL),
     COCKROACHDB("CockroachDB", "org.postgresql.Driver", "jdbc:postgresql://${host}:${port}/${database}?sslmode=disable", SchemaStrategy.CATALOG_THEN_SCHEMA, DriverFamily.POSTGRESQL),
-    REDSHIFT("Redshift", "com.amazon.redshift.jdbc.Driver", "jdbc:redshift://${host}:${port}/${database}", SchemaStrategy.CATALOG_THEN_SCHEMA, DriverFamily.REDSHIFT),
+    REDSHIFT("Redshift", "com.amazon.redshift.Driver", "jdbc:redshift://${host}:${port}/${database}", SchemaStrategy.CATALOG_THEN_SCHEMA, DriverFamily.REDSHIFT),
     ORACLE("Oracle", "oracle.jdbc.OracleDriver", "jdbc:oracle:thin:@${host}:${port}:${database}", SchemaStrategy.SCHEMA_ONLY, DriverFamily.ORACLE),
     DM("DM", "dm.jdbc.driver.DmDriver", "jdbc:dm://${host}:${port}/${database}", SchemaStrategy.SCHEMA_ONLY, DriverFamily.DM),
-    GBASE8A("GBase8a", "com.gbase.jdbc.Driver", "jdbc:gbase://${host}:${port}/${database}", SchemaStrategy.CATALOG_ONLY),
-    GBASE8S("GBase8s", "com.gbasedbt.jdbc.IfxDriver", "jdbc:gbasedbt-sqli://${host}:${port}/${database}:INFORMIXSERVER=myserver", SchemaStrategy.SCHEMA_ONLY),
+    GBASE8A("GBase8a", "com.gbase.jdbc.Driver", "jdbc:gbase://${host}:${port}/${database}", SchemaStrategy.CATALOG_ONLY, DriverFamily.GBASE8A),
+    GBASE8S("GBase8s", "com.gbasedbt.jdbc.Driver", "jdbc:gbasedbt-sqli://${host}:${port}/${database}:INFORMIXSERVER=myserver", SchemaStrategy.SCHEMA_ONLY, DriverFamily.GBASE8S),
     DB2("DB2", "com.ibm.db2.jcc.DB2Driver", "jdbc:db2://${host}:${port}/${database}", SchemaStrategy.CATALOG_THEN_SCHEMA, DriverFamily.DB2),
     INFORMIX("Informix", "com.informix.jdbc.IfxDriver", "jdbc:informix-sqli://${host}:${port}/${database}:INFORMIXSERVER=myserver", SchemaStrategy.SCHEMA_ONLY, DriverFamily.INFORMIX),
     SQLSERVER("SQL Server", "com.microsoft.sqlserver.jdbc.SQLServerDriver", "jdbc:sqlserver://${host}:${port};databaseName=${database}", SchemaStrategy.CATALOG_THEN_SCHEMA, DriverFamily.SQLSERVER),
@@ -40,32 +40,101 @@ public enum DbTypeEnum {
     TIDB("TiDB", "com.mysql.cj.jdbc.Driver", "jdbc:mysql://${host}:${port}/${database}?useSSL=false&serverTimezone=UTC&allowPublicKeyRetrieval=true", SchemaStrategy.CATALOG_ONLY, DriverFamily.MYSQL),
     PRESTO("Presto", "io.prestosql.jdbc.PrestoDriver", "jdbc:presto://${host}:${port}/${database}", SchemaStrategy.CATALOG_ONLY, DriverFamily.PRESTO),
     APACHE_KYLIN("Apache Kylin", "org.apache.kylin.jdbc.Driver", "jdbc:kylin://${host}:${port}/${database}", SchemaStrategy.CATALOG_ONLY, DriverFamily.KYLIN),
-    XUGUDB("xuguDB", "com.xugu.cloudjdbc.Driver", "jdbc:xugu://${host}:${port}/${database}", SchemaStrategy.SCHEMA_ONLY),
-    BIGQUERY("BigQuery", "com.simba.googlebigquery.jdbc.Driver", "jdbc:bigquery://https://www.googleapis.com/bigquery/v2:443;ProjectId=${database}", SchemaStrategy.CATALOG_THEN_SCHEMA),
-    ELASTICSEARCH("Elasticsearch", "org.elasticsearch.xpack.sql.jdbc.EsDriver", "jdbc:es://${host}:${port}", SchemaStrategy.CATALOG_ONLY),
+    XUGUDB("xuguDB", "com.xugu.cloudjdbc.Driver", "jdbc:xugu://${host}:${port}/${database}", SchemaStrategy.SCHEMA_ONLY, DriverFamily.XUGUDB),
+    BIGQUERY("BigQuery", "com.google.cloud.bigquery.jdbc.BigQueryDriver", "jdbc:bigquery://https://bigquery.googleapis.com:443;ProjectId=${database};OAuthType=3", SchemaStrategy.CATALOG_THEN_SCHEMA, DriverFamily.BIGQUERY),
+    ELASTICSEARCH("Elasticsearch", "org.elasticsearch.xpack.sql.jdbc.EsDriver", "jdbc:es://${host}:${port}", SchemaStrategy.CATALOG_ONLY, DriverFamily.ELASTICSEARCH),
     TDENGINE("TDengine", "com.taosdata.jdbc.rs.RestfulDriver", "jdbc:TAOS-RS://${host}:${port}/${database}", SchemaStrategy.CATALOG_ONLY, DriverFamily.TDENGINE),
     MONGODB("MongoDB", "com.mongodb.jdbc.MongoDriver", "jdbc:mongodb://${host}:${port}/${database}", SchemaStrategy.CATALOG_ONLY, DriverFamily.MONGODB),
-    MONGODB_NATIVE("MongoDB Native", "", "", SchemaStrategy.CATALOG_ONLY),
-    REDIS("Redis", "", "", SchemaStrategy.CATALOG_ONLY),
-    KAFKA("Kafka", "", "", SchemaStrategy.FLAT),
-    DUCKDB("DuckDB", "org.duckdb.DuckDBDriver", "jdbc:duckdb:${database}", SchemaStrategy.FLAT, DriverFamily.DUCKDB);
+    MONGODB_NATIVE("MongoDB Native", "", "", SchemaStrategy.CATALOG_ONLY, RuntimeKind.NATIVE),
+    REDIS("Redis", "", "", SchemaStrategy.CATALOG_ONLY, RuntimeKind.NATIVE),
+    KAFKA("Kafka", "", "", SchemaStrategy.FLAT, RuntimeKind.NATIVE),
+    DUCKDB("DuckDB", "org.duckdb.DuckDBDriver", "jdbc:duckdb:${database}", SchemaStrategy.FLAT, DriverFamily.DUCKDB),
+    IOTDB("Apache IoTDB", "org.apache.iotdb.jdbc.IoTDBDriver", "jdbc:iotdb://${host}:${port}/", SchemaStrategy.SCHEMA_ONLY, DriverFamily.IOTDB),
+    CLOUDBERRY("Apache Cloudberry", "org.postgresql.Driver", "jdbc:postgresql://${host}:${port}/${database}", SchemaStrategy.CATALOG_THEN_SCHEMA, DriverFamily.POSTGRESQL),
+    SELECTDB("SelectDB", "com.mysql.cj.jdbc.Driver", "jdbc:mysql://${host}:${port}/${database}?useSSL=false&serverTimezone=UTC&allowPublicKeyRetrieval=true", SchemaStrategy.CATALOG_ONLY, DriverFamily.MYSQL),
+    KWDB("KWDB", "com.kaiwudb.Driver", "jdbc:kaiwudb://${host}:${port}/${database}", SchemaStrategy.CATALOG_THEN_SCHEMA, DriverFamily.KWDB),
+    GOLDENDB("GoldenDB", "com.mysql.cj.jdbc.Driver", "jdbc:mysql://${host}:${port}/${database}?useSSL=false&serverTimezone=UTC&allowPublicKeyRetrieval=true", SchemaStrategy.CATALOG_ONLY, DriverFamily.MYSQL),
+    TDSQL("TDSQL", "com.mysql.cj.jdbc.Driver", "jdbc:mysql://${host}:${port}/${database}?useSSL=false&serverTimezone=UTC&allowPublicKeyRetrieval=true", SchemaStrategy.CATALOG_ONLY, DriverFamily.MYSQL),
+    POLARDB("PolarDB", "com.mysql.cj.jdbc.Driver", "jdbc:mysql://${host}:${port}/${database}?useSSL=false&serverTimezone=UTC&allowPublicKeyRetrieval=true", SchemaStrategy.CATALOG_ONLY, DriverFamily.MYSQL),
+    GREATSQL("GreatSQL", "com.mysql.cj.jdbc.Driver", "jdbc:mysql://${host}:${port}/${database}?useSSL=false&serverTimezone=UTC&allowPublicKeyRetrieval=true", SchemaStrategy.CATALOG_ONLY, DriverFamily.MYSQL),
+    QUESTDB("QuestDB", "org.postgresql.Driver", "jdbc:postgresql://${host}:${port}/${database}", SchemaStrategy.CATALOG_THEN_SCHEMA, DriverFamily.POSTGRESQL),
+    MANTICORE("Manticore Search", "com.mysql.cj.jdbc.Driver", "jdbc:mysql://${host}:${port}/${database}?characterEncoding=utf8&maxAllowedPacket=512000&serverTimezone=UTC", SchemaStrategy.FLAT, DriverFamily.MYSQL),
+    TRINO("Trino", "io.trino.jdbc.TrinoDriver", "jdbc:trino://${host}:${port}/${database}", SchemaStrategy.CATALOG_THEN_SCHEMA, DriverFamily.TRINO),
+    SPARK("Apache Spark", "org.apache.hive.jdbc.HiveDriver", "jdbc:hive2://${host}:${port}/${database}", SchemaStrategy.CATALOG_ONLY, DriverFamily.HIVE),
+    YUGABYTEDB("YugabyteDB", "org.postgresql.Driver", "jdbc:postgresql://${host}:${port}/${database}", SchemaStrategy.CATALOG_THEN_SCHEMA, DriverFamily.POSTGRESQL),
+    ALLOYDB("AlloyDB", "org.postgresql.Driver", "jdbc:postgresql://${host}:${port}/${database}", SchemaStrategy.CATALOG_THEN_SCHEMA, DriverFamily.POSTGRESQL),
+    SINGLESTORE("SingleStore", "com.mysql.cj.jdbc.Driver", "jdbc:mysql://${host}:${port}/${database}?useSSL=false&serverTimezone=UTC&allowPublicKeyRetrieval=true", SchemaStrategy.CATALOG_THEN_SCHEMA, DriverFamily.MYSQL),
+    SNOWFLAKE("Snowflake", "net.snowflake.client.jdbc.SnowflakeDriver", "jdbc:snowflake://${host}:${port}/?db=${database}", SchemaStrategy.CATALOG_THEN_SCHEMA, DriverFamily.SNOWFLAKE),
+    FIREBIRD("Firebird", "org.firebirdsql.jdbc.FBDriver", "jdbc:firebirdsql://${host}:${port}/${database}", SchemaStrategy.SCHEMA_ONLY, DriverFamily.FIREBIRD),
+    SYBASE("Sybase ASE", "net.sourceforge.jtds.jdbc.Driver", "jdbc:jtds:sybase://${host}:${port}/${database}", SchemaStrategy.CATALOG_THEN_SCHEMA, DriverFamily.JTDS),
+    SAP_HANA("SAP HANA", "com.sap.db.jdbc.Driver", "jdbc:sap://${host}:${port}/?databaseName=${database}", SchemaStrategy.SCHEMA_ONLY, DriverFamily.SAPHANA),
+    VERTICA("Vertica", "com.vertica.jdbc.Driver", "jdbc:vertica://${host}:${port}/${database}", SchemaStrategy.CATALOG_THEN_SCHEMA, DriverFamily.VERTICA),
+    TERADATA("Teradata", "com.teradata.jdbc.TeraDriver", "jdbc:teradata://${host}/DATABASE=${database},DBS_PORT=${port}", SchemaStrategy.SCHEMA_ONLY, DriverFamily.TERADATA),
+    EXASOL("Exasol", "com.exasol.jdbc.EXADriver", "jdbc:exa:${host}:${port};schema=${database}", SchemaStrategy.SCHEMA_ONLY, DriverFamily.EXASOL),
+    HIGHGO("HighGo", "com.highgo.jdbc.Driver", "jdbc:highgo://${host}:${port}/${database}", SchemaStrategy.CATALOG_THEN_SCHEMA, DriverFamily.HIGHGO),
+    VASTBASE("Vastbase", "cn.com.vastbase.Driver", "jdbc:vastbase://${host}:${port}/${database}", SchemaStrategy.CATALOG_THEN_SCHEMA, DriverFamily.VASTBASE),
+    NEO4J("Neo4j", "org.neo4j.jdbc.Neo4jDriver", "jdbc:neo4j://${host}:${port}/${database}", SchemaStrategy.CATALOG_ONLY, DriverFamily.NEO4J),
+    ORIENTDB("OrientDB", "com.orientechnologies.orient.jdbc.OrientJdbcDriver", "jdbc:orient:remote:${host}:${port}/${database}", SchemaStrategy.CATALOG_ONLY, DriverFamily.ORIENTDB),
+    CASSANDRA("Cassandra", "com.ing.data.cassandra.jdbc.CassandraDriver", "jdbc:cassandra://${host}:${port}/${database}", SchemaStrategy.CATALOG_ONLY, DriverFamily.CASSANDRA),
+    DATABEND("Databend", "com.databend.jdbc.DatabendDriver", "jdbc:databend://${host}:${port}/${database}", SchemaStrategy.CATALOG_ONLY, DriverFamily.DATABEND),
+    DATABRICKS("Databricks", "com.databricks.client.jdbc.Driver", "jdbc:databricks://${host}:${port}/${database}", SchemaStrategy.CATALOG_ONLY, DriverFamily.DATABRICKS),
+    YASHANDB("YashanDB", "com.yashandb.jdbc.Driver", "jdbc:yasdb://${host}:${port}/${database}", SchemaStrategy.SCHEMA_ONLY, DriverFamily.YASHANDB),
+    IRIS("InterSystems IRIS", "com.intersystems.jdbc.IRISDriver", "jdbc:IRIS://${host}:${port}/${database}", SchemaStrategy.SCHEMA_ONLY, DriverFamily.IRIS),
+    ACCESS("Microsoft Access", "net.ucanaccess.jdbc.UcanaccessDriver", "jdbc:ucanaccess://${database}", SchemaStrategy.FLAT, DriverFamily.ACCESS),
+    ATHENA("Amazon Athena", "com.amazon.athena.jdbc.AthenaDriver", "jdbc:athena://Region=us-east-1;WorkGroup=primary;", SchemaStrategy.CATALOG_ONLY, DriverFamily.ATHENA),
+    TIMESCALEDB("TimescaleDB", "org.postgresql.Driver", "jdbc:postgresql://${host}:${port}/${database}", SchemaStrategy.CATALOG_THEN_SCHEMA, DriverFamily.POSTGRESQL),
+    EDB("EDB Postgres Advanced Server", "org.postgresql.Driver", "jdbc:postgresql://${host}:${port}/${database}", SchemaStrategy.CATALOG_THEN_SCHEMA, DriverFamily.POSTGRESQL),
+    NEON("Neon", "org.postgresql.Driver", "jdbc:postgresql://${host}:${port}/${database}", SchemaStrategy.CATALOG_THEN_SCHEMA, DriverFamily.POSTGRESQL),
+    SUPABASE("Supabase", "org.postgresql.Driver", "jdbc:postgresql://${host}:${port}/${database}", SchemaStrategy.CATALOG_THEN_SCHEMA, DriverFamily.POSTGRESQL),
+    RISINGWAVE("RisingWave", "org.postgresql.Driver", "jdbc:postgresql://${host}:${port}/${database}", SchemaStrategy.CATALOG_THEN_SCHEMA, DriverFamily.POSTGRESQL),
+    MATERIALIZE("Materialize", "org.postgresql.Driver", "jdbc:postgresql://${host}:${port}/${database}", SchemaStrategy.CATALOG_THEN_SCHEMA, DriverFamily.POSTGRESQL),
+    CRATEDB("CrateDB", "org.postgresql.Driver", "jdbc:postgresql://${host}:${port}/${database}", SchemaStrategy.CATALOG_THEN_SCHEMA, DriverFamily.POSTGRESQL),
+    AURORA_POSTGRESQL("Amazon Aurora PostgreSQL", "org.postgresql.Driver", "jdbc:postgresql://${host}:${port}/${database}", SchemaStrategy.CATALOG_THEN_SCHEMA, DriverFamily.POSTGRESQL),
+    PERCONA("Percona Server for MySQL", "com.mysql.cj.jdbc.Driver", "jdbc:mysql://${host}:${port}/${database}?useSSL=false&serverTimezone=UTC&allowPublicKeyRetrieval=true", SchemaStrategy.CATALOG_ONLY, DriverFamily.MYSQL),
+    MATRIXONE("MatrixOne", "com.mysql.cj.jdbc.Driver", "jdbc:mysql://${host}:${port}/${database}?useSSL=false&serverTimezone=UTC&allowPublicKeyRetrieval=true", SchemaStrategy.CATALOG_ONLY, DriverFamily.MYSQL),
+    GREPTIMEDB("GreptimeDB", "com.mysql.cj.jdbc.Driver", "jdbc:mysql://${host}:${port}/${database}?useSSL=false&serverTimezone=UTC&allowPublicKeyRetrieval=true", SchemaStrategy.CATALOG_ONLY, DriverFamily.MYSQL),
+    AURORA_MYSQL("Amazon Aurora MySQL", "com.mysql.cj.jdbc.Driver", "jdbc:mysql://${host}:${port}/${database}?useSSL=false&serverTimezone=UTC&allowPublicKeyRetrieval=true", SchemaStrategy.CATALOG_ONLY, DriverFamily.MYSQL),
+    AZURE_SQL("Azure SQL Database", "com.microsoft.sqlserver.jdbc.SQLServerDriver", "jdbc:sqlserver://${host}:${port};databaseName=${database}", SchemaStrategy.CATALOG_THEN_SCHEMA, DriverFamily.SQLSERVER),
+    AZURE_SYNAPSE("Azure Synapse Analytics", "com.microsoft.sqlserver.jdbc.SQLServerDriver", "jdbc:sqlserver://${host}:${port};databaseName=${database}", SchemaStrategy.CATALOG_THEN_SCHEMA, DriverFamily.SQLSERVER),
+    BABELFISH("Babelfish for Aurora PostgreSQL", "com.microsoft.sqlserver.jdbc.SQLServerDriver", "jdbc:sqlserver://${host}:${port};databaseName=${database}", SchemaStrategy.CATALOG_THEN_SCHEMA, DriverFamily.SQLSERVER),
+    ORACLE_AUTONOMOUS("Oracle Autonomous Database", "oracle.jdbc.OracleDriver", "jdbc:oracle:thin:@${host}:${port}:${database}", SchemaStrategy.SCHEMA_ONLY, DriverFamily.ORACLE),
+    SCYLLADB("ScyllaDB", "com.ing.data.cassandra.jdbc.CassandraDriver", "jdbc:cassandra://${host}:${port}/${database}", SchemaStrategy.CATALOG_ONLY, DriverFamily.CASSANDRA),
+    KYUUBI("Apache Kyuubi", "org.apache.hive.jdbc.HiveDriver", "jdbc:hive2://${host}:${port}/${database}", SchemaStrategy.CATALOG_ONLY, DriverFamily.HIVE),
+    STARBURST("Starburst Enterprise", "io.trino.jdbc.TrinoDriver", "jdbc:trino://${host}:${port}/${database}", SchemaStrategy.CATALOG_THEN_SCHEMA, DriverFamily.TRINO),
+    BYCONITY("ByConity", "com.clickhouse.jdbc.ClickHouseDriver", "jdbc:clickhouse://${host}:${port}/${database}", SchemaStrategy.CATALOG_ONLY, DriverFamily.CLICKHOUSE),
+    ZOOKEEPER("Apache ZooKeeper", "", "", SchemaStrategy.FLAT, RuntimeKind.NATIVE),
+    RABBITMQ("RabbitMQ", "", "", SchemaStrategy.FLAT, RuntimeKind.NATIVE),
+    ROCKETMQ("Apache RocketMQ", "", "", SchemaStrategy.FLAT, RuntimeKind.NATIVE),
+    PULSAR("Apache Pulsar", "", "", SchemaStrategy.FLAT, RuntimeKind.NATIVE),
+    QDRANT("Qdrant", "", "", SchemaStrategy.FLAT, RuntimeKind.NATIVE);
 
     private final String displayName;
     private final String driverClass;
     private final String urlTemplate;
     private final SchemaStrategy schemaStrategy;
     private final DriverFamily driverFamily;
+    private final RuntimeKind runtimeKind;
 
     DbTypeEnum(String displayName, String driverClass, String urlTemplate, SchemaStrategy schemaStrategy) {
-        this(displayName, driverClass, urlTemplate, schemaStrategy, DriverFamily.GENERIC);
+        this(displayName, driverClass, urlTemplate, schemaStrategy, DriverFamily.GENERIC, RuntimeKind.JDBC);
     }
 
     DbTypeEnum(String displayName, String driverClass, String urlTemplate, SchemaStrategy schemaStrategy, DriverFamily driverFamily) {
+        this(displayName, driverClass, urlTemplate, schemaStrategy, driverFamily, RuntimeKind.JDBC);
+    }
+
+    DbTypeEnum(String displayName, String driverClass, String urlTemplate, SchemaStrategy schemaStrategy, RuntimeKind runtimeKind) {
+        this(displayName, driverClass, urlTemplate, schemaStrategy, DriverFamily.GENERIC, runtimeKind);
+    }
+
+    DbTypeEnum(String displayName, String driverClass, String urlTemplate, SchemaStrategy schemaStrategy,
+               DriverFamily driverFamily, RuntimeKind runtimeKind) {
         this.displayName = displayName;
         this.driverClass = driverClass;
         this.urlTemplate = urlTemplate;
         this.schemaStrategy = schemaStrategy;
         this.driverFamily = driverFamily;
+        this.runtimeKind = runtimeKind;
     }
 
     public static DbTypeEnum fromName(String name) {
@@ -79,8 +148,16 @@ public enum DbTypeEnum {
         return List.of(values());
     }
 
+    public boolean isNative() {
+        return runtimeKind == RuntimeKind.NATIVE;
+    }
+
+    /**
+     * Compatibility alias for callers that historically used "NoSQL" to mean
+     * "not routed through JDBC". Transport/runtime decisions should use {@link #isNative()}.
+     */
     public boolean isNoSql() {
-        return this == MONGODB_NATIVE || this == REDIS || this == KAFKA;
+        return isNative();
     }
 
     public String buildUrl(String host, Integer port, String database) {
@@ -88,16 +165,34 @@ public enum DbTypeEnum {
     }
 
     public String buildUrl(String host, Integer port, String database, String propertiesJson) {
-        // NoSQL 数据库没有 JDBC URL
-        if (isNoSql()) {
+        // Native runtimes do not expose a JDBC URL.
+        if (isNative()) {
             return "";
         }
+        if (this == IOTDB) {
+            return "jdbc:iotdb://" + (host != null ? host : "") + ":"
+                    + (port != null ? port : "") + "/";
+        }
+        if (this == TRINO) {
+            String h = host != null ? host : "";
+            String p = port != null ? String.valueOf(port) : "";
+            String catalog = database != null ? database.trim() : "";
+            String schema = parseProperties(propertiesJson).getOrDefault("schema", "").trim();
+            String base = "jdbc:trino://" + h + ":" + p;
+            if (catalog.isEmpty()) {
+                return base;
+            }
+            return base + "/" + catalog + (schema.isEmpty() ? "" : "/" + schema);
+        }
+        if (this == BIGQUERY) {
+            return buildBigQueryUrl(database, propertiesJson);
+        }
         // Oracle: 使用 serviceName 或 sid 生成专用 URL
-        if (this == ORACLE || this == OCEANBASE_ORACLE) {
+        if (this == ORACLE || this == OCEANBASE_ORACLE || this == ORACLE_AUTONOMOUS) {
             return buildOracleUrl(host, port, database, propertiesJson);
         }
         // ClickHouse: 支持 http/native 协议切换
-        if (this == CLICKHOUSE) {
+        if (this == CLICKHOUSE || this == BYCONITY) {
             return buildClickHouseUrl(host, port, database, propertiesJson);
         }
         // SQL Server: 支持 instanceName
@@ -115,14 +210,77 @@ public enum DbTypeEnum {
                 .replace("${port}", port != null ? String.valueOf(port) : "")
                 .replace("${database}", hasDatabase ? database : "");
         if (!hasDatabase) {
-            url = url.replaceAll(";\\w+=;?", "");
+            url = url.replaceAll(";\\w+=(?=;|$)", "");
+            // Comma-separated parameter lists (Teradata): drop the now-empty DATABASE= entry
+            // instead of leaving "DATABASE=,DBS_PORT=1234".
+            url = url.replaceAll("(?<=[/,])\\w+=(,|$)", "");
             url = url.replaceAll(":(\\?|$)", "$1");
             url = url.replaceAll("/\\?", "?");
-            while (url.endsWith(":") || url.endsWith("/")) {
+            // Dangling query parameters (Snowflake "?db=", SAP HANA "?databaseName=") would be
+            // sent verbatim and rejected by the driver, so strip the whole empty query string.
+            url = url.replaceAll("[?&]\\w+=$", "");
+            while (url.endsWith(":") || url.endsWith("/") || url.endsWith("?") || url.endsWith("&")) {
                 url = url.substring(0, url.length() - 1);
             }
         }
         return url;
+    }
+
+    private String buildBigQueryUrl(String database, String propertiesJson) {
+        com.fasterxml.jackson.databind.JsonNode root = null;
+        if (propertiesJson != null && !propertiesJson.isBlank()) {
+            try {
+                root = new com.fasterxml.jackson.databind.ObjectMapper().readTree(propertiesJson);
+            } catch (Exception ignored) {}
+        }
+
+        String projectId = database != null ? database.trim() : "";
+        String dataset = root != null ? root.path("bigQueryDataset").asText("").trim() : "";
+        String authMode = root != null ? root.path("bigQueryAuthMode").asText("adc").trim() : "adc";
+        boolean serviceAccount = "service-account".equalsIgnoreCase(authMode);
+
+        StringBuilder url = new StringBuilder("jdbc:bigquery://https://bigquery.googleapis.com:443");
+        if (!projectId.isEmpty()) {
+            url.append(";ProjectId=").append(projectId);
+        }
+        if (!dataset.isEmpty()) {
+            url.append(";DefaultDataset=").append(dataset);
+        }
+        url.append(";OAuthType=").append(serviceAccount ? "0" : "3");
+        if (serviceAccount && root != null) {
+            String keyPath = root.path("bigQueryServiceAccountKeyPath").asText("").trim();
+            if (!keyPath.isEmpty()) {
+                url.append(";OAuthPvtKeyPath=").append(keyPath);
+            }
+        }
+
+        java.util.List<String> extraProperties = new java.util.ArrayList<>();
+        if (root != null) {
+            String extraParams = root.path("extraParams").asText("");
+            extraProperties.addAll(Arrays.asList(extraParams.split(";")));
+            com.fasterxml.jackson.databind.JsonNode driverProps = root.path("driverProps");
+            if (driverProps.isArray()) {
+                for (com.fasterxml.jackson.databind.JsonNode item : driverProps) {
+                    extraProperties.add(item.path("key").asText("") + "=" + item.path("value").asText(""));
+                }
+            }
+        }
+        for (String property : extraProperties) {
+            String entry = property.trim();
+            int separator = entry.indexOf('=');
+            if (separator <= 0) continue;
+            String key = entry.substring(0, separator).trim();
+            if (isBigQueryReservedProperty(key)) continue;
+            url.append(';').append(key).append('=').append(entry.substring(separator + 1).trim());
+        }
+        return url.toString();
+    }
+
+    private boolean isBigQueryReservedProperty(String key) {
+        return "ProjectId".equalsIgnoreCase(key)
+                || "DefaultDataset".equalsIgnoreCase(key)
+                || "OAuthType".equalsIgnoreCase(key)
+                || "OAuthPvtKeyPath".equalsIgnoreCase(key);
     }
 
     private String buildGBase8sUrl(String host, Integer port, String database, String propertiesJson) {
@@ -253,6 +411,11 @@ public enum DbTypeEnum {
         return sb.toString();
     }
 
+    public enum RuntimeKind {
+        JDBC,
+        NATIVE
+    }
+
     /**
      * 元数据层级策略
      */
@@ -288,7 +451,33 @@ public enum DbTypeEnum {
         KYLIN("generic", "org.apache.kylin:kylin-jdbc:5.0.3"),
         REDSHIFT("generic", "com.amazon.redshift:redshift-jdbc42:2.2.7"),
         DM("generic", "com.dameng:DmJdbcDriver18:8.1.3.140"),
-        KINGBASE("generic", "cn.com.kingbase:kingbase8:9.0.1.jre7");
+        KINGBASE("generic", "cn.com.kingbase:kingbase8:9.0.1.jre7"),
+        IOTDB("generic", "org.apache.iotdb:iotdb-jdbc:jar:jar-with-dependencies:2.0.3"),
+        KWDB("generic", "com.kaiwudb:kaiwudb-jdbc:2.0.4"),
+        TRINO("generic", "io.trino:trino-jdbc:483"),
+        GBASE8A("generic", "com.magicsqlai.curated.vendor.gbase:gbase8a-jdbc-bundle:9.5.0.10-build1"),
+        GBASE8S("generic", "com.gbasedbt:jdbc:3.6.3.2"),
+        XUGUDB("generic", "com.xugudb:xugu-jdbc:12.3.8"),
+        BIGQUERY("generic", "com.google.cloud:google-cloud-bigquery-jdbc:1.2.0"),
+        ELASTICSEARCH("generic", "org.elasticsearch.plugin:x-pack-sql-jdbc:8.11.3"),
+        SNOWFLAKE("generic", "net.snowflake:snowflake-jdbc:3.19.0"),
+        FIREBIRD("generic", "org.firebirdsql.jdbc:jaybird:6.0.5"),
+        JTDS("generic", "net.sourceforge.jtds:jtds:1.3.1"),
+        SAPHANA("generic", "com.sap.cloud.db.jdbc:ngdbc:2.29.7"),
+        VERTICA("generic", "com.vertica.jdbc:vertica-jdbc:25.3.0-0"),
+        TERADATA("generic", "com.teradata.jdbc:terajdbc:20.00.00.58"),
+        EXASOL("generic", "com.exasol:exasol-jdbc:26.2.8"),
+        HIGHGO("postgresql", "com.highgo:HgdbJdbc:6.2.5"),
+        VASTBASE("postgresql", "cn.com.vastdata:vastbase-jdbc:2.15v"),
+        NEO4J("generic", "org.neo4j:neo4j-jdbc-full-bundle:6.14.0"),
+        ORIENTDB("generic", "com.orientechnologies:orientdb-jdbc:3.2.55"),
+        CASSANDRA("generic", "com.ing.data:cassandra-jdbc-wrapper:4.12.0"),
+        DATABEND("generic", "com.databend:databend-jdbc:0.4.6"),
+        DATABRICKS("generic", "com.databricks:databricks-jdbc:3.3.3"),
+        YASHANDB("generic", "com.yashandb:yashandb-jdbc:1.10.7"),
+        IRIS("generic", "com.intersystems:intersystems-jdbc:3.10.5"),
+        ACCESS("generic", "io.github.spannm:ucanaccess:5.1.6"),
+        ATHENA("generic", "com.magicsqlai.curated.vendor.amazon.athena:athena-jdbc-with-dependencies:3.7.0");
 
         private final String providerId;
         private final String mavenCoords;

@@ -459,24 +459,31 @@ public class BackupServiceImpl implements BackupService {
     private boolean requiresCatalogValidation(String upperDbType) {
         return Set.of(
                 "MYSQL", "MARIADB", "TIDB", "OCEANBASE", "DORIS", "STARROCKS", "GBASE8A",
+                "PERCONA", "MATRIXONE", "GREPTIMEDB", "AURORA_MYSQL", "BYCONITY",
                 "CLICKHOUSE", "POSTGRESQL", "OPENGAUSS", "GAUSSDB", "COCKROACHDB",
+                "TIMESCALEDB", "EDB", "NEON", "SUPABASE", "RISINGWAVE", "MATERIALIZE", "CRATEDB",
+                "AURORA_POSTGRESQL", "AZURE_SQL", "AZURE_SYNAPSE", "BABELFISH",
                 "KINGBASE", "KINGBASE_ES", "REDSHIFT", "SQLSERVER", "H2")
                 .contains(upperDbType);
     }
 
     private String queryCurrentCatalog(JdbcTemplate jt, String upperDbType) {
-        if (Set.of("MYSQL", "MARIADB", "TIDB", "OCEANBASE", "DORIS", "STARROCKS", "GBASE8A")
+        if (Set.of("MYSQL", "MARIADB", "TIDB", "OCEANBASE", "DORIS", "STARROCKS", "GBASE8A",
+                "PERCONA", "MATRIXONE", "GREPTIMEDB", "AURORA_MYSQL")
                 .contains(upperDbType)) {
             return jt.queryForObject("SELECT DATABASE()", String.class);
         }
-        if ("CLICKHOUSE".equals(upperDbType)) {
+        if ("CLICKHOUSE".equals(upperDbType) || "BYCONITY".equals(upperDbType)) {
             return jt.queryForObject("SELECT currentDatabase()", String.class);
         }
-        if (Set.of("POSTGRESQL", "OPENGAUSS", "GAUSSDB", "COCKROACHDB", "KINGBASE", "KINGBASE_ES", "REDSHIFT")
+        if (Set.of("POSTGRESQL", "OPENGAUSS", "GAUSSDB", "COCKROACHDB", "KINGBASE", "KINGBASE_ES", "REDSHIFT",
+                "TIMESCALEDB", "EDB", "NEON", "SUPABASE", "RISINGWAVE", "MATERIALIZE", "CRATEDB",
+                "AURORA_POSTGRESQL")
                 .contains(upperDbType)) {
             return jt.queryForObject("SELECT current_database()", String.class);
         }
-        if ("SQLSERVER".equals(upperDbType)) {
+        if ("SQLSERVER".equals(upperDbType) || "AZURE_SQL".equals(upperDbType)
+                || "AZURE_SYNAPSE".equals(upperDbType) || "BABELFISH".equals(upperDbType)) {
             return jt.queryForObject("SELECT DB_NAME()", String.class);
         }
         if ("H2".equals(upperDbType)) {

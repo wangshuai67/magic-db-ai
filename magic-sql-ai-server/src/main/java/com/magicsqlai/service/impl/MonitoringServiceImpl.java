@@ -577,15 +577,19 @@ public class MonitoringServiceImpl implements MonitoringService {
     }
 
     private boolean isMySQLFamily(String dbType) {
-        return Set.of("MYSQL", "MARIADB", "TIDB", "OCEANBASE", "DORIS", "STARROCKS", "GBASE8A").contains(dbType);
+        return Set.of("MYSQL", "MARIADB", "TIDB", "OCEANBASE", "DORIS", "STARROCKS", "GBASE8A",
+                "PERCONA", "MATRIXONE", "GREPTIMEDB", "AURORA_MYSQL").contains(dbType);
     }
 
     private boolean isPGFamily(String dbType) {
-        return Set.of("POSTGRESQL", "OPENGAUSS", "GAUSSDB", "COCKROACHDB", "KINGBASE", "KINGBASE_ES").contains(dbType);
+        return Set.of("POSTGRESQL", "OPENGAUSS", "GAUSSDB", "COCKROACHDB", "KINGBASE", "KINGBASE_ES",
+                "TIMESCALEDB", "EDB", "NEON", "SUPABASE", "RISINGWAVE", "MATERIALIZE", "CRATEDB",
+                "AURORA_POSTGRESQL").contains(dbType);
     }
 
     private boolean isSqlServer(String dbType) {
-        return Set.of("SQLSERVER", "MSSQL").contains(dbType.replace("_", "").replace("-", ""));
+        return Set.of("SQLSERVER", "MSSQL", "AZURESQL", "AZURESYNAPSE", "BABELFISH")
+                .contains(dbType.replace("_", "").replace("-", ""));
     }
 
     private boolean isSQLite(String dbType) {

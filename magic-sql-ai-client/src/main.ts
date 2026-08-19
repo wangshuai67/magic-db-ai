@@ -29,6 +29,7 @@ self.MonacoEnvironment = {
 import App from './App.vue'
 import router from './router'
 import { i18n } from './i18n'
+import { useDatabaseCapabilitiesStore } from './stores/databaseCapabilities'
 import { useUiStore } from './stores/ui'
 import { useShortcutStore } from './stores/shortcuts'
 import { installGlobalErrorReporting, installVueErrorReporting } from './utils/diagnosticReporter'
@@ -71,6 +72,10 @@ uiStore.init()
 
 const shortcutStore = useShortcutStore(pinia)
 shortcutStore.init()
+
+// 非阻塞加载服务端能力清单；首包失败时 store 按未知类型 fail-closed，
+// 静态能力矩阵继续作为旧版后端和离线启动的兼容回退。
+void useDatabaseCapabilitiesStore(pinia).load()
 
 app.mount('#app')
 reportRendererLifecycle('vue-mounted', { route: router.currentRoute.value.fullPath })

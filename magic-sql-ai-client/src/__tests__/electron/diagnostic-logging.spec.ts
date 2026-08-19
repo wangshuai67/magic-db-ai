@@ -39,6 +39,33 @@ describe('redact (日志落盘脱敏)', () => {
     expect(out).toContain('apiKey=')
   })
 
+  it('脱敏 JDBC URL 分号属性中的 OAuth token', () => {
+    const input = 'jdbc:vendor://db.example:443/schema;OAuthAccessToken=access-value;OAuthRefreshToken=refresh-value'
+    expect(redact(input)).toBe(
+      'jdbc:vendor://db.example:443/schema;OAuthAccessToken=***;OAuthRefreshToken=***',
+    )
+  })
+
+  it('脱敏 JSON 中的 OAuth client secret 与私钥', () => {
+    const input = '{"OAuthClientSecret":"client-value","OAuthPvtKey":"private-value"}'
+    expect(sanitizeDiagnosticText(input)).toBe(
+      '{"OAuthClientSecret":"***","OAuthPvtKey":"***"}',
+    )
+  })
+
+  it('脱敏 key=value 文本中的全部 OAuth 凭据', () => {
+    const input = 'OAuthAccessToken=access OAuthRefreshToken=refresh OAuthClientSecret=client OAuthPvtKey=private'
+    expect(sanitizeDiagnosticText(input)).toBe(
+      'OAuthAccessToken=*** OAuthRefreshToken=*** OAuthClientSecret=*** OAuthPvtKey=***',
+    )
+  })
+
+  it('不误伤 OAuthPvtKeyPath 与普通 path', () => {
+    const input = 'OAuthPvtKeyPath=C:/keys/oauth.pem path=C:/work/demo.sql'
+    expect(redact(input)).toBe(input)
+    expect(sanitizeDiagnosticText(input)).toBe(input)
+  })
+
   it('脱敏裸 sk- 形式的 AI Key（无字段名可依附）', () => {
     const out = redact('调用失败 sk-proj-abcdefghijklmnopqrstuvwxyz123456')
     expect(out).toBe('调用失败 sk-***')
@@ -83,6 +110,10 @@ describe('脱敏规则一致性（主进程 vs 渲染层）', () => {
     'api_key: sk-livekey1234567890abcd',
     'Cookie=JSESSIONID=9F8A7B6C5D',
     'Authorization: Bearer abc.def.ghi',
+    'jdbc:vendor://db.example/schema;OAuthAccessToken=access;OAuthRefreshToken=refresh',
+    '{"OAuthClientSecret":"client","OAuthPvtKey":"private"}',
+    'OAuthAccessToken=access OAuthRefreshToken=refresh OAuthClientSecret=client OAuthPvtKey=private',
+    'OAuthPvtKeyPath=C:/keys/oauth.pem path=C:/work/demo.sql',
     'SELECT * FROM orders WHERE id = 7',
     '',
   ]

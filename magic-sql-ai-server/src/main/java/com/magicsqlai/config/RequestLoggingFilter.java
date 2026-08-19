@@ -67,6 +67,7 @@ public class RequestLoggingFilter implements Filter {
 
         // Do not wrap SSE responses because buffering would break streaming output.
         boolean isSse = path.contains("/stream")
+                || "/api/kafka/consume".equals(normalizedPath)
                 || ("POST".equalsIgnoreCase(method) && "/api/ai/agent/runs".equals(normalizedPath));
 
         ContentCachingRequestWrapper wrappedReq = new ContentCachingRequestWrapper(request);

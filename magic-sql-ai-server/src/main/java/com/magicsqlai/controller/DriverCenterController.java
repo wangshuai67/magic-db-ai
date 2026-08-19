@@ -88,16 +88,14 @@ public class DriverCenterController {
         return Result.success(driverCenterService.findDriverClasses(driverKey));
     }
 
-    @PostMapping("/{driverKey}/libraries/{libraryIndex}/install")
-    public Result<DriverLibraryVO> installLibrary(@PathVariable String driverKey, @PathVariable int libraryIndex) {
-        log.info("[driver-center] install library key={} index={}", driverKey, libraryIndex);
-        return Result.success(driverCenterService.installLibrary(driverKey, libraryIndex));
-    }
-
     @PostMapping("/{driverKey}/libraries/{libraryIndex}/download-tasks")
     public Result<DriverDownloadTaskVO> createDownloadTask(@PathVariable String driverKey,
                                                             @PathVariable int libraryIndex) {
         log.info("[driver-center] create download task key={} index={}", driverKey, libraryIndex);
+        // Keep this endpoint order-independent: a direct API caller may request a task before
+        // opening the Driver Center list. get() performs the same incremental built-in seeding as
+        // the UI list path and never overwrites custom drivers.
+        driverCenterService.get(driverKey);
         return Result.success(driverDownloadTaskService.createTask(driverKey, libraryIndex));
     }
 
@@ -117,6 +115,13 @@ public class DriverCenterController {
         log.info("[driver-center] cancel download task={}", taskId);
         return Result.success(driverDownloadTaskService.cancelTask(taskId));
     }
+
+    @PostMapping("/download-tasks/{taskId}/retry")
+    public Result<DriverDownloadTaskVO> retryDownloadTask(@PathVariable String taskId) {
+        log.info("[driver-center] retry download task={}", taskId);
+        return Result.success(driverDownloadTaskService.retryTask(taskId));
+    }
+
     @PostMapping("/{driverKey}/libraries/upload")
     public Result<DriverLibraryVO> uploadLibrary(@PathVariable String driverKey, @RequestParam("file") MultipartFile file) {
         log.info("[driver-center] upload library key={} file={}", driverKey, file != null ? file.getOriginalFilename() : "");

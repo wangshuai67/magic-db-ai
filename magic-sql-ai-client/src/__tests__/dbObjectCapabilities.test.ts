@@ -33,6 +33,27 @@ describe('dbObjectCapabilities', () => {
     expect(isDbObjectActionSupported('SQLITE', 'table', 'openData')).toBe(true)
   })
 
+  it('matches the backend manifest families for P1 databases', () => {
+    expect(getDbObjectCapabilities('CLOUDBERRY')).toEqual(getDbObjectCapabilities('GREENPLUM'))
+    expect(getDbObjectCapabilities('Apache Cloudberry')).toEqual(getDbObjectCapabilities('GREENPLUM'))
+
+    for (const dbType of ['GOLDENDB', 'TDSQL', 'POLARDB', 'GREATSQL']) {
+      expect(getDbObjectCapabilities(dbType), dbType).toEqual(getDbObjectCapabilities('MYSQL'))
+    }
+
+    for (const dbType of ['SELECTDB', 'KWDB', 'QUESTDB', 'TRINO', 'SPARK']) {
+      expect(isDbObjectActionSupported(dbType, 'table', 'openData'), dbType).toBe(true)
+      expect(isDbObjectActionSupported(dbType, 'table', 'create'), dbType).toBe(false)
+      expect(isDbObjectActionSupported(dbType, 'table', 'generateInsert'), dbType).toBe(false)
+      expect(isDbObjectActionSupported(dbType, 'table', 'generateUpdate'), dbType).toBe(false)
+    }
+    for (const dbType of ['IOTDB', 'MANTICORE']) {
+      expect(isDbObjectFolderSupported(dbType, 'views'), dbType).toBe(false)
+      expect(isDbObjectActionSupported(dbType, 'table', 'openData'), dbType).toBe(true)
+      expect(isDbObjectActionSupported(dbType, 'table', 'create'), dbType).toBe(false)
+    }
+  })
+
   it('does not expose SQL object folders for native NoSQL connections', () => {
     expect(getDbObjectCapabilities('REDIS').folders.tables).toBe(false)
     expect(getDbObjectCapabilities('KAFKA').folders.queries).toBe(false)

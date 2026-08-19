@@ -1,4 +1,4 @@
-﻿/**
+/**
  * 方言感知的 SQL 脚本切分器（带偏移量）。
  *
  * 与已有 `utils/sqlAnalysis.ts#splitStatements` 的关系：那个是方言无关的、只认 `;` 和
@@ -9,11 +9,10 @@
  * 设计要点：
  * 1. **不做 CRLF 归一化**。偏移量必须能直接喂给 Monaco/原始文本，归一化会整体错位；
  *    因此 `\r\n` 在扫描时按行尾处理，`\r` 视作空白。
- * 2. **方言家族用 dbType 子串判定，而不是复用 `resolveSqlDialect`**。切分结果必须与后端
- *    逐字节一致（前端切 3 条、后端切 2 条会导致「执行了没看见的语句」），所以这里刻意
- *    照抄后端的 `contains("MYSQL")` 这类判定，而不是走前端补全用的那套映射表。
- * 3. 相比后端多支持三处（后端同步补齐，见 SqlScriptSplitter.java）：MySQL `#` 行注释、
- *    SQL Server `[...]` 括号标识符、PostgreSQL 嵌套块注释。
+ * 2. **方言词法能力直接按 dbType 映射，而不是复用 `resolveSqlDialect`**。切分结果必须与后端
+ *    逐字节一致（前端切 3 条、后端切 2 条会导致「执行了没看见的语句」），所以 DELIMITER、
+ *    反斜杠字符串、反引号与 `#` 注释分别设开关，不能把 MySQL 协议能力打包继承。
+ * 3. SQL Server `[...]` 括号标识符与 PostgreSQL 嵌套块注释仍由各自家族独立控制。
  */
 
 /** 语句切片。`text` 不含分隔符；`raw` 含前导空白与分隔符。 */
@@ -140,8 +139,18 @@ export type SqlUnterminatedState =
 export interface SqlSplitDialect {
   /** 归一后的 dbType（大写） */
   dbType: string
-  /** MySQL 系：支持 `DELIMITER` 指令、反引号、反斜杠转义、`#` 行注释 */
+  /** MySQL 协议系；具体词法能力必须看下面的独立开关，不能据此开启 DELIMITER。 */
   mysqlFamily: boolean
+  /** 是否识别并应用 MySQL 客户端的 `DELIMITER` 指令。 */
+  delimiterDirectives: boolean
+  /** 是否仅剥离不受支持的 `DELIMITER` 指令行，不改变当前分隔符。 */
+  stripDelimiterDirectives: boolean
+  /** 单引号字符串是否支持反斜杠转义。 */
+  backslashEscapes: boolean
+  /** 是否识别 `#` 行注释。 */
+  hashComments: boolean
+  /** 是否识别反引号标识符。 */
+  backtickIdentifiers: boolean
   /** PostgreSQL 系：支持 dollar-quote、嵌套块注释 */
   postgresFamily: boolean
   /** Oracle 系：独占行 `/` 终止语句、PL/SQL 块内分号不切分 */
@@ -165,19 +174,43 @@ const PLSQL_BLOCK_START =
 /** 归一 dbType 到切分方言家族。判定逻辑与后端逐条对齐，不要改成走 resolveSqlDialect。 */
 export function resolveSplitDialect(dbType?: string | null): SqlSplitDialect {
   const upper = (dbType ?? '').toUpperCase()
+  const normalized = upper.replace(/[\s_-]+/g, '')
+  const delimiterDirectives = [
+    'MYSQL', 'MARIADB', 'TIDB', 'OCEANBASE', 'GOLDENDB', 'TDSQL', 'POLARDB', 'GREATSQL',
+    'SINGLESTORE',
+    // Percona and Aurora MySQL are wire-identical to MySQL, including client DELIMITER scripts.
+    'PERCONA', 'AURORAMYSQL',
+  ].includes(normalized)
+  const stripDelimiterDirectives = ['SELECTDB', 'MANTICORE', 'MANTICORESEARCH'].includes(normalized)
+  const mysqlFamily = delimiterDirectives || [
+    'DORIS', 'STARROCKS', 'SELECTDB',
+    // MatrixOne / GreptimeDB speak the MySQL protocol but are unverified for client directives.
+    'MATRIXONE', 'GREPTIMEDB',
+  ].includes(normalized)
+  const backslashEscapes = delimiterDirectives || stripDelimiterDirectives
   return {
     dbType: upper,
-    mysqlFamily:
-      upper.includes('MYSQL') || upper.includes('MARIADB')
-      || upper.includes('TIDB') || upper.includes('OCEANBASE'),
+    mysqlFamily,
+    delimiterDirectives,
+    stripDelimiterDirectives,
+    backslashEscapes,
+    hashComments: delimiterDirectives,
+    backtickIdentifiers: mysqlFamily || [
+      'IOTDB', 'APACHEIOTDB', 'MANTICORE', 'MANTICORESEARCH', 'SPARK', 'APACHESPARK',
+    ].includes(normalized),
     postgresFamily:
       upper.includes('POSTGRES') || upper.includes('OPENGAUSS')
       || upper.includes('GAUSS') || upper.includes('KINGBASE')
-      || upper.includes('COCKROACH'),
-    // OceanBase Oracle 模式已归入 MySQL 系的 DELIMITER 分支，这里只覆盖 ORACLE / DM / DAMENG
+      || upper.includes('COCKROACH')
+      || ['CLOUDBERRY', 'APACHECLOUDBERRY', 'KWDB', 'YUGABYTEDB', 'ALLOYDB',
+        'HIGHGO', 'VASTBASE',
+        'TIMESCALEDB', 'EDB', 'NEON', 'SUPABASE',
+        'RISINGWAVE', 'MATERIALIZE', 'CRATEDB'].includes(normalized),
+    // Oracle、OceanBase Oracle、DM / DAMENG 只走 PL/SQL 词法，不继承 MySQL 客户端指令。
     oracleFamily: upper.includes('ORACLE') || upper === 'DM' || upper.includes('DAMENG'),
     goBatchFamily:
-      upper.includes('SQLSERVER') || upper.includes('MSSQL') || upper.includes('SYBASE'),
+      upper.includes('SQLSERVER') || upper.includes('MSSQL') || upper.includes('SYBASE')
+      || ['AZURESQL', 'AZURESYNAPSE', 'BABELFISH'].includes(normalized),
   }
 }
 
@@ -379,7 +412,7 @@ export function splitSqlScript(
   //
   // SQL Server 必须排除掉：它有 `GO` 这个明确的批边界，兜底会把 `CREATE PROCEDURE … GO
   // DECLARE @msg …` 整段（含 `GO` 行）当成一条发给服务器，而 T-SQL 里没有 `GO` 语句。
-  const hasDelimiterDirective = dialect.mysqlFamily && /\bDELIMITER\b/i.test(src)
+  const hasDelimiterDirective = dialect.delimiterDirectives && /\bDELIMITER\b/i.test(src)
   if (!hasDelimiterDirective && !dialect.postgresFamily && !dialect.oracleFamily
     && !dialect.goBatchFamily
     && ROUTINE_HEADER.test(src) && /\bBEGIN\b/i.test(src)) {
@@ -411,8 +444,9 @@ export function splitSqlScript(
 /**
  * 逐字符状态机。
  *
- * **方言规则按家族开关，不取并集**（用例规范 §十三.1）：反引号只对 MySQL 系生效、
- * `[...]` 只对 SQL Server 系生效、dollar-quote 只对 PG 系生效、`q'..'` 只对 Oracle 系生效。
+ * **方言规则按独立开关启用，不取并集**（用例规范 §十三.1）：反引号只对显式声明的方言生效
+ * （MySQL 协议系、Manticore、IoTDB、Spark），`[...]` 只对 SQL Server 系、dollar-quote
+ * 只对 PG 系、`q'..'` 只对 Oracle 系生效。
  * 未知 dbType 落到通用档：只认 `;` / `--` / `/* *`+`/` / `'...'`（`''` 转义）/ `"..."`（`""` 转义）。
  */
 function scanSplit(
@@ -485,13 +519,14 @@ function scanSplit(
       const trimmed = line.trim()
       const nextLine = lineEnd < src.length ? lineEnd + 1 : lineEnd
 
-      if (dialect.mysqlFamily) {
+      if (dialect.delimiterDirectives || dialect.stripDelimiterDirectives) {
         const m = DELIMITER_DIRECTIVE.exec(line)
         if (m) {
-          // 指令行本身不属于任何语句：先把已累积内容作为一条刷出（正常脚本里这里是空的）
+          // 指令行本身不属于任何语句：先把已累积内容作为一条刷出（正常脚本里这里是空的）。
+          // SelectDB/Manticore 仅剥离客户端指令，不应用其分隔符，和后端保持一致。
           if (src.slice(rawStart, i).trim() !== '') push(i, '', -1, -1, i)
           directives.push({ start: i, end: i + line.length, delimiter: m[1] })
-          delimiter = m[1]
+          if (dialect.delimiterDirectives) delimiter = m[1]
           rawStart = nextLine
           i = nextLine
           lineStart = nextLine
@@ -671,7 +706,7 @@ function scanSplit(
     // 语句被判为"已开始"，等真正的 `BEGIN` 出现时 PL/SQL 块探测（只在语句首字符处做）
     // 已经错过时机 —— 块内分号照切，一个 PL/SQL 块被劈成两半（用例 ORACLE-003）。
     if (c === '-' && src[i + 1] === '-') { inLineComment = true; i += 2; continue }
-    if (dialect.mysqlFamily && c === '#') { inLineComment = true; i++; continue }
+    if (dialect.hashComments && c === '#') { inLineComment = true; i++; continue }
     if (c === '/' && src[i + 1] === '*') { blockCommentDepth = 1; i += 2; continue }
 
     // ── 纯净上下文 ──
@@ -737,14 +772,14 @@ function scanSplit(
     }
     if (c === '\'') {
       inSingle = true
-      // MySQL 系默认反斜杠转义；PG 仅 E'' 字符串启用
-      backslashInString = dialect.mysqlFamily
+      // MySQL 兼容方言按独立合同开启反斜杠转义；PG 仅 E'' 字符串启用。
+      backslashInString = dialect.backslashEscapes
         || (dialect.postgresFamily && /[Ee]/.test(src[i - 1] ?? '') && !isWordChar(src[i - 2] ?? ''))
       i++
       continue
     }
     if (c === '"') { inDouble = true; i++; continue }
-    if (dialect.mysqlFamily && c === '`') { inBacktick = true; i++; continue }
+    if (dialect.backtickIdentifiers && c === '`') { inBacktick = true; i++; continue }
     if (dialect.goBatchFamily && c === '[') { inBracket = true; i++; continue }
     // 语句正文里的替换变量：只在纯净状态命中，所以 `'&literal'` / `-- &comment` 不会误报。
     // statementIndex 先留 -1，扫完再按偏移归到各自语句（此刻语句还没 push）。

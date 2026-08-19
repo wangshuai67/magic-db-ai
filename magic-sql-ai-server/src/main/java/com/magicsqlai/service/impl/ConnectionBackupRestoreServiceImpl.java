@@ -1,11 +1,13 @@
 package com.magicsqlai.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.magicsqlai.common.BusinessException;
+import com.magicsqlai.driver.DriverKeyPolicy;
 import com.magicsqlai.entity.DataSource;
 import com.magicsqlai.entity.SshProfile;
 import com.magicsqlai.mapper.DataSourceMapper;
@@ -258,6 +260,11 @@ public class ConnectionBackupRestoreServiceImpl implements ConnectionBackupResto
                     DataSource entity = buildDataSource(node, name, sshProfileId);
                     entity.setId(existing.getId());
                     dataSourceMapper.updateById(entity);
+                    if (entity.getDriverKey() == null) {
+                        dataSourceMapper.update(null, new LambdaUpdateWrapper<DataSource>()
+                                .eq(DataSource::getId, existing.getId())
+                                .set(DataSource::getDriverKey, null));
+                    }
                     result.getDataSourceIdMap().put(sourceId, existing.getId());
                     result.setRestored(result.getRestored() + 1);
                     result.setDataSourcesUpdated(result.getDataSourcesUpdated() + 1);
@@ -308,7 +315,8 @@ public class ConnectionBackupRestoreServiceImpl implements ConnectionBackupResto
         entity.setPassword(passwordCrypto.encryptIfPresent(textOrNull(node, "password")));
         entity.setUrl(textOrNull(node, "url"));
         entity.setDriverClass(textOrNull(node, "driverClass"));
-        entity.setDriverKey(textOrNull(node, "driverKey"));
+        String driverKey = textOrNull(node, "driverKey");
+        entity.setDriverKey(DriverKeyPolicy.isApplicationClasspathOnly(driverKey) ? null : driverKey);
         entity.setProperties(textOrNull(node, "properties"));
         entity.setSshEnabled(sshEnabledOrNull(node));
         entity.setSshHost(textOrNull(node, "sshHost"));

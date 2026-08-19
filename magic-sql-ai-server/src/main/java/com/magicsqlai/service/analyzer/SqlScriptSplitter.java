@@ -52,6 +52,13 @@ public class SqlScriptSplitter {
         if (t.isEmpty()) return Collections.emptyList();
         String upper = (dbType == null ? "" : dbType).toUpperCase(Locale.ROOT);
 
+        if (stripsUnsupportedDelimiterDirectives(upper)) {
+            // SELECTDB/Manticore do not implement the mysql client DELIMITER protocol.
+            // Drop directive-only lines so they are never sent as SQL; remaining statements
+            // continue to use normal semicolon splitting.
+            t = stripDelimiterDirectiveLines(t);
+            if (t.isEmpty()) return Collections.emptyList();
+        }
         if (isMySqlDelimiterDialect(upper) && t.toUpperCase(Locale.ROOT).contains("DELIMITER")) {
             return splitMySqlByDelimiter(t);
         }
@@ -64,18 +71,47 @@ public class SqlScriptSplitter {
         return scanSplit(upper, t);
     }
 
+    private boolean stripsUnsupportedDelimiterDirectives(String upperDbType) {
+        return upperDbType.equals("SELECTDB") || upperDbType.equals("MANTICORE");
+    }
+
+    private String stripDelimiterDirectiveLines(String sql) {
+        StringBuilder cleaned = new StringBuilder();
+        for (String line : sql.split("\n", -1)) {
+            if (!DELIMITER_DIRECTIVE.matcher(line).matches()) {
+                if (cleaned.length() > 0) cleaned.append('\n');
+                cleaned.append(line);
+            }
+        }
+        return cleaned.toString().trim();
+    }
+
     /**
-     * DELIMITER 是 MySQL 客户端指令，MariaDB / TiDB / OceanBase（MySQL 模式）同样支持。
+     * DELIMITER 是客户端脚本指令，仅对确认支持存储过程脚本的 MySQL 兼容库启用。
+     * SelectDB（以及仅复用 MySQL 线协议的 Manticore）必须保持普通分号切分。
      */
     private boolean isMySqlDelimiterDialect(String upperDbType) {
         return upperDbType.contains("MYSQL") || upperDbType.contains("MARIADB")
-                || upperDbType.contains("TIDB") || upperDbType.contains("OCEANBASE");
+                || upperDbType.contains("TIDB") || upperDbType.contains("OCEANBASE")
+                || upperDbType.equals("GOLDENDB") || upperDbType.equals("TDSQL")
+                || upperDbType.equals("POLARDB") || upperDbType.equals("GREATSQL")
+                || upperDbType.equals("SINGLESTORE");
+    }
+
+    private boolean isMySqlStringEscapeDialect(String upperDbType) {
+        return isMySqlDelimiterDialect(upperDbType)
+                || upperDbType.equals("SELECTDB") || upperDbType.equals("MANTICORE");
     }
 
     private boolean isPostgresFamily(String upperDbType) {
         return upperDbType.contains("POSTGRES") || upperDbType.contains("OPENGAUSS")
                 || upperDbType.contains("GAUSS") || upperDbType.contains("KINGBASE")
-                || upperDbType.contains("COCKROACH");
+                || upperDbType.contains("COCKROACH") || upperDbType.equals("CLOUDBERRY")
+                || upperDbType.equals("KWDB") || upperDbType.equals("YUGABYTEDB")
+                || upperDbType.equals("ALLOYDB") || upperDbType.equals("HIGHGO")
+                || upperDbType.equals("VASTBASE");
+        // QuestDB intentionally stays on the generic scanner: PGWire compatibility
+        // does not imply complete PostgreSQL dollar-quote/routine semantics.
     }
 
     private boolean isOracleFamily(String upperDbType) {
@@ -151,7 +187,8 @@ public class SqlScriptSplitter {
     private List<String> scanSplit(String upperDbType, String sql) {
         boolean oracleFamily = isOracleFamily(upperDbType);
         boolean goDialect = isGoBatchDialect(upperDbType);
-        boolean backslashEscape = isMySqlDelimiterDialect(upperDbType);
+        boolean postgresFamily = isPostgresFamily(upperDbType);
+        boolean backslashEscape = isMySqlStringEscapeDialect(upperDbType);
 
         List<String> out = new ArrayList<>();
         StringBuilder buf = new StringBuilder();
@@ -255,7 +292,7 @@ public class SqlScriptSplitter {
                     if (ROUTINE_HEADER.matcher(line.substring(i)).find()) inPlsqlBlock = true;
                 }
 
-                String tag = readDollarQuoteTag(line, i);
+                String tag = postgresFamily ? readDollarQuoteTag(line, i) : null;
                 if (tag != null) {
                     dollarTag = tag;
                     buf.append(tag);

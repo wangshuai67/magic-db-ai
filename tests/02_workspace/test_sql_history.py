@@ -8,6 +8,23 @@ _HISTORY_FIELDS = (
 )
 
 
+def _parse_api_datetime(value):
+    """兼容 H2/Jackson 返回的非 3/6 位小数秒 ISO 时间。"""
+    text = str(value).strip().replace("Z", "+00:00")
+    head, dot, tail = text.partition(".")
+    if dot:
+        fraction = tail
+        suffix = ""
+        for marker in ("+", "-"):
+            index = fraction.find(marker)
+            if index > 0:
+                fraction, suffix = fraction[:index], fraction[index:]
+                break
+        if fraction.isdigit():
+            text = f"{head}.{fraction[:6].ljust(6, '0')}{suffix}"
+    return datetime.fromisoformat(text)
+
+
 def _assert_history_record(record):
     assert_fields(record, _HISTORY_FIELDS, "SQL历史记录")
     assert isinstance(record["id"], int), f"id 应为 int: {record['id']!r}"
@@ -69,9 +86,9 @@ def test_all():
         records = _assert_history_page(api_get("/api/sql/history/search", {
             "startTime": start_text, "endTime": end_text, "page": 1, "pageSize": 5,
         }))
-        start, end = datetime.fromisoformat(start_text), datetime.fromisoformat(end_text)
+        start, end = _parse_api_datetime(start_text), _parse_api_datetime(end_text)
         for item in records:
-            created = datetime.fromisoformat(str(item["createTime"]).replace("Z", "+00:00")).replace(tzinfo=None)
+            created = _parse_api_datetime(item["createTime"]).replace(tzinfo=None)
             assert start <= created <= end, f"createTime 超出过滤范围: {item['createTime']}"
         ok("历史搜索(日期)", f"命中 {len(records)} 条范围内记录")
     except Exception as exc:

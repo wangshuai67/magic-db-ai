@@ -79,6 +79,13 @@ vi.mock('../api/ssh-profile', () => ({
   sshProfileApi: { list: hoisted.sshProfileList }
 }))
 
+// 驱动前置检查与本测试无关，统一按「驱动已安装、非驱动类错误」处理
+vi.mock('../composables/useDriverInstallStatus', () => ({
+  findMissingDriverForDbType: vi.fn().mockResolvedValue(null),
+  invalidateDriverStatusCache: vi.fn(),
+  isDriverMissingError: vi.fn().mockResolvedValue(false)
+}))
+
 vi.mock('../api/nosql', () => ({ mongoTestConnection: vi.fn(), redisTestConnection: vi.fn() }))
 vi.mock('../modules/kafka/api', () => ({ kafkaTestConnection: vi.fn() }))
 vi.mock('../api/ai', () => ({ explainSql: hoisted.explainSql }))

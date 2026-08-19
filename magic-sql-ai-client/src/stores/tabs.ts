@@ -56,7 +56,14 @@ export interface KafkaTabInfo {
   groupId?: string
 }
 
-export type SqlTabMode = 'query' | 'script' | 'data' | 'meta' | 'ddl' | 'designer' | 'redis' | 'redisTool' | 'kafka'
+export interface VectorTabInfo {
+  title: string
+  collection: string
+  /** 向量维度；null 表示未知（空集合 / 版本差异），UI 不显示维度徽标 */
+  dimension?: number | null
+}
+
+export type SqlTabMode = 'query' | 'script' | 'data' | 'meta' | 'ddl' | 'designer' | 'redis' | 'redisTool' | 'kafka' | 'vector'
 
 export type { ExecutionMessage, QueryResultRun, SqlRunStatus }
 
@@ -112,6 +119,7 @@ export interface SqlTabState {
   designerInfo?: DesignerInfo
   redisToolInfo?: RedisToolInfo
   kafkaInfo?: KafkaTabInfo
+  vectorInfo?: VectorTabInfo
 
   createdAt: number
 }
@@ -153,6 +161,7 @@ interface PersistedTab {
   designerInfo?: DesignerInfo
   redisToolInfo?: RedisToolInfo
   kafkaInfo?: KafkaTabInfo
+  vectorInfo?: VectorTabInfo
   createdAt: number
 }
 
@@ -173,7 +182,7 @@ function emptyResult(): WorkbenchBrowserResult {
   return { breadcrumb: '', kind: 'grid', columns: [], rows: [] }
 }
 
-type CreateTabOpts = Partial<Pick<SqlTabState, 'sql' | 'mode' | 'connectionId' | 'database' | 'schemaName' | 'title' | 'metaInfo' | 'objectInfo' | 'designerInfo' | 'redisToolInfo' | 'kafkaInfo'>>
+type CreateTabOpts = Partial<Pick<SqlTabState, 'sql' | 'mode' | 'connectionId' | 'database' | 'schemaName' | 'title' | 'metaInfo' | 'objectInfo' | 'designerInfo' | 'redisToolInfo' | 'kafkaInfo' | 'vectorInfo'>>
 
 function defaultTab(overrides?: CreateTabOpts): SqlTabState {
   const id = `sql-tab-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`
@@ -211,6 +220,7 @@ function defaultTab(overrides?: CreateTabOpts): SqlTabState {
     designerInfo: overrides?.designerInfo,
     redisToolInfo: overrides?.redisToolInfo,
     kafkaInfo: overrides?.kafkaInfo,
+    vectorInfo: overrides?.vectorInfo,
     createdAt: Date.now()
   }
 }
@@ -312,20 +322,30 @@ export const useTabStore = defineStore('tabs', () => {
     if (tab) tab.sql = sql
   }
 
-  function updateTabResult(id: string, result: WorkbenchBrowserResult, resultSets?: WorkbenchBrowserResult[], executionMessages?: ExecutionMessage[]) {
+  function updateTabResult(id: string, result: WorkbenchBrowserResult, resultSets?: WorkbenchBrowserResult[], executionMessages?: ExecutionMessage[], runId?: string) {
     const idx = tabs.value.findIndex(t => t.id === id)
     if (idx < 0) return
     const tab = tabs.value[idx]
-    const resultRuns = tab.activeResultRunId
-      ? tab.resultRuns.map(run => run.id === tab.activeResultRunId
+    // runId 标出结果归属的运行。不传时沿用旧行为：写进当前活动运行。
+    // 「在新结果标签执行」途中用户切回旧结果标签时，活动运行 ≠ 本次执行的运行，
+    // 不写死归属会把新结果盖进旧运行，旧数据直接蒸发。
+    const targetRunId = runId ?? tab.activeResultRunId
+    const isForegroundRun = !targetRunId || targetRunId === tab.activeResultRunId
+    const resultRuns = targetRunId
+      ? tab.resultRuns.map(run => run.id === targetRunId
         ? {
             ...run,
             result,
             resultSets: resultSets ?? run.resultSets,
-            activeResultSetIndex: tab.activeResultSetIndex
+            activeResultSetIndex: isForegroundRun ? tab.activeResultSetIndex : (resultSets ? 0 : run.activeResultSetIndex)
           }
         : run)
       : tab.resultRuns
+    // 结果属于后台运行时只更新归档：用户正在看的旧结果（扁平字段）不能被替换。
+    if (!isForegroundRun) {
+      tabs.value[idx] = { ...tab, resultRuns }
+      return
+    }
     tabs.value[idx] = {
       ...tab,
       resultState: result,
@@ -655,6 +675,7 @@ export const useTabStore = defineStore('tabs', () => {
       designerInfo: tab.designerInfo,
       redisToolInfo: tab.redisToolInfo,
       kafkaInfo: tab.kafkaInfo,
+      vectorInfo: tab.vectorInfo,
       createdAt: tab.createdAt
     }
   }
@@ -737,6 +758,7 @@ export const useTabStore = defineStore('tabs', () => {
           designerInfo: pt.designerInfo,
           redisToolInfo: pt.redisToolInfo,
           kafkaInfo: pt.kafkaInfo,
+          vectorInfo: pt.vectorInfo,
           createdAt: pt.createdAt
         }
         tabs.value.push(tab)

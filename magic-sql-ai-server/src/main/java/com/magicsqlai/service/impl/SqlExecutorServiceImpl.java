@@ -1,5 +1,9 @@
 package com.magicsqlai.service.impl;
 
+import com.magicsqlai.capability.DatabaseCapabilityDialectFamily;
+import com.magicsqlai.capability.DatabaseCapabilityDto;
+import com.magicsqlai.capability.DatabaseCapabilityManifest;
+import com.magicsqlai.capability.DatabaseCapabilitySupport;
 import com.magicsqlai.common.BusinessException;
 import com.magicsqlai.common.DbContextSwitcher;
 import com.magicsqlai.config.DynamicDataSource;
@@ -94,6 +98,12 @@ public class SqlExecutorServiceImpl implements SqlExecutorService {
     private static final Pattern UPDATE_PATTERN = Pattern.compile("^\\s*UPDATE\\s+", Pattern.CASE_INSENSITIVE);
     private static final Pattern DELETE_PATTERN = Pattern.compile("^\\s*DELETE\\s+", Pattern.CASE_INSENSITIVE);
     private static final Pattern DDL_PATTERN = Pattern.compile("^\\s*(CREATE|ALTER|DROP|TRUNCATE)\\s+", Pattern.CASE_INSENSITIVE);
+    private static final Pattern ROUTINE_PATTERN = Pattern.compile(
+            "^\\s*(CALL|EXEC|EXECUTE)\\b", Pattern.CASE_INSENSITIVE);
+    private static final Pattern IOTDB_READ_COMMAND_PATTERN = Pattern.compile(
+            "^\\s*COUNT\\s+TIMESERIES\\b", Pattern.CASE_INSENSITIVE);
+    private static final Pattern MANTICORE_READ_CALL_PATTERN = Pattern.compile(
+            "^\\s*CALL\\s+PQ\\s*\\(", Pattern.CASE_INSENSITIVE);
 
     @Override
     public SqlResultVO execute(SqlExecuteDTO dto) {
@@ -107,8 +117,11 @@ public class SqlExecutorServiceImpl implements SqlExecutorService {
         String sql = dto.getSql().trim();
         String sqlType = detectSqlType(sql);
         String executionId = resolveExecutionId(dto);
+        List<String> statements = splitStatements(dataSource.getDbType(), sql);
+        enforceExecutionCapabilities(dataSource.getDbType(), statements, dto);
 
-        if (sqlSafetyConfig.isGuardEnabled()) {
+        if (sqlSafetyConfig.isGuardEnabled()
+                && !areVerifiedReadResultCommands(dataSource.getDbType(), statements)) {
             var safetyCheck = sqlSafetyGuardService.inspect(sql, dataSource.getDbType());
             if (!safetyCheck.isSafe()) {
                 throw new BusinessException(403, "[安全守卫] " + safetyCheck.getReason());
@@ -141,7 +154,6 @@ public class SqlExecutorServiceImpl implements SqlExecutorService {
                 switchSchema(jdbcTemplate, dataSource.getDbType(), context.schemaName());
             }
 
-            List<String> statements = splitStatements(dataSource.getDbType(), sql);
             boolean stopOnError = Boolean.TRUE.equals(dto.getStopOnError());
             boolean transactional = shouldUseTransaction(dto);
             BatchExecutionStats stats = executeBatch(jdbcTemplate, dto, statements, stopOnError, transactional, options);
@@ -249,6 +261,7 @@ public class SqlExecutorServiceImpl implements SqlExecutorService {
         if (dataSource == null) {
             throw new BusinessException("Data source not found");
         }
+        enforceQueryCapability(dataSource.getDbType());
 
         if (sqlSafetyConfig.isGuardEnabled()) {
             var safetyCheck = sqlSafetyGuardService.inspect(sql, dataSource.getDbType());
@@ -432,6 +445,7 @@ public class SqlExecutorServiceImpl implements SqlExecutorService {
     private DataSource requireResultQueryDataSource(ResultQueryDTO dto) {
         DataSource dataSource = dataSourceMapper.selectById(dto.getDataSourceId());
         if (dataSource == null) throw new BusinessException("Data source not found");
+        enforceQueryCapability(dataSource.getDbType());
         return dataSource;
     }
 
@@ -761,6 +775,7 @@ public class SqlExecutorServiceImpl implements SqlExecutorService {
         if (dataSource == null) {
             throw new BusinessException("Data source not found");
         }
+        enforceQueryCapability(dataSource.getDbType());
 
         if (sqlSafetyConfig.isGuardEnabled()) {
             var safetyCheck = sqlSafetyGuardService.inspect(sql, dataSource.getDbType());
@@ -939,9 +954,30 @@ public class SqlExecutorServiceImpl implements SqlExecutorService {
                     item.setMessage(count > 0 ? "影响 " + count + " 行" : "执行成功");
                     totalUpdateCount += count;
                 } else {
-                    executeUpdate(jdbcTemplate, s, options);
-                    item.setSuccess(true);
-                    item.setMessage("执行成功");
+                    StatementExecutionResult execution = executeUnknownStatement(
+                            jdbcTemplate, s, resolvePageLimit(dto), options);
+                    if (execution.queryResult() != null) {
+                        QueryExecutionResult qr = execution.queryResult();
+                        item.setSqlType("QUERY");
+                        item.setColumns(qr.columns());
+                        item.setData(qr.data());
+                        item.setRowCount(qr.data().size());
+                        item.setTruncated(qr.truncated());
+                        item.setMaxRows(qr.maxRows());
+                        item.setSuccess(true);
+                        item.setMessage(qr.truncated() ? "返回前 " + qr.maxRows() + " 行" : "共 " + qr.data().size() + " 行");
+                        totalRowCount += qr.data().size();
+                        if (qr.truncated()) anyTruncated = true;
+                    } else {
+                        if (execution.updateCount() > 0) {
+                            item.setUpdateCount(execution.updateCount());
+                            totalUpdateCount += execution.updateCount();
+                        }
+                        item.setSuccess(true);
+                        item.setMessage(execution.updateCount() > 0
+                                ? "影响 " + execution.updateCount() + " 行"
+                                : "执行成功");
+                    }
                 }
             } catch (Exception e) {
                 item.setSuccess(false);
@@ -971,6 +1007,49 @@ public class SqlExecutorServiceImpl implements SqlExecutorService {
         }
         return new BatchExecutionStats(
                 batchItems, totalRowCount, totalUpdateCount, anyTruncated, hasErrors, firstError, stoppedByCancel);
+    }
+
+    /**
+     * 执行无法仅凭首关键字判断结果形态的语句。IoTDB COUNT TIMESERIES、Spark SET、
+     * Manticore CALL 等都可能由 {@link Statement#execute(String)} 返回 ResultSet；不能把它们
+     * 当成 update 执行后丢弃结果。
+     */
+    private static StatementExecutionResult executeUnknownStatement(
+            JdbcTemplate jdbcTemplate, String sql, int maxRows, ExecutionOptions options) {
+        StatementExecutionResult result = jdbcTemplate.execute((java.sql.Connection con) -> {
+            try (Statement stmt = con.createStatement()) {
+                stmt.setMaxRows(maxRows + 1);
+                tuneStatement(stmt, options);
+                boolean hasResultSet = stmt.execute(sql);
+                if (!hasResultSet) {
+                    int count = stmt.getUpdateCount();
+                    return new StatementExecutionResult(null, count < 0 ? 0 : count);
+                }
+                try (ResultSet rs = stmt.getResultSet()) {
+                    ResultSetMetaData metaData = rs.getMetaData();
+                    int columnCount = metaData.getColumnCount();
+                    List<String> columns = buildColumnKeys(metaData);
+                    List<Map<String, Object>> rows = new ArrayList<>();
+                    boolean truncated = false;
+                    while (rs.next()) {
+                        if (rows.size() >= maxRows) {
+                            truncated = true;
+                            break;
+                        }
+                        Map<String, Object> row = new LinkedHashMap<>();
+                        for (int i = 1; i <= columnCount; i++) {
+                            row.put(columns.get(i - 1), safeColumnValue(rs, i));
+                        }
+                        rows.add(row);
+                    }
+                    return new StatementExecutionResult(
+                            new QueryExecutionResult(columns, rows, truncated, maxRows), 0);
+                }
+            } finally {
+                untuneStatement(options);
+            }
+        });
+        return result != null ? result : new StatementExecutionResult(null, 0);
     }
 
     /**
@@ -1021,6 +1100,89 @@ public class SqlExecutorServiceImpl implements SqlExecutorService {
             return "DDL";
         }
         return "OTHER";
+    }
+
+    private void enforceExecutionCapabilities(String dbType, List<String> statements, SqlExecuteDTO dto) {
+        DatabaseCapabilityDto capability = DatabaseCapabilityManifest.resolve(dbType);
+        if (!capability.knownType()) {
+            throw new BusinessException(422, "[能力清单] 未知数据库类型，拒绝执行 SQL: " + dbType);
+        }
+        if (Boolean.TRUE.equals(dto.getTransactional())) {
+            enforceCapability(dbType, "事务执行", capability.features().transactions());
+        }
+        for (String statement : statements) {
+            String sql = statement == null ? "" : statement.trim();
+            if (sql.isEmpty()) {
+                continue;
+            }
+            String kind = detectSqlType(sql);
+            switch (kind) {
+                case "QUERY" -> enforceQueryCapability(dbType);
+                case "DDL" -> enforceCapability(dbType, "DDL", capability.features().ddl());
+                case "INSERT", "UPDATE", "DELETE" -> enforceCapability(
+                        dbType, "表数据编辑", capability.features().tableDataEdit());
+                default -> enforceOtherStatementCapability(dbType, sql, capability);
+            }
+        }
+    }
+
+    private void enforceQueryCapability(String dbType) {
+        DatabaseCapabilityDto capability = DatabaseCapabilityManifest.resolve(dbType);
+        if (!capability.knownType()) {
+            throw new BusinessException(422, "[能力清单] 未知数据库类型，拒绝执行查询: " + dbType);
+        }
+        if (capability.dialectFamily() == DatabaseCapabilityDialectFamily.NOSQL) {
+            throw new BusinessException(422, "[能力清单] " + capability.displayName() + " 不支持 SQL 查询");
+        }
+    }
+
+    private void enforceOtherStatementCapability(String dbType, String sql, DatabaseCapabilityDto capability) {
+        String normalized = LEADING_COMMENTS.matcher(sql).replaceFirst("");
+        if (isVerifiedReadResultCommand(capability.databaseType(), normalized)) {
+            enforceQueryCapability(dbType);
+            return;
+        }
+        if (ROUTINE_PATTERN.matcher(normalized).find()) {
+            enforceCapability(dbType, "存储过程执行", capability.features().routineExecution());
+            return;
+        }
+        var inspection = sqlSafetyGuardService.inspect(sql, dbType);
+        if (inspection.isReadOnly()) {
+            enforceQueryCapability(dbType);
+            return;
+        }
+        if (!capability.features().tableDataEdit().supported()) {
+            throw unsupportedCapability(dbType, "未识别的非只读 SQL", capability.features().tableDataEdit());
+        }
+    }
+
+    private boolean areVerifiedReadResultCommands(String dbType, List<String> statements) {
+        DatabaseCapabilityDto capability = DatabaseCapabilityManifest.resolve(dbType);
+        return capability.knownType()
+                && statements != null
+                && !statements.isEmpty()
+                && statements.stream()
+                .map(statement -> statement == null ? "" : LEADING_COMMENTS.matcher(statement).replaceFirst(""))
+                .allMatch(statement -> !statement.isBlank()
+                        && isVerifiedReadResultCommand(capability.databaseType(), statement));
+    }
+
+    private boolean isVerifiedReadResultCommand(String databaseType, String sql) {
+        return ("IOTDB".equals(databaseType) && IOTDB_READ_COMMAND_PATTERN.matcher(sql).find())
+                || ("MANTICORE".equals(databaseType) && MANTICORE_READ_CALL_PATTERN.matcher(sql).find());
+    }
+
+    private void enforceCapability(String dbType, String operation, DatabaseCapabilitySupport support) {
+        if (!support.supported()) {
+            throw unsupportedCapability(dbType, operation, support);
+        }
+    }
+
+    private BusinessException unsupportedCapability(String dbType, String operation,
+                                                    DatabaseCapabilitySupport support) {
+        DatabaseCapabilityDto capability = DatabaseCapabilityManifest.resolve(dbType);
+        return new BusinessException(422, "[能力清单] " + capability.displayName() + " 不支持" + operation
+                + ": " + support.reason());
     }
 
     private List<SqlBatchItemVO> executeScript(JdbcTemplate jdbcTemplate, String dbType, String sql) {
@@ -1557,13 +1719,33 @@ public class SqlExecutorServiceImpl implements SqlExecutorService {
             return injectAfterLeadingSelect(baseSql, "SKIP " + offset + " FIRST " + limit);
         }
         if ("HIVE".equals(upper)) {
-            // Hive 支持 LIMIT n，但不支持 OFFSET 子句
+            // Hive SQL 支持 LIMIT n，但不支持通用 OFFSET 子句。
             if (offset > 0) {
                 throw new BusinessException("Hive 不支持 OFFSET 分页，仅支持首页（OFFSET=0）的 LIMIT 查询");
             }
             return baseSql + " LIMIT " + limit;
         }
-        // MySQL/PostgreSQL/SQLite/ClickHouse 等已验证支持 LIMIT ... OFFSET；
+        if ("SPARK".equals(upper)) {
+            // Spark SQL uses LIMIT count OFFSET offset.
+            return baseSql + " LIMIT " + limit + " OFFSET " + offset;
+        }
+        if ("QUESTDB".equals(upper)) {
+            // QuestDB uses LIMIT for both bounds: LIMIT m,n returns the range (m,n].
+            return offset <= 0
+                    ? baseSql + " LIMIT " + limit
+                    : baseSql + " LIMIT " + offset + ", " + ((long) offset + limit);
+        }
+        if ("MANTICORE".equals(upper)) {
+            // Manticore's SQL dialect supports MySQL's LIMIT offset,count form,
+            // but not the LIMIT count OFFSET offset spelling.
+            return baseSql + " LIMIT " + offset + ", " + limit;
+        }
+        if ("TRINO".equals(upper)) {
+            return offset <= 0
+                    ? baseSql + " LIMIT " + limit
+                    : baseSql + " OFFSET " + offset + " ROWS LIMIT " + limit;
+        }
+        // MySQL/PostgreSQL/SQLite/ClickHouse/IoTDB 等已验证支持 LIMIT ... OFFSET；
         // 未逐一验证的类型暂沿用该语法，如某方言不支持需在此显式增加分支
         return baseSql + " LIMIT " + limit + " OFFSET " + offset;
     }
@@ -2035,6 +2217,9 @@ public class SqlExecutorServiceImpl implements SqlExecutorService {
     ) {
     }
 
+    private record StatementExecutionResult(QueryExecutionResult queryResult, int updateCount) {
+    }
+
     static ExecutionContext resolveExecutionContext(
             DbTypeEnum dbEnum,
             String databaseName,
@@ -2051,7 +2236,8 @@ public class SqlExecutorServiceImpl implements SqlExecutorService {
                 // PostgreSQL-style workspaces may send the selected schema in both fields.
                 // In that case, keep the data source's original database instead of reconnecting
                 // to a database whose name is actually a schema.
-                if (targetDatabase != null && targetDatabase.equals(targetSchema)) {
+                if (dbEnum != DbTypeEnum.TRINO
+                        && targetDatabase != null && targetDatabase.equals(targetSchema)) {
                     targetDatabase = null;
                 }
             }
@@ -2113,6 +2299,8 @@ public class SqlExecutorServiceImpl implements SqlExecutorService {
         if (dataSource == null) {
             throw new BusinessException("数据源不存在");
         }
+        enforceCapability(dataSource.getDbType(), "EXPLAIN",
+                DatabaseCapabilityManifest.resolve(dataSource.getDbType()).features().explain());
         String sql = dto.getSql().trim();
         if (sql.isEmpty()) {
             throw new BusinessException("SQL 不能为空");

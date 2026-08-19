@@ -282,6 +282,42 @@ describe('parseJdbcUrl - Kafka / BigQuery / Presto', () => {
     expect(r.bigQueryDataset).toBe('ds1')
   })
 
+  it('BigQuery 大小写不敏感地解析 ADC 认证', () => {
+    const r = parseJdbcUrl(
+      'jdbc:bigquery://https://www.googleapis.com/bigquery/v2:443;projectid=adc-proj;defaultdataset=analytics;oauthtype=3'
+    )!
+    expect(r.databaseName).toBe('adc-proj')
+    expect(r.bigQueryDataset).toBe('analytics')
+    expect(r.bigQueryAuthMode).toBe('adc')
+    expect(r.extraParams).toBeUndefined()
+  })
+
+  it('BigQuery 解析 service account Windows 私钥路径，不误判为 raw key', () => {
+    const r = parseJdbcUrl(
+      'jdbc:bigquery://https://www.googleapis.com/bigquery/v2:443;ProjectId=svc-proj;OAuthType=0;OAuthPvtKeyPath=C:\\keys\\service-account.json'
+    )!
+    expect(r.bigQueryAuthMode).toBe('service-account')
+    expect(r.bigQueryServiceAccountKeyPath).toBe('C:\\keys\\service-account.json')
+    expect(r.extraParams).toBeUndefined()
+  })
+
+  it('BigQuery 未知属性按原顺序保留到 extraParams', () => {
+    const r = parseJdbcUrl(
+      'jdbc:bigquery://https://www.googleapis.com/bigquery/v2:443;ProjectId=my-proj;CustomFlag=one;MixedCase=value;NoValue'
+    )!
+    expect(r.databaseName).toBe('my-proj')
+    expect(r.extraParams).toBe('CustomFlag=one;MixedCase=value;NoValue')
+  })
+
+  it('BigQuery 兼容旧 endpoint 后的分号属性', () => {
+    const r = parseJdbcUrl(
+      'jdbc:bigquery://https://www.googleapis.com:443;ProjectId=legacy-proj;DefaultDataset=legacy_ds;OAuthType=3'
+    )!
+    expect(r.databaseName).toBe('legacy-proj')
+    expect(r.bigQueryDataset).toBe('legacy_ds')
+    expect(r.bigQueryAuthMode).toBe('adc')
+  })
+
   it('Presto catalog/schema', () => {
     const r = parseJdbcUrl('jdbc:presto://h:8080/hive/default')!
     expect(r.dbType).toBe('Presto')
@@ -289,8 +325,8 @@ describe('parseJdbcUrl - Kafka / BigQuery / Presto', () => {
     expect(r.schema).toBe('default')
   })
 
-  it('Trino 别名', () => {
-    expect(parseJdbcUrl('jdbc:trino://h:8080/hive')!.dbType).toBe('Presto')
+  it('Trino 使用独立数据库类型', () => {
+    expect(parseJdbcUrl('jdbc:trino://h:8080/hive')!.dbType).toBe('Trino')
   })
 })
 
@@ -303,11 +339,8 @@ describe('parseJdbcUrl - 其它类型', () => {
     expect(parseJdbcUrl('jdbc:es://h:9200')!.dbType).toBe('Elasticsearch')
   })
 
-  it('未知 jdbc 子协议返回空 dbType 但仍解析 host/port', () => {
-    const r = parseJdbcUrl('jdbc:unknowndb://h:1234/db')!
-    expect(r.dbType).toBe('')
-    expect(r.host).toBe('h')
-    expect(r.port).toBe(1234)
+  it('未知 jdbc 子协议直接拒绝，禁止上层按默认数据库保存', () => {
+    expect(parseJdbcUrl('jdbc:unknowndb://h:1234/db')).toBeNull()
   })
 })
 

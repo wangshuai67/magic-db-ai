@@ -203,6 +203,12 @@
 ; 模板设为"升级=注册表原目录 / 首装=%LOCALAPPDATA%\Programs\MagicDB Studio"）。
 ; ----------------------------------------------------------------------------
 !macro customInit
+  ; Preserve an explicit /D selected by the caller. The template has already copied it to $INSTDIR.
+  ${StdUtils.GetParameter} $R0 "D" ""
+  ${If} $R0 != ""
+    Goto done
+  ${EndIf}
+
   ; 1) Preserve a previous install path, but repair legacy drive-relative values such as D:folder.
   ClearErrors
   ReadRegStr $R0 HKCU "${INSTALL_REGISTRY_KEY}" "InstallLocation"

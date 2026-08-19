@@ -15,8 +15,9 @@ spring:
 
   servlet:
     multipart:
-      max-file-size: ${SPRING_SERVLET_MULTIPART_MAX_FILE_SIZE:64MB}
-      max-request-size: ${SPRING_SERVLET_MULTIPART_MAX_REQUEST_SIZE:64MB}
+      # Snowflake's locked offline pack exceeds 64 MiB; importer still enforces a 128 MiB hard cap.
+      max-file-size: ${SPRING_SERVLET_MULTIPART_MAX_FILE_SIZE:128MB}
+      max-request-size: ${SPRING_SERVLET_MULTIPART_MAX_REQUEST_SIZE:130MB}
 
   # H2 Database (for metadata storage)
   datasource:
@@ -182,7 +183,24 @@ app:
     dir: ${MAGIC_SQL_AI_BACKUP_DIR:${BACKUP_DIR:./backups}}
   drivers:
     dir: ${MAGIC_SQL_AI_DRIVER_DIR:${DRIVER_CENTER_DIR:./drivers}}
+    repositories:
+      # CNB 仅配置匿名只读 URL；默认空表示跳过，不读取任何发布凭据。
+      cnb-url: ${CNB_MAVEN_REPO_URL:}
+      aliyun-url: ${DRIVER_MAVEN_ALIYUN_URL:}
+      central-url: ${DRIVER_MAVEN_CENTRAL_URL:}
+    # 兼容旧版逗号配置；Resolver 仅识别其中的 Aliyun 与 Central，不接受任意附加源。
     maven-repositories: ${DRIVER_CENTER_MAVEN_REPOSITORIES:https://repo1.maven.org/maven2,https://maven.aliyun.com/repository/public}
+    timeouts:
+      connect: ${DRIVER_MAVEN_CONNECT_TIMEOUT:20s}
+      request: ${DRIVER_MAVEN_REQUEST_TIMEOUT:60s}
+    breaker:
+      failure-threshold: ${DRIVER_MAVEN_BREAKER_THRESHOLD:3}
+      open-duration: ${DRIVER_MAVEN_BREAKER_OPEN_DURATION:60s}
+    validation:
+      # Snowflake JDBC 3.19.0 (shaded fat jar) contains 33,949 entries and is the largest locked
+      # artifact; Hive JDBC 4.1.0 standalone has 27,595. Keep the limit narrowly above the largest.
+      max-entries-per-jar: ${DRIVER_JAR_MAX_ENTRIES:35000}
+      max-uncompressed-bytes-per-jar: ${DRIVER_JAR_MAX_UNCOMPRESSED_BYTES:536870912}
   ai:
     prompt:
       generate-sql-system: ${AI_PROMPT_GENERATE_SQL_SYSTEM:你是一个严谨的SQL专家。只返回可执行SQL，不要返回与SQL无关的文本。}

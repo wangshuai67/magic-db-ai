@@ -31,6 +31,7 @@ import { detectJreArch, detectJreOs } from '../../electron/jreArch.cjs'
 const execFileAsync = promisify(execFile)
 const repoRoot = path.resolve(import.meta.dirname, '..', '..')
 const distDir = path.join(repoRoot, 'dist-electron')
+const appPackage = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'))
 const allowUnsigned = process.argv.includes('--allow-unsigned')
 
 const findings = []
@@ -296,9 +297,9 @@ async function main() {
   // DMG 命名必须与官网下载链接一致，否则发布后链接 404。
   const dmgs = fs.readdirSync(distDir).filter((name) => name.endsWith('.dmg'))
   for (const arch of macDirs.map(inferArchFromDirName).filter(Boolean)) {
-    const expected = dmgs.find((name) => name.endsWith(`-${arch}.dmg`))
-    if (expected) record('PASS', 'dmg naming', `${arch} 产物`, expected)
-    else record('FAIL', 'dmg naming', `${arch} 产物`, `找不到以 -${arch}.dmg 结尾的产物`)
+    const expected = `Magic-DB-AI-${appPackage.version}-${arch}.dmg`
+    if (dmgs.includes(expected)) record('PASS', 'dmg naming', `${arch} 产物`, expected)
+    else record('FAIL', 'dmg naming', `${arch} 产物`, `找不到当前版本产物 ${expected}`)
   }
   for (const name of dmgs) {
     if (/\s/.test(name)) {

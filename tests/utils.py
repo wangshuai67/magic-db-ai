@@ -5,6 +5,7 @@ import re
 import json
 import socket
 import logging
+import time
 import requests
 from datetime import datetime
 from .config import BASE_URL, TIMEOUT
@@ -203,6 +204,20 @@ def api_post(path, body=None, expect_code=200, timeout=None, params=None):
     r = requests.post(url, json=body, params=params, timeout=timeout or TIMEOUT)
     _log_res("POST", url, r)
     return _check(r, expect_code, url=url, req_body=body, params=params)
+
+
+def api_post_ai(path, body=None, expect_code=200, timeout=None, params=None,
+                attempts=6, retry_delay=2.0, max_retry_delay=8.0):
+    """仅对外部模型偶发空响应做有限重试，退避封顶以兼顾稳定性和测试时长。"""
+    attempts = max(1, int(attempts))
+    for attempt in range(1, attempts + 1):
+        try:
+            return api_post(path, body, expect_code, timeout, params)
+        except Exception as exc:
+            if "模型未返回有效内容" not in str(exc) or attempt == attempts:
+                raise
+            delay = min(max_retry_delay, retry_delay * (2 ** (attempt - 1)))
+            time.sleep(delay)
 
 
 def api_put(path, body=None, expect_code=200, timeout=None):

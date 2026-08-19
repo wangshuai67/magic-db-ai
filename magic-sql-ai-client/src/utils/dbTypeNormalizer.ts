@@ -39,6 +39,25 @@ const DB_TYPE_ALIASES: Record<string, string> = {
   'PGSQL': 'POSTGRESQL',
   'DAMENG': 'DM',
   'XUGU': 'XUGUDB',
+  'APACHEIOTDB': 'IOTDB',
+  'APACHECLOUDBERRY': 'CLOUDBERRY',
+  'MANTICORESEARCH': 'MANTICORE',
+  'APACHESPARK': 'SPARK',
+  'NEO4JJDBC': 'NEO4J',
+  'ORIENT': 'ORIENTDB',
+  'ORIENTDBJDBC': 'ORIENTDB',
+  'PERCONASERVER': 'PERCONA',
+  'PERCONASERVERFORMYSQL': 'PERCONA',
+  'AMAZONAURORAMYSQL': 'AURORAMYSQL',
+  'AMAZONAURORAPOSTGRESQL': 'AURORAPOSTGRESQL',
+  'AZURESQLDATABASE': 'AZURESQL',
+  'AZURESYNAPSEANALYTICS': 'AZURESYNAPSE',
+  'ORACLEAUTONOMOUSDATABASE': 'ORACLEAUTONOMOUS',
+  'EDBPOSTGRES': 'EDB',
+  'EDBPOSTGRESADVANCEDSERVER': 'EDB',
+  'APACHEKYUUBI': 'KYUUBI',
+  'STARBURSTENTERPRISE': 'STARBURST',
+  'BABELFISHFORAURORAPOSTGRESQL': 'BABELFISH',
 }
 
 /**
@@ -96,7 +115,11 @@ export function isDbTypeIn(dbType?: string | null, targets?: (string | null)[]):
  */
 
 export function isMySQLFamily(dbType?: string | null): boolean {
-  return isDbTypeIn(dbType, ['MYSQL', 'MARIADB', 'OCEANBASE', 'TIDB', 'DORIS', 'STARROCKS'])
+  return isDbTypeIn(dbType, [
+    'MYSQL', 'MARIADB', 'OCEANBASE', 'TIDB', 'DORIS', 'STARROCKS', 'SELECTDB',
+    'GOLDENDB', 'TDSQL', 'POLARDB', 'GREATSQL', 'SINGLESTORE',
+    'PERCONA', 'MATRIXONE', 'GREPTIMEDB', 'AURORA_MYSQL',
+  ])
 }
 
 export function isPostgreSQLFamily(dbType?: string | null): boolean {
@@ -104,16 +127,25 @@ export function isPostgreSQLFamily(dbType?: string | null): boolean {
     'POSTGRESQL', 'POSTGRES', 'PGSQL',
     'GREENPLUM', 'OPENGAUSS', 'GAUSSDB',
     'KINGBASE', 'KINGBASEES', 'KINGBASE_ES',
-    'SUNDB', 'COCKROACHDB', 'REDSHIFT', 'DUCKDB'
+    'SUNDB', 'COCKROACHDB', 'REDSHIFT', 'DUCKDB', 'CLOUDBERRY', 'KWDB',
+    'YUGABYTEDB', 'ALLOYDB', 'HIGHGO', 'VASTBASE',
+    'TIMESCALEDB', 'EDB', 'NEON', 'SUPABASE',
+    'RISINGWAVE', 'MATERIALIZE', 'CRATEDB', 'AURORA_POSTGRESQL',
   ])
 }
 
 export function isOracleFamily(dbType?: string | null): boolean {
-  return isDbTypeIn(dbType, ['ORACLE', 'OCEANBASEORACLE', 'OCEANBASE_ORACLE', 'DM', 'DAMENG'])
+  return isDbTypeIn(dbType, [
+    'ORACLE', 'OCEANBASEORACLE', 'OCEANBASE_ORACLE', 'DM', 'DAMENG', 'ORACLE_AUTONOMOUS',
+  ])
 }
 
+/** Sybase ASE speaks T-SQL through jTDS, so it shares SQL Server's bracket identifiers. */
 export function isSQLServerFamily(dbType?: string | null): boolean {
-  return isDbTypeIn(dbType, ['SQLSERVER', 'SQL_SERVER', 'SQL SERVER', 'MSSQL'])
+  return isDbTypeIn(dbType, [
+    'SQLSERVER', 'SQL_SERVER', 'SQL SERVER', 'MSSQL', 'SYBASE',
+    'AZURE_SQL', 'AZURE_SYNAPSE', 'BABELFISH',
+  ])
 }
 
 /**
@@ -121,15 +153,25 @@ export function isSQLServerFamily(dbType?: string | null): boolean {
  * Oracle/DB2/DM 等数据库默认将未引号标识符存储为 UPPERCASE
  */
 export function needsUpperCaseIdentifier(dbType?: string | null): boolean {
-  return isDbTypeIn(dbType, ['ORACLE', 'DM', 'DAMENG', 'DB2', 'H2', 'OCEANBASEORACLE', 'XUGUDB', 'XUGU'])
+  return isDbTypeIn(dbType, [
+    'ORACLE', 'DM', 'DAMENG', 'DB2', 'H2', 'OCEANBASEORACLE', 'XUGUDB', 'XUGU',
+    'SNOWFLAKE', 'SAPHANA', 'SAP_HANA', 'FIREBIRD', 'TERADATA', 'EXASOL',
+    'ORACLE_AUTONOMOUS',
+  ])
 }
 
 /**
- * 检查数据库类型是否使用双引号
+ * 检查数据库类型是否使用双引号。QuestDB 只共享 PostgreSQL 的标识符规则，
+ * 不加入完整 PostgreSQL 语法家族；Trino 同样使用 ANSI 双引号。
  */
 export function usesDoubleQuotes(dbType?: string | null): boolean {
   return isPostgreSQLFamily(dbType) || isOracleFamily(dbType) ||
-         isDbTypeIn(dbType, ['DB2', 'H2', 'BIGQUERY', 'SQLITE', 'GBASE8S', 'INFORMIX', 'XUGUDB'])
+         isDbTypeIn(dbType, [
+           'DB2', 'H2', 'BIGQUERY', 'SQLITE', 'GBASE8S', 'INFORMIX', 'XUGUDB',
+           'QUESTDB', 'TRINO', 'SNOWFLAKE', 'SAPHANA', 'SAP_HANA', 'FIREBIRD',
+           'VERTICA', 'TERADATA', 'EXASOL',
+           'STARBURST', 'SCYLLADB',
+         ])
 }
 
 /**

@@ -215,4 +215,26 @@ describe('ConnectionsView 消费 ?connectionId= 自动打开编辑弹窗', () =>
     expect(wrapper.find('.conn-dialog').text()).toContain('Greenplum')
   })
 
+  it('uses /db-types name↔displayName mapping when datasource stores enum name', async () => {
+    routeMock.query = { connectionId: '19' }
+    hoisted.fetchDataSourcesMock.mockResolvedValue([{
+      id: 19,
+      name: 'search-node',
+      dbType: 'MANTICORE',
+      host: 'search.internal',
+      port: 9306,
+      databaseName: '',
+      username: ''
+    }])
+    hoisted.getDbTypesMock.mockResolvedValue([
+      { name: 'MANTICORE', displayName: 'Manticore Search', driverClass: 'com.mysql.cj.jdbc.Driver' }
+    ])
+
+    const wrapper = mountTracked()
+    await flushPromises()
+
+    expect(wrapper.find('.conn-dialog').exists()).toBe(true)
+    expect(wrapper.find('.dlg-hd-sub').text()).toContain('Manticore Search')
+  })
+
 })

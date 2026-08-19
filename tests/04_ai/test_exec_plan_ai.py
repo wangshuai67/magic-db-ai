@@ -1,6 +1,6 @@
 """执行计划 AI 解读（AI-TASK-041）"""
 from tests.config import *
-from tests.utils import api_post, ok, fail, skip, run_module, get_module_name
+from tests.utils import api_post, api_post_ai, ok, fail, skip, run_module, get_module_name
 
 
 def test_all():
@@ -14,7 +14,7 @@ def test_all():
             "1  | SIMPLE      | users | ALL  | NULL          | NULL| NULL    | NULL| 100000 | Using where; Using filesort\n\n"
             "请用中文解读此执行计划，指出性能瓶颈和优化方向。"
         )
-        data = api_post("/api/ai/explain-sql", {"sql": prompt}, timeout=60)
+        data = api_post_ai("/api/ai/explain-sql", {"sql": prompt}, timeout=60)
         result = data.get("data", "")
         assert result, "AI 执行计划解读返回空结果"
         ok("AI 执行计划解读", f"结果长度={len(result)}")
@@ -33,7 +33,7 @@ def test_all():
             "1  | SIMPLE      | orders | ref  | idx_user_id   | idx_user_id| 4       | const | 50   | Using where\n\n"
             "请解读此执行计划，分析索引使用是否合理。"
         )
-        data = api_post("/api/ai/explain-sql", {"sql": prompt}, timeout=60)
+        data = api_post_ai("/api/ai/explain-sql", {"sql": prompt}, timeout=60)
         result = data.get("data", "")
         assert result, "AI 执行计划解读返回空结果"
         ok("AI 执行计划解读(索引)", f"结果长度={len(result)}")

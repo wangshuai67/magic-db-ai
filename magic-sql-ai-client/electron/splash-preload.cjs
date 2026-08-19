@@ -10,5 +10,6 @@ contextBridge.exposeInMainWorld('startupSplash', {
   openLogDir: () => ipcRenderer.invoke('startup:openLogDir'),
   openInstallDir: () => ipcRenderer.invoke('startup:openInstallDir'),
   retry: () => ipcRenderer.invoke('startup:retry'),
+  resetLocalData: () => ipcRenderer.invoke('startup:resetLocalData'),
   exit: () => ipcRenderer.invoke('startup:exit'),
 })

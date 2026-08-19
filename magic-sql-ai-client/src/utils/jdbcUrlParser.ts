@@ -39,6 +39,12 @@ export interface ParsedJdbc {
   kafkaBootstrapServers?: string
   /** BigQuery 默认 dataset */
   bigQueryDataset?: string
+  /** BigQuery 认证模式 */
+  bigQueryAuthMode?: 'adc' | 'service-account'
+  /** BigQuery 服务账号私钥文件路径 */
+  bigQueryServiceAccountKeyPath?: string
+  /** JDBC 子协议无法唯一确定厂商时的候选类型 */
+  ambiguousDbTypes?: string[]
   ssl?: boolean
 }
 
@@ -68,10 +74,14 @@ const SUB_PROTOCOL_MAP: Record<string, string> = {
   hive2: 'Hive',
   hive: 'Hive',
   mongodb: 'MongoDB',
+  neo4j: 'Neo4j',
+  orient: 'OrientDB',
   presto: 'Presto',
-  trino: 'Presto',
+  trino: 'Trino',
   redshift: 'Redshift',
   snowflake: 'Snowflake',
+  iotdb: 'Apache IoTDB',
+  kaiwudb: 'KWDB',
   'taos-rs': 'TDengine',
   taos: 'TDengine',
   es: 'Elasticsearch',
@@ -96,10 +106,17 @@ const SUB_PROTOCOL_MAP: Record<string, string> = {
 
 /** 同一子协议下可能的其它 dbType，仅用于 UI 提示，不影响解析结果 */
 export const SUB_PROTOCOL_AMBIGUOUS: Record<string, string[]> = {
-  mysql: ['MySQL', 'TiDB', 'OceanBase', 'Doris', 'StarRocks'],
-  postgresql: ['PostgreSQL', 'GaussDB', 'openGauss', 'SUNDB', 'CockroachDB', 'Greenplum'],
-  oracle: ['Oracle', 'OceanBase Oracle'],
+  mysql: ['MySQL', 'TiDB', 'OceanBase', 'Doris', 'StarRocks', 'SelectDB', 'GoldenDB', 'TDSQL', 'PolarDB', 'GreatSQL', 'Manticore Search', 'Percona Server for MySQL', 'MatrixOne', 'GreptimeDB', 'Amazon Aurora MySQL'],
+  postgresql: ['PostgreSQL', 'GaussDB', 'openGauss', 'SUNDB', 'CockroachDB', 'Greenplum', 'Apache Cloudberry', 'QuestDB', 'TimescaleDB', 'EDB Postgres Advanced Server', 'Neon', 'Supabase', 'RisingWave', 'Materialize', 'CrateDB', 'Amazon Aurora PostgreSQL'],
+  postgres: ['PostgreSQL', 'GaussDB', 'openGauss', 'SUNDB', 'CockroachDB', 'Greenplum', 'Apache Cloudberry', 'QuestDB', 'TimescaleDB', 'EDB Postgres Advanced Server', 'Neon', 'Supabase', 'RisingWave', 'Materialize', 'CrateDB', 'Amazon Aurora PostgreSQL'],
+  sqlserver: ['SQL Server', 'Azure SQL Database', 'Azure Synapse Analytics', 'Babelfish for Aurora PostgreSQL'],
+  microsoft: ['SQL Server', 'Azure SQL Database', 'Azure Synapse Analytics', 'Babelfish for Aurora PostgreSQL'],
+  jtds: ['SQL Server', 'Azure SQL Database', 'Azure Synapse Analytics', 'Babelfish for Aurora PostgreSQL'],
+  oracle: ['Oracle', 'OceanBase Oracle', 'Oracle Autonomous Database'],
   kingbase8: ['Kingbase', 'KingbaseES'],
+  hive2: ['Hive', 'Apache Spark', 'Apache Kyuubi'],
+  trino: ['Trino', 'Starburst Enterprise'],
+  clickhouse: ['ClickHouse', 'ByConity'],
   mongodb: ['MongoDB', 'MongoDB Native']
 }
 
@@ -157,7 +174,7 @@ function applyQueryParams(result: ParsedJdbc, query: string): void {
   if (extra.length) result.extraParams = extra.join('&')
 }
 
-/** 解析 ;a=b;c=d 形式（SQL Server / BigQuery） */
+/** 解析 ;a=b;c=d 形式（SQL Server / BigQuery / HiveServer2 session） */
 function applySemicolonParams(result: ParsedJdbc, props: string[]): void {
   const extra: string[] = []
   for (const p of props) {
@@ -173,9 +190,12 @@ function applySemicolonParams(result: ParsedJdbc, props: string[]): void {
     if (lk === 'databasename' || lk === 'database') result.databaseName = v
     else if (lk === 'user' || lk === 'username') result.username = v
     else if (lk === 'password') result.password = v
-    else if (lk === 'encrypt') result.ssl = v.toLowerCase() === 'true'
+    else if (lk === 'encrypt' || lk === 'ssl' || lk === 'usessl') result.ssl = v.toLowerCase() === 'true'
     else if (lk === 'projectid') result.databaseName = v
     else if (lk === 'defaultdataset') result.bigQueryDataset = v
+    else if (result.dbType === 'BigQuery' && lk === 'oauthtype' && v === '3') result.bigQueryAuthMode = 'adc'
+    else if (result.dbType === 'BigQuery' && lk === 'oauthtype' && v === '0') result.bigQueryAuthMode = 'service-account'
+    else if (result.dbType === 'BigQuery' && lk === 'oauthpvtkeypath') result.bigQueryServiceAccountKeyPath = v
     else if (lk === 'informixserver') result.extraParams = p
     else extra.push(p)
   }
@@ -333,6 +353,12 @@ function splitQuery(input: string): [string, string] {
   return [input.slice(0, idx), input.slice(idx + 1)]
 }
 
+function attachAmbiguity(result: ParsedJdbc, scheme: string): ParsedJdbc {
+  const candidates = SUB_PROTOCOL_AMBIGUOUS[scheme]
+  if (candidates?.length) result.ambiguousDbTypes = [...candidates]
+  return result
+}
+
 /**
  * 解析 JDBC 或原生连接 URL。无法识别返回 null；
  * 能识别 scheme 但抽不出 host 时，返回带 dbType 的部分结果。
@@ -387,16 +413,16 @@ export function parseJdbcUrl(raw: string): ParsedJdbc | null {
   }
 
   const dbType = SUB_PROTOCOL_MAP[scheme] || ''
-  if (!dbType && !lower.startsWith('jdbc:')) return null
+  if (!dbType) return null
 
   // 文件型
   if (FILE_SUB_PROTOCOLS.has(scheme)) {
     return { dbType, filePath: body.trim() }
   }
   if (scheme === 'h2') return parseH2(body)
-  if (scheme === 'oracle') return parseOracle(body, variant)
+  if (scheme === 'oracle') return attachAmbiguity(parseOracle(body, variant), scheme)
   if (scheme === 'sqlserver' || scheme === 'microsoft' || scheme === 'jtds') {
-    return parseSqlServer(body)
+    return attachAmbiguity(parseSqlServer(body), scheme)
   }
   if (scheme === 'gbasedbt-sqli') return parseInformixLike(body, 'GBase8s')
   if (scheme === 'informix' || scheme === 'informix-sqli') {
@@ -426,7 +452,10 @@ export function parseJdbcUrl(raw: string): ParsedJdbc | null {
   // MongoDB 原生带认证信息：mongodb://user:pass@host:port/db
   // 通用 URL：<scheme>://host:port/dbName?params
   const result: ParsedJdbc = { dbType }
-  let stripped = body.replace(/^\/\//, '')
+  // OrientDB JDBC 使用 `jdbc:orient:remote:host:port/database`，不是常见的 `://` 形式。
+  let stripped = scheme === 'orient'
+    ? body.replace(/^remote:/i, '')
+    : body.replace(/^\/\//, '')
 
   // userinfo@host
   const atIdx = stripped.lastIndexOf('@')
@@ -449,14 +478,16 @@ export function parseJdbcUrl(raw: string): ParsedJdbc | null {
 
   const pathPart = hp.rest.replace(/^\//, '')
   if (pathPart) {
+    const [databasePath, ...sessionProps] = pathPart.split(';')
     // Presto/Trino: /catalog/schema
-    if ((scheme === 'presto' || scheme === 'trino') && pathPart.includes('/')) {
-      const [catalog, schema] = pathPart.split('/')
+    if ((scheme === 'presto' || scheme === 'trino') && databasePath.includes('/')) {
+      const [catalog, schema] = databasePath.split('/')
       result.databaseName = catalog
       if (schema) result.schema = schema
     } else {
-      result.databaseName = pathPart
+      result.databaseName = databasePath
     }
+    if (sessionProps.length) applySemicolonParams(result, sessionProps)
   }
   applyQueryParams(result, query)
 
@@ -468,5 +499,5 @@ export function parseJdbcUrl(raw: string): ParsedJdbc | null {
     if (!lower.startsWith('jdbc:')) result.dbType = 'MongoDB Native'
   }
 
-  return result
+  return attachAmbiguity(result, scheme)
 }

@@ -21,6 +21,10 @@ export interface DriverFileInfo {
   type: 'jar' | 'license' | 'other'
 }
 
+export type DriverDistribution = 'BUNDLED' | 'CNB_CURATED' | 'MANUAL_ONLY' | 'LEGACY'
+export type DriverRuntimeKind = 'JDBC' | 'NATIVE'
+export type DriverAvailability = 'BUILT_IN' | 'INSTALLED' | 'MISSING' | 'UNKNOWN'
+
 export interface DriverInfo {
   id: string
   name: string
@@ -36,6 +40,11 @@ export interface DriverInfo {
   embedded: boolean
   promoted: boolean
   custom: boolean
+  distribution?: DriverDistribution
+  runtimeKind?: DriverRuntimeKind
+  registryManaged?: boolean
+  availability?: DriverAvailability
+  registryRevision?: number
   libraries: DriverLibrary[]
   connectionProperties: Record<string, string>
   providerId?: string
@@ -68,6 +77,15 @@ export type DriverDownloadTaskStep =
   | 'REGISTERING'
   | string
 
+export interface DriverRepositoryAttempt {
+  repositoryId?: string
+  origin?: string
+  category?: string
+  transferredBytes?: number | null
+  success?: boolean
+  message?: string
+}
+
 export interface DriverDownloadTask {
   taskId: string
   taskType: string
@@ -85,11 +103,31 @@ export interface DriverDownloadTask {
   message?: string
   errorMessage?: string
   resultReference?: string
+  registryRevision?: number | null
+  artifactSetId?: string
+  installKey?: string
+  artifactFingerprint?: string
+  sourceAttemptHistory?: DriverRepositoryAttempt[]
+  actualSource?: string
+  verificationStatus?: 'IN_PROGRESS' | 'PASSED' | 'FAILED'
+  expectedSha256?: Record<string, string>
+  actualSha256?: Record<string, string>
+  failureCode?: string
+  speedBytesPerSecond?: number | null
+  recoverable?: boolean
+  retryOfTaskId?: string
   cancelable: boolean
   createTime?: string
   startTime?: string
   finishTime?: string
   updateTime?: string
+}
+
+export interface DriverDownloadConfig {
+  mode: 'CHINA' | 'INTERNATIONAL' | 'CUSTOM'
+  customUrl: string | null
+  resolvedRepositories: string[]
+  storageDirectory: string
 }
 
 type DriverDownloadTaskListener = (task: DriverDownloadTask) => void
@@ -115,50 +153,10 @@ type DriverPayload = Omit<DriverInfo, 'defaultPort'> & {
   defaultPort?: number | null
 }
 
-interface DbTypeInfo {
-  name: string
-  displayName: string
-  driverClass: string
-}
-
 interface ApiResult<T> {
   code: number
   message?: string
   data: T
-}
-
-const FALLBACK_PORTS: Record<string, number> = {
-  MYSQL: 3306,
-  MARIADB: 3306,
-  POSTGRESQL: 5432,
-  GREENPLUM: 5432,
-  OPENGAUSS: 5432,
-  KINGBASE: 54321,
-  KINGBASE_ES: 54321,
-  GAUSSDB: 5432,
-  SUNDB: 5432,
-  ORACLE: 1521,
-  DM: 5236,
-  GBASE8A: 5258,
-  GBASE8S: 9088,
-  DB2: 50000,
-  INFORMIX: 9088,
-  SQLSERVER: 1433,
-  H2: 9092,
-  HIVE: 10000,
-  CLICKHOUSE: 8123,
-  DORIS: 9030,
-  STARROCKS: 9030,
-  OCEANBASE: 2881,
-  OCEANBASE_ORACLE: 2881,
-  TIDB: 4000,
-  PRESTO: 8080,
-  APACHE_KYLIN: 7070,
-  XUGUDB: 5138,
-  BIGQUERY: 443,
-  ELASTICSEARCH: 9200,
-  TDENGINE: 6041,
-  MONGODB: 27017,
 }
 
 function toPayload(driver: DriverInfo): DriverPayload {
@@ -190,11 +188,6 @@ function normalize(driver: DriverInfo): DriverInfo {
   }
 }
 
-function isDriverCenterApiMissing(error: unknown): boolean {
-  const message = String((error as Error)?.message || error || '')
-  return /No static resource api\/drivers|Cannot (GET|POST|PUT|DELETE) \/api\/drivers|404/.test(message)
-}
-
 function getApiBaseUrl() {
   if (typeof window !== 'undefined' && window.location.protocol === 'file:') {
     const params = new URLSearchParams(window.location.search)
@@ -216,58 +209,9 @@ async function getDriverListSilently(): Promise<DriverInfo[]> {
   return result.data
 }
 
-function fallbackCategory(name: string): DriverInfo['category'] {
-  if (['H2', 'SQLITE', 'DUCKDB'].includes(name)) return 'embedded'
-  if (['HIVE', 'CLICKHOUSE', 'DORIS', 'STARROCKS', 'PRESTO', 'APACHE_KYLIN', 'REDSHIFT', 'BIGQUERY', 'GBASE8A'].includes(name)) return 'analytic'
-  if (['ELASTICSEARCH', 'MONGODB', 'MONGODB_NATIVE', 'REDIS'].includes(name)) return 'nosql'
-  if (name === 'TDENGINE') return 'timeseries'
-  return 'sql'
-}
-
-function fallbackDriver(item: DbTypeInfo): DriverInfo {
-  const id = item.name.toLowerCase().replace(/_/g, '-')
-  const hasJdbcDriver = Boolean(item.driverClass)
-  return {
-    id,
-    name: item.displayName,
-    description: `${item.displayName} 数据库驱动`,
-    category: fallbackCategory(item.name),
-    driverClass: item.driverClass,
-    sampleUrl: '',
-    defaultPort: FALLBACK_PORTS[item.name] ?? '',
-    defaultDatabase: '',
-    defaultUser: '',
-    webUrl: '',
-    icon: 'icon-DB',
-    embedded: ['H2', 'SQLITE', 'DUCKDB'].includes(item.name),
-    promoted: ['MYSQL', 'POSTGRESQL', 'GREENPLUM', 'ORACLE', 'SQLSERVER', 'SQLITE', 'CLICKHOUSE', 'TIDB', 'DUCKDB'].includes(item.name),
-    custom: false,
-    libraries: hasJdbcDriver
-      ? [{ name: item.driverClass.substring(item.driverClass.lastIndexOf('.') + 1), type: 'jar', version: '', size: '', status: 'unknown' }]
-      : [],
-    connectionProperties: {},
-    providerId: item.name === 'GREENPLUM' ? 'postgresql' : 'generic',
-    anonymousAccess: false,
-    allowsEmptyPassword: ['H2', 'SQLITE', 'DUCKDB'].includes(item.name),
-    propagateDriverProperties: false,
-    threadSafe: true,
-    instantiable: true,
-    disabled: false,
-    driverParameters: {},
-  }
-}
-
 export async function getDriverList(): Promise<DriverInfo[]> {
-  try {
-    const list = await getDriverListSilently()
-    return list.map(normalize)
-  } catch (error) {
-    if (!isDriverCenterApiMissing(error)) {
-      throw error
-    }
-    const dbTypes = await request.get<DbTypeInfo[]>('/db-types')
-    return dbTypes.map(fallbackDriver).map(normalize)
-  }
+  const list = await getDriverListSilently()
+  return list.map(normalize)
 }
 
 export async function getDriverDetail(id: string): Promise<DriverInfo | undefined> {
@@ -316,8 +260,21 @@ export function permanentDeleteDriver(id: string): Promise<void> {
   return deleteDriver(id)
 }
 
-export async function downloadDriverLib(driverId: string, libIndex: number): Promise<DriverLibrary> {
-  return request.post<DriverLibrary>(`/drivers/${encodeURIComponent(driverId)}/libraries/${libIndex}/install`)
+export function getDriverDownloadConfig(): Promise<DriverDownloadConfig> {
+  return request.get<DriverDownloadConfig>('/drivers/download-config')
+}
+
+export function saveDriverDownloadConfig(config: Pick<DriverDownloadConfig, 'mode' | 'customUrl'>): Promise<DriverDownloadConfig> {
+  return request.put<DriverDownloadConfig>('/drivers/download-config', config)
+}
+
+export function importDriverOfflinePackage(driverId: string, libIndex: number, file: File): Promise<DriverLibrary> {
+  const form = new FormData()
+  form.append('file', file)
+  return request.post<DriverLibrary>(
+    `/drivers/${encodeURIComponent(driverId)}/libraries/${libIndex}/offline-package`,
+    form
+  )
 }
 
 export function createDriverDownloadTask(driverId: string, libIndex: number): Promise<DriverDownloadTask> {
@@ -332,6 +289,14 @@ export function getDriverDownloadTask(taskId: string): Promise<DriverDownloadTas
 
 export function cancelDriverDownloadTask(taskId: string): Promise<DriverDownloadTask> {
   return request.post<DriverDownloadTask>(`/drivers/download-tasks/${encodeURIComponent(taskId)}/cancel`, null, { errorMode: 'silent' })
+}
+
+export function retryDriverDownloadTask(taskId: string): Promise<DriverDownloadTask> {
+  return request.post<DriverDownloadTask>(
+    `/drivers/download-tasks/${encodeURIComponent(taskId)}/retry`,
+    null,
+    { errorMode: 'silent' }
+  )
 }
 
 export function isDriverDownloadTaskTerminal(status: DriverDownloadTaskStatus): boolean {
@@ -493,14 +458,22 @@ function driverDownloadTaskMessage(task: DriverDownloadTask): string {
       ? `${downloaded} / ${total}`
       : `已下载 ${downloaded}`
 
+  const speedSummary = task.speedBytesPerSecond == null
+    ? ''
+    : `${formatDriverDownloadBytes(task.speedBytesPerSecond)}/s`
+
   if (task.status === 'COMPLETED') return task.message || '驱动下载、校验和注册已完成'
   if (task.status === 'COMPLETED_WITH_ERRORS') {
     return task.message || '驱动主体已安装，但部分可选依赖处理失败，请查看驱动状态'
   }
-  if (task.status === 'FAILED') return task.errorMessage || task.message || '驱动下载失败，请稍后重试'
+  if (task.status === 'FAILED') {
+    return [task.failureCode, task.errorMessage || task.message || '驱动下载失败，请稍后重试']
+      .filter(Boolean).join(' · ')
+  }
   if (task.status === 'CANCELED') return task.message || '驱动下载已取消，临时文件已清理'
   if (task.status === 'CANCELING') return '正在安全停止下载并清理临时文件…'
-  return [driverDownloadStepLabel(task.currentStep), byteSummary, task.message].filter(Boolean).join(' · ')
+  return [driverDownloadStepLabel(task.currentStep), byteSummary, speedSummary, task.actualSource, task.message]
+    .filter(Boolean).join(' · ')
 }
 
 function normalizeDriverDownloadProgress(progress?: number | null): number | undefined {
@@ -523,6 +496,15 @@ function driverDownloadNotificationMetadata(task: DriverDownloadTask) {
     currentStep: task.currentStep,
     completedUnits: task.completedUnits,
     totalUnits: task.totalUnits,
+    speedBytesPerSecond: task.speedBytesPerSecond,
+    actualSource: task.actualSource,
+    sourceAttemptHistory: task.sourceAttemptHistory ? JSON.stringify(task.sourceAttemptHistory) : undefined,
+    verificationStatus: task.verificationStatus,
+    expectedSha256: task.expectedSha256 ? JSON.stringify(task.expectedSha256) : undefined,
+    actualSha256: task.actualSha256 ? JSON.stringify(task.actualSha256) : undefined,
+    failureCode: task.failureCode,
+    recoverable: task.recoverable,
+    retryOfTaskId: task.retryOfTaskId,
     cancelable: task.cancelable
   }
 }

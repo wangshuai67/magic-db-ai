@@ -14,5 +14,7 @@ public class DriverLibraryVO {
     private String status;
     private String path;
     private String mavenCoords;
+    private String artifactSetId;
+    private String installKey;
     private List<DriverFileInfoVO> files;
 }

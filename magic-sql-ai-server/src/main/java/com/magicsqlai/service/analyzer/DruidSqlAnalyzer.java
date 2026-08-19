@@ -258,15 +258,21 @@ public class DruidSqlAnalyzer {
         try {
             DbTypeEnum dbEnum = DbTypeEnum.fromName(dbType);
             return switch (dbEnum) {
-                case MYSQL, MARIADB, TIDB, DORIS, STARROCKS, OCEANBASE -> DbType.mysql;
-                case POSTGRESQL, OPENGAUSS, GAUSSDB, SUNDB, COCKROACHDB, REDSHIFT -> DbType.postgresql;
-                case ORACLE, OCEANBASE_ORACLE -> DbType.oracle;
-                case SQLSERVER -> DbType.sqlserver;
+                case MYSQL, MARIADB, TIDB, DORIS, STARROCKS, OCEANBASE,
+                        SELECTDB, GOLDENDB, TDSQL, POLARDB, GREATSQL, MANTICORE,
+                        SINGLESTORE, PERCONA, MATRIXONE, GREPTIMEDB, AURORA_MYSQL -> DbType.mysql;
+                case POSTGRESQL, OPENGAUSS, GAUSSDB, SUNDB, COCKROACHDB, REDSHIFT,
+                        CLOUDBERRY, KWDB, YUGABYTEDB, ALLOYDB, HIGHGO, VASTBASE,
+                        TIMESCALEDB, EDB, NEON, SUPABASE, RISINGWAVE, MATERIALIZE, CRATEDB,
+                        AURORA_POSTGRESQL -> DbType.postgresql;
+                case ORACLE, OCEANBASE_ORACLE, ORACLE_AUTONOMOUS -> DbType.oracle;
+                // Sybase ASE runs T-SQL over jTDS; Druid has no dedicated ASE dialect.
+                case SQLSERVER, SYBASE, AZURE_SQL, AZURE_SYNAPSE, BABELFISH -> DbType.sqlserver;
                 case SQLITE -> DbType.sqlite;
                 case H2 -> DbType.h2;
-                case CLICKHOUSE -> DbType.clickhouse;
-                case HIVE -> DbType.hive;
-                case PRESTO, APACHE_KYLIN -> DbType.presto;
+                case CLICKHOUSE, BYCONITY -> DbType.clickhouse;
+                case HIVE, SPARK, KYUUBI -> DbType.hive;
+                case PRESTO, TRINO, STARBURST, APACHE_KYLIN -> DbType.presto;
                 case DM -> DbType.dm;
                 case KINGBASE, KINGBASE_ES -> DbType.kingbase;
                 case INFORMIX -> DbType.informix;

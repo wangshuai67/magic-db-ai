@@ -23,6 +23,8 @@ public interface DriverRuntimeService {
 
     void deleteLibraryFiles(DriverLibrary library);
 
+    void deleteLibraryFilesAfterCommit(DriverLibrary library);
+
     void invalidate(String driverKey);
 
     List<DriverFileInfoVO> readFiles(DriverLibrary library);

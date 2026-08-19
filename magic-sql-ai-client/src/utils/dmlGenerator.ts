@@ -7,17 +7,21 @@ import { qualifiedNameParts } from './dbSchemaStrategy'
 
 // Oracle/DB2/DM 等数据库默认将未引号标识符存储为 UPPERCASE
 // 使用归一化后的名称（无空格、下划线、连字符）
-const UPPER_CASE_DB = new Set(['ORACLE', 'DM', 'DAMENG', 'DB2', 'H2', 'OCEANBASEORACLE', 'XUGUDB', 'XUGU'])
+const UPPER_CASE_DB = new Set(['ORACLE', 'DM', 'DAMENG', 'DB2', 'H2', 'OCEANBASEORACLE', 'XUGUDB', 'XUGU', 'ORACLEAUTONOMOUS'])
 
 export function quoteId(name: string, dbType?: string): string {
   // Normalize dbType: uppercase and remove spaces, underscores, hyphens
   // This ensures "SQL SERVER", "SQL_SERVER", "sql-server" all match "SQLSERVER"
   const upper = (dbType || 'MYSQL').toUpperCase().replace(/[\s_-]/g, '')
-  if (upper === 'SQLSERVER' || upper === 'MSSQL') return '[' + name.replace(/]/g, ']]') + ']'
+  if (['SQLSERVER', 'MSSQL', 'AZURESQL', 'AZURESYNAPSE', 'BABELFISH'].includes(upper)) {
+    return '[' + name.replace(/]/g, ']]') + ']'
+  }
   if (
     ['POSTGRESQL', 'POSTGRES', 'PGSQL', 'OPENGAUSS', 'GAUSSDB', 'KINGBASE', 'KINGBASEES', 'SUNDB',
      'COCKROACHDB', 'REDSHIFT', 'DUCKDB', 'ORACLE', 'DM', 'DAMENG', 'GBASE8S', 'INFORMIX',
-     'OCEANBASEORACLE', 'XUGUDB', 'XUGU', 'DB2', 'H2', 'BIGQUERY'].includes(upper)
+     'OCEANBASEORACLE', 'XUGUDB', 'XUGU', 'DB2', 'H2', 'BIGQUERY',
+     'TIMESCALEDB', 'EDB', 'NEON', 'SUPABASE', 'RISINGWAVE', 'MATERIALIZE', 'CRATEDB',
+     'AURORAPOSTGRESQL', 'ORACLEAUTONOMOUS', 'STARBURST', 'SCYLLADB'].includes(upper)
   ) {
     const n = UPPER_CASE_DB.has(upper) ? name.toUpperCase() : name
     return '"' + n.replace(/"/g, '""') + '"'

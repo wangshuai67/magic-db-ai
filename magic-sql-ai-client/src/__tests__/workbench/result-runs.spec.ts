@@ -85,6 +85,51 @@ describe('结果运行标签（resultRuns）', () => {
     expect(store.activeTab!.resultState.breadcrumb).toBe('旧结果')
   })
 
+  it('新标签执行途中切回旧结果，结果回来不写坏旧运行', () => {
+    const store = useTabStore()
+    const tabId = store.activeTab!.id
+
+    const first = store.beginResultRun(tabId, { sql: 'SELECT 1', executionId: 'e1' })!
+    store.finishResultRun(tabId, first.id, { status: 'success', result: result('旧结果'), executionId: 'e1' })
+
+    // 「在新结果标签执行」：run2 开始执行后用户切回旧结果标签边看边等
+    const second = store.beginResultRun(tabId, { sql: 'SELECT 2', executionId: 'e2', newTab: true })!
+    store.setActiveResultRun(tabId, first.id)
+
+    // run2 的结果回来了：必须写进 run2 的归档，不能盖掉用户正在看的旧结果
+    store.updateTabResult(tabId, result('新结果'), undefined, undefined, second.id)
+    const tab = store.activeTab!
+    expect(tab.resultRuns.find(r => r.id === first.id)?.result?.breadcrumb).toBe('旧结果')
+    expect(tab.resultRuns.find(r => r.id === second.id)?.result?.breadcrumb).toBe('新结果')
+    expect(tab.resultState.breadcrumb).toBe('旧结果')
+
+    // 多结果集场景同理：归档更新，扁平字段不动
+    store.updateTabResult(tabId, result('新结果-集1'), [result('新结果-集1'), result('新结果-集2')], undefined, second.id)
+    const run2 = store.activeTab!.resultRuns.find(r => r.id === second.id)!
+    expect(run2.resultSets).toHaveLength(2)
+    expect(run2.activeResultSetIndex).toBe(0)
+    expect(store.activeTab!.resultState.breadcrumb).toBe('旧结果')
+    expect(store.activeTab!.resultSets).toHaveLength(0)
+
+    // 切到 run2 后能看到新结果
+    store.setActiveResultRun(tabId, second.id)
+    expect(store.activeTab!.resultState.breadcrumb).toBe('新结果-集1')
+  })
+
+  it('指定 runId 且该运行在前台时，扁平字段同步刷新（与旧行为一致）', () => {
+    const store = useTabStore()
+    const tabId = store.activeTab!.id
+
+    const first = store.beginResultRun(tabId, { sql: 'SELECT 1', executionId: 'e1' })!
+    store.finishResultRun(tabId, first.id, { status: 'success', result: result('旧结果'), executionId: 'e1' })
+    const second = store.beginResultRun(tabId, { sql: 'SELECT 2', executionId: 'e2', newTab: true })!
+
+    // 用户没有切走：run2 就是前台运行，结果要照常显示
+    store.updateTabResult(tabId, result('新结果'), undefined, undefined, second.id)
+    expect(store.activeTab!.resultState.breadcrumb).toBe('新结果')
+    expect(store.activeTab!.resultRuns.find(r => r.id === second.id)?.result?.breadcrumb).toBe('新结果')
+  })
+
   it('失败与取消只改状态，不删除已归档的结果', () => {
     const store = useTabStore()
     const tabId = store.activeTab!.id

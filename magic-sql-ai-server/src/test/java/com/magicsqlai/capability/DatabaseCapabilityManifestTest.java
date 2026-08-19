@@ -23,7 +23,7 @@ class DatabaseCapabilityManifestTest {
                 .map(capability -> DbTypeEnum.valueOf(capability.databaseType()))
                 .collect(Collectors.toSet());
 
-        assertEquals(38, capabilities.size());
+        assertEquals(DbTypeEnum.values().length, capabilities.size());
         assertEquals(EnumSet.allOf(DbTypeEnum.class), manifestTypes);
 
         for (DatabaseCapabilityDto capability : capabilities) {
@@ -97,6 +97,101 @@ class DatabaseCapabilityManifestTest {
         assertFalse(mongodbJdbc.features().ddl().supported());
         assertFalse(mongodbJdbc.features().explain().supported());
         assertTrue(mongodbJdbc.features().exportData().supported());
+    }
+
+    @Test
+    void keepsP1DatabaseCapabilitiesExplicitAndConservative() {
+        record Profile(DbTypeEnum dbType, DatabaseCapabilityDialectFamily dialect,
+                       DatabaseCapabilityIdentifierQuote quote, DatabaseCapabilityIdentifierCase identifierCase) {}
+
+        List<Profile> profiles = List.of(
+                new Profile(DbTypeEnum.IOTDB, DatabaseCapabilityDialectFamily.ANSI, DatabaseCapabilityIdentifierQuote.BACKTICK, DatabaseCapabilityIdentifierCase.PRESERVE),
+                new Profile(DbTypeEnum.CLOUDBERRY, DatabaseCapabilityDialectFamily.POSTGRESQL, DatabaseCapabilityIdentifierQuote.DOUBLE_QUOTE, DatabaseCapabilityIdentifierCase.LOWER),
+                new Profile(DbTypeEnum.SELECTDB, DatabaseCapabilityDialectFamily.MYSQL, DatabaseCapabilityIdentifierQuote.BACKTICK, DatabaseCapabilityIdentifierCase.PRESERVE),
+                new Profile(DbTypeEnum.KWDB, DatabaseCapabilityDialectFamily.POSTGRESQL, DatabaseCapabilityIdentifierQuote.DOUBLE_QUOTE, DatabaseCapabilityIdentifierCase.LOWER),
+                new Profile(DbTypeEnum.GOLDENDB, DatabaseCapabilityDialectFamily.MYSQL, DatabaseCapabilityIdentifierQuote.BACKTICK, DatabaseCapabilityIdentifierCase.PRESERVE),
+                new Profile(DbTypeEnum.TDSQL, DatabaseCapabilityDialectFamily.MYSQL, DatabaseCapabilityIdentifierQuote.BACKTICK, DatabaseCapabilityIdentifierCase.PRESERVE),
+                new Profile(DbTypeEnum.POLARDB, DatabaseCapabilityDialectFamily.MYSQL, DatabaseCapabilityIdentifierQuote.BACKTICK, DatabaseCapabilityIdentifierCase.PRESERVE),
+                new Profile(DbTypeEnum.GREATSQL, DatabaseCapabilityDialectFamily.MYSQL, DatabaseCapabilityIdentifierQuote.BACKTICK, DatabaseCapabilityIdentifierCase.PRESERVE),
+                new Profile(DbTypeEnum.QUESTDB, DatabaseCapabilityDialectFamily.POSTGRESQL, DatabaseCapabilityIdentifierQuote.DOUBLE_QUOTE, DatabaseCapabilityIdentifierCase.LOWER),
+                new Profile(DbTypeEnum.MANTICORE, DatabaseCapabilityDialectFamily.MYSQL, DatabaseCapabilityIdentifierQuote.BACKTICK, DatabaseCapabilityIdentifierCase.PRESERVE),
+                new Profile(DbTypeEnum.TRINO, DatabaseCapabilityDialectFamily.ANSI, DatabaseCapabilityIdentifierQuote.DOUBLE_QUOTE, DatabaseCapabilityIdentifierCase.LOWER),
+                new Profile(DbTypeEnum.SPARK, DatabaseCapabilityDialectFamily.ANSI, DatabaseCapabilityIdentifierQuote.BACKTICK, DatabaseCapabilityIdentifierCase.PRESERVE),
+                new Profile(DbTypeEnum.NEO4J, DatabaseCapabilityDialectFamily.GENERIC, DatabaseCapabilityIdentifierQuote.BACKTICK, DatabaseCapabilityIdentifierCase.PRESERVE),
+                new Profile(DbTypeEnum.ORIENTDB, DatabaseCapabilityDialectFamily.GENERIC, DatabaseCapabilityIdentifierQuote.BACKTICK, DatabaseCapabilityIdentifierCase.PRESERVE)
+        );
+
+        for (Profile profile : profiles) {
+            DatabaseCapabilityDto capability = DatabaseCapabilityManifest.forType(profile.dbType());
+            assertTrue(capability.knownType(), profile.dbType().name());
+            assertEquals(profile.dbType().getSchemaStrategy(), capability.schemaStrategy(), profile.dbType().name());
+            assertEquals(profile.dialect(), capability.dialectFamily(), profile.dbType().name());
+            assertEquals(profile.quote(), capability.identifierQuote(), profile.dbType().name());
+            assertEquals(profile.identifierCase(), capability.unquotedIdentifierCase(), profile.dbType().name());
+        }
+
+        List<Boolean> greenplumFeatures = DatabaseCapabilityManifest.forType(DbTypeEnum.GREENPLUM)
+                .features().values().stream().map(DatabaseCapabilitySupport::supported).toList();
+        assertEquals(
+                greenplumFeatures,
+                DatabaseCapabilityManifest.forType(DbTypeEnum.CLOUDBERRY)
+                        .features().values().stream().map(DatabaseCapabilitySupport::supported).toList()
+        );
+
+        List<Boolean> mysqlFeatures = DatabaseCapabilityManifest.forType(DbTypeEnum.MYSQL)
+                .features().values().stream().map(DatabaseCapabilitySupport::supported).toList();
+        for (DbTypeEnum dbType : List.of(DbTypeEnum.GOLDENDB, DbTypeEnum.TDSQL, DbTypeEnum.POLARDB, DbTypeEnum.GREATSQL)) {
+            assertEquals(
+                    mysqlFeatures,
+                    DatabaseCapabilityManifest.forType(dbType)
+                            .features().values().stream().map(DatabaseCapabilitySupport::supported).toList(),
+                    dbType.name()
+            );
+        }
+
+        List<Boolean> readOnlyFeatures = List.of(false, false, true, false, false, true, false, false, false, true);
+        for (DbTypeEnum dbType : List.of(
+                DbTypeEnum.SELECTDB, DbTypeEnum.KWDB, DbTypeEnum.IOTDB, DbTypeEnum.QUESTDB,
+                DbTypeEnum.MANTICORE, DbTypeEnum.TRINO, DbTypeEnum.SPARK,
+                DbTypeEnum.NEO4J, DbTypeEnum.ORIENTDB
+        )) {
+            DatabaseCapabilityDto capability = DatabaseCapabilityManifest.forType(dbType);
+            assertEquals(
+                    readOnlyFeatures,
+                    capability.features().values().stream().map(DatabaseCapabilitySupport::supported).toList(),
+                    dbType.name()
+            );
+            assertTrue(
+                    capability.features().values().stream()
+                            .filter(value -> !value.supported())
+                            .allMatch(value -> value.reason().contains(capability.displayName())),
+                    dbType.name()
+            );
+        }
+    }
+
+    @Test
+    void keepsNewCuratedJdbcTypesExportOnlyUntilCapabilitiesAreVerified() {
+        List<Boolean> exportOnlyFeatures = List.of(false, false, false, false, false, true, false, false, false, false);
+        for (DbTypeEnum dbType : List.of(
+                DbTypeEnum.CASSANDRA, DbTypeEnum.DATABEND, DbTypeEnum.DATABRICKS,
+                DbTypeEnum.YASHANDB, DbTypeEnum.IRIS, DbTypeEnum.ACCESS, DbTypeEnum.ATHENA
+        )) {
+            DatabaseCapabilityDto capability = DatabaseCapabilityManifest.forType(dbType);
+            assertTrue(capability.knownType(), dbType.name());
+            assertEquals(dbType.getSchemaStrategy(), capability.schemaStrategy(), dbType.name());
+            assertEquals(
+                    exportOnlyFeatures,
+                    capability.features().values().stream().map(DatabaseCapabilitySupport::supported).toList(),
+                    dbType.name()
+            );
+            assertTrue(
+                    capability.features().values().stream()
+                            .filter(value -> !value.supported())
+                            .allMatch(value -> value.reason().contains(capability.displayName())),
+                    dbType.name()
+            );
+        }
     }
 
     @Test

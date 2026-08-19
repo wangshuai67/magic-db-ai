@@ -1,7 +1,7 @@
 export default {
   driverCenter: {
     title: '驱动中心',
-    searchPlaceholder: '搜索驱动名称 / 类名...',
+    searchPlaceholder: '搜索名称 / ID / 类名 / 描述 / 分类...',
     availableCount: '{installed}/{total} 可用',
     // ===== 排序 & 操作 =====
     sortPlaceholder: '排序',
@@ -10,7 +10,6 @@ export default {
     sortStatus: '按状态',
     sortCategory: '按分类',
     createDriver: '新建驱动',
-    restoreDisabled: '恢复 ({count})',
     // ===== 空状态 =====
     noMatch: '没有匹配的驱动',
     selectDriverHint: '从左侧选择一个驱动查看详情',

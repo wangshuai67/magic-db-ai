@@ -30,6 +30,18 @@ class DatabaseTypeControllerTest {
                 .andExpect(jsonPath("$.data[*].name", hasItem("ORACLE")))
                 .andExpect(jsonPath("$.data[*].name", hasItem("SQLSERVER")))
                 .andExpect(jsonPath("$.data[*].name", hasItem("SQLITE")))
-                .andExpect(jsonPath("$.data[*].name", hasItem("H2")));
+                .andExpect(jsonPath("$.data[*].name", hasItem("H2")))
+                .andExpect(jsonPath("$.data[*].name", hasItem("IOTDB")))
+                .andExpect(jsonPath("$.data[*].name", hasItem("CLOUDBERRY")))
+                .andExpect(jsonPath("$.data[*].name", hasItem("SELECTDB")))
+                .andExpect(jsonPath("$.data[*].name", hasItem("KWDB")))
+                .andExpect(jsonPath("$.data[*].name", hasItem("GOLDENDB")))
+                .andExpect(jsonPath("$.data[*].name", hasItem("TDSQL")))
+                .andExpect(jsonPath("$.data[*].name", hasItem("POLARDB")))
+                .andExpect(jsonPath("$.data[*].name", hasItem("GREATSQL")))
+                .andExpect(jsonPath("$.data[*].name", hasItem("QUESTDB")))
+                .andExpect(jsonPath("$.data[*].name", hasItem("MANTICORE")))
+                .andExpect(jsonPath("$.data[*].name", hasItem("TRINO")))
+                .andExpect(jsonPath("$.data[*].name", hasItem("SPARK")));
     }
 }

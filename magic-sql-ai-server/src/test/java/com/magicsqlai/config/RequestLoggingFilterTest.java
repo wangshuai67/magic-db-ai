@@ -132,6 +132,16 @@ class RequestLoggingFilterTest {
         assertStreamingResponse("POST", "/api/ai/chat/stream", "");
     }
 
+    @Test
+    void kafkaConsumeKeepsResponseUnwrappedForRealtimeSseWrites() throws Exception {
+        assertStreamingResponse("GET", "/api/kafka/consume", "");
+    }
+
+    @Test
+    void kafkaConsumeNormalizesContextPathAndTrailingSlash() throws Exception {
+        assertStreamingResponse("GET", "/magicdb/api/kafka/consume/", "/magicdb");
+    }
+
     private static void assertStreamingResponse(String method, String requestUri, String contextPath) throws Exception {
         MockHttpServletRequest request = new MockHttpServletRequest(method, requestUri);
         request.setContextPath(contextPath);

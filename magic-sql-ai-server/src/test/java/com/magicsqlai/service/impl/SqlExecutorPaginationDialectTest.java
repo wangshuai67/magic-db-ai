@@ -65,6 +65,18 @@ class SqlExecutorPaginationDialectTest {
     }
 
     @Test
+    void spark_usesLimitThenOffset() throws Exception {
+        assertEquals("SELECT * FROM t LIMIT 10 OFFSET 20",
+                invokeBuildPaginatedSql("SELECT * FROM t", "SPARK", 20, 10));
+    }
+
+    @Test
+    void manticore_usesOffsetCountLimit() throws Exception {
+        assertEquals("SELECT * FROM t LIMIT 20, 10",
+                invokeBuildPaginatedSql("SELECT * FROM t", "MANTICORE", 20, 10));
+    }
+
+    @Test
     void mysql_keepsLimitOffset() throws Exception {
         assertEquals("SELECT * FROM t LIMIT 10 OFFSET 20",
                 invokeBuildPaginatedSql("SELECT * FROM t", "MYSQL", 20, 10));

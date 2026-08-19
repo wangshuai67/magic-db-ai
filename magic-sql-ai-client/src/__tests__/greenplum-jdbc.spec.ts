@@ -1,4 +1,4 @@
-﻿import { readFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
 import { ref } from 'vue'
 
@@ -27,9 +27,10 @@ describe('Greenplum JDBC PostgreSQL-family support', () => {
 
   it('keeps Greenplum visible in the create-connection type list with PostgreSQL defaults', () => {
     const source = readFileSync('src/views/ConnectionsView.vue', 'utf-8')
-    expect(source).toContain("const dbTypeList = ref<DbType[]>(['MySQL', 'PostgreSQL', 'Greenplum'")
+    expect(source).toContain("{ name: 'GREENPLUM', displayName: 'Greenplum', driverClass: 'org.postgresql.Driver' }")
     expect(source).toContain('function mergeFrontendBuiltinDbTypes')
-    expect(source).toContain("const COMMON_REL_DBS = ['MySQL', 'MariaDB', 'PostgreSQL', 'Greenplum'")
+    expect(source).toContain('resolveDatabasePresentation(meta.name)')
+    expect(source).not.toContain('const COMMON_REL_DBS')
     expect(source).toContain("Greenplum: { port: 5432, databaseName: 'postgres', username: 'postgres' }")
   })
 

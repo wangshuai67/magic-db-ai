@@ -24,6 +24,19 @@ describe('Electron startup critical path', () => {
     expect(retrySource).toContain('createSplashWindow()')
   })
 
+  it('routes successful recovery through the existing cold-start retry cleanup', () => {
+    const resetHandlerStart = source.indexOf("ipcMain.handle('startup:resetLocalData'")
+    const resetHandlerEnd = source.indexOf("ipcMain.handle('backend:port'", resetHandlerStart)
+    const resetHandler = source.slice(resetHandlerStart, resetHandlerEnd)
+    const catchStart = startupSource.indexOf('} catch (e) {')
+    const retryCleanup = startupSource.indexOf("emitStartupState('retry-cleanup'", catchStart)
+
+    expect(resetHandler).toContain("resolveStartupFailureAction('retry')")
+    expect(retryCleanup).toBeGreaterThan(catchStart)
+    expect(startupSource.slice(retryCleanup, retryCleanup + 500)).toContain('await stopBackend()')
+    expect(startupSource.slice(retryCleanup, retryCleanup + 500)).toContain("emitStartupState('retry'")
+  })
+
   it('defers tray creation until after backend readiness', () => {
     const onSpawnedStart = startupSource.indexOf('const onSpawned = () => {')
     const retryLoop = startupSource.indexOf('for (;;)', onSpawnedStart)

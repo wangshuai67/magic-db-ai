@@ -38,15 +38,15 @@ describe('结果筛选与排序双模式', () => {
 
   it('应用数据库规则重置到第 1 页并丢弃旧总数', () => {
     expect(workbench).toMatch(/async function applyDatabaseResultQuery[\s\S]*?resultPage\.value = 1[\s\S]*?fetchDatabaseResultPage/)
-    expect(workbench).toContain('totalRows: previousTotalKnown ? resultState.value.totalRows : pageTotal.totalRows')
-    expect(workbench).toContain('if (!previousTotalKnown) void startDatabaseResultCount')
+    expect(workbench).toContain('totalRows: previousTotalKeepable ? resultState.value.totalRows : pageTotal.totalRows')
+    expect(workbench).toContain('if (!previousTotalKeepable) discardCountTotal()')
   })
 
   it('数据库规则在翻页时继续生效，已知精确总数不重复统计', () => {
     expect(workbench).toContain("if (!opts.clearDatabase && resultQueryMode.value === 'database')")
     expect(workbench).toContain('resultDatabaseFilters.value,')
     expect(workbench).toContain('resultDatabaseSorts.value,')
-    expect(workbench).toContain("resultState.value.totalState === 'exact'")
+    expect(workbench).toContain("prevState === 'exact' || prevState === 'estimated' || prevState === 'calculating'")
   })
 
   it('清空数据库规则重新执行 baseSql 并恢复当前页上下文', () => {

@@ -10,7 +10,7 @@
       <div class="list-toolbar">
         <el-input
           v-model="searchText"
-          :placeholder="translateOr('driverCenter.searchPlaceholder', '搜索驱动名称 / 类名...')"
+          :placeholder="translateOr('driverCenter.searchPlaceholder', '搜索名称 / ID / 类名 / 描述 / 分类...')"
           clearable
           class="search-input"
         >
@@ -24,22 +24,27 @@
           <el-option :label="translateOr('driverCenter.sortStatus', '按状态')" value="status" />
           <el-option :label="translateOr('driverCenter.sortCategory', '按分类')" value="category" />
         </el-select>
+        <el-button
+          class="domestic-filter"
+          :type="domesticOnly ? 'primary' : 'default'"
+          :aria-pressed="domesticOnly"
+          @click="domesticOnly = !domesticOnly"
+        >国产</el-button>
+        <el-button @click="onShowDownloadConfig">下载源设置</el-button>
+        <el-button @click="onShowDownloadHistory">下载历史</el-button>
         <el-button type="primary" @click="onCreateDriver"><DIcon name="create" :size="14" class="btn-icon" /> {{ translateOr('driverCenter.createDriver', '新建驱动') }}</el-button>
-        <el-button @click="onShowRestore" :disabled="disabledCount === 0">
-          <DIcon name="refresh" :size="14" class="btn-icon" /> {{ translateOrWith('driverCenter.restoreDisabled', '恢复 ({count})', { count: disabledCount }) }}
-        </el-button>
       </div>
 
       <div class="category-tabs">
         <button
-          v-for="cat in categories"
+          v-for="cat in availableCategories"
           :key="cat.key"
           class="cat-tab"
           :class="{ active: activeCategory === cat.key }"
-          @click="activeCategory = cat.key"
+          @click="selectCategory(cat.key)"
         >
           {{ cat.label }}
-          <span class="cat-count">{{ countByCategory(cat.key) }}</span>
+          <span class="cat-count">{{ cat.count }}</span>
         </button>
       </div>
 
@@ -51,15 +56,19 @@
           :class="{ active: selectedId === d.id }"
           @click="selectedId = d.id"
         >
-          <DbIcon :db-type="d.id" :size="30" class="card-db-icon" />
+          <DbIcon :db-type="d.id" :icon-key="driverPresentation(d).iconKey" :size="28" class="card-db-icon" />
           <div class="card-body">
             <div class="card-title">
               <span class="card-name">{{ d.name }}</span>
+              <span v-if="isDomesticDriver(d)" class="db-type-facet" data-facet="domestic">国产</span>
               <el-tag size="small" :type="driverStatusType(d)">
                 {{ driverStatusLabel(d) }}
               </el-tag>
             </div>
-            <div class="card-driver-class">{{ d.driverClass }}</div>
+            <div class="card-meta">
+              <span>{{ driverCategoryLabel(d) }}</span>
+            </div>
+            <div class="card-driver-class">{{ d.runtimeKind === 'NATIVE' ? '后端内置 Native 客户端' : d.driverClass }}</div>
             <div class="card-desc">{{ d.description }}</div>
           </div>
         </div>
@@ -74,15 +83,17 @@
     <!-- RIGHT PANEL -->
     <div v-if="selectedDriver" class="driver-detail-panel">
       <div class="detail-header">
-        <DbIcon :db-type="selectedDriver.id" :size="40" class="detail-icon" />
+        <DbIcon :db-type="selectedDriver.id" :icon-key="driverPresentation(selectedDriver).iconKey" :size="40" class="detail-icon" />
         <div class="detail-title-area">
           <h3>{{ selectedDriver.name }}</h3>
           <div class="detail-tags">
             <el-tag :type="driverStatusType(selectedDriver)" size="small">
               {{ driverStatusLabel(selectedDriver) }}
             </el-tag>
+            <span v-if="isDomesticDriver(selectedDriver)" class="db-type-facet" data-facet="domestic">国产</span>
+            <el-tag v-if="selectedDriver.runtimeKind === 'NATIVE'" type="info" size="small">Native</el-tag>
             <el-tag v-if="selectedDriver.embedded" type="info" size="small">{{ translateOr('driverCenter.tagEmbedded', '内嵌') }}</el-tag>
-            <el-tag v-if="selectedDriver.promoted" type="warning" size="small">{{ translateOr('driverCenter.tagPromoted', '推荐') }}</el-tag>
+            <el-tag v-if="isPromotedDriver(selectedDriver)" type="warning" size="small">{{ translateOr('driverCenter.tagPromoted', '推荐') }}</el-tag>
             <el-tag v-if="selectedDriver.custom" size="small">{{ translateOr('driverCenter.tagCustom', '自定义') }}</el-tag>
           </div>
         </div>
@@ -93,10 +104,10 @@
         <el-tab-pane :label="translateOr('driverCenter.tabBasic', '基本信息')" name="basic">
           <div class="info-grid">
             <div class="info-row">
-              <span class="info-label">{{ translateOr('driverCenter.labelDriverClass', '驱动类名') }}</span>
+              <span class="info-label">{{ selectedDriver.runtimeKind === 'NATIVE' ? '运行时' : translateOr('driverCenter.labelDriverClass', '驱动类名') }}</span>
               <div class="info-value-row">
-                <code class="info-value mono flex-1">{{ selectedDriver.driverClass }}</code>
-                <el-button size="small" link @click="copyText(selectedDriver.driverClass, translateOr('driverCenter.labelDriverClass', '驱动类名'))"><DIcon name="row_copy" :size="14" class="btn-icon" /></el-button>
+                <code class="info-value mono flex-1">{{ selectedDriver.runtimeKind === 'NATIVE' ? '后端内置 Native 客户端' : selectedDriver.driverClass }}</code>
+                <el-button v-if="selectedDriver.runtimeKind !== 'NATIVE'" size="small" link @click="copyText(selectedDriver.driverClass, translateOr('driverCenter.labelDriverClass', '驱动类名'))"><DIcon name="row_copy" :size="14" class="btn-icon" /></el-button>
               </div>
             </div>
             <div class="info-row">
@@ -128,8 +139,8 @@
             </div>
             <div class="info-row">
               <span class="info-label">{{ translateOr('driverCenter.labelCategory', '分类') }}</span>
-              <span class="info-value">
-                <el-tag size="small">{{ categoryLabel(selectedDriver.category) }}</el-tag>
+              <span class="info-value option-tags">
+                <el-tag size="small">{{ driverCategoryLabel(selectedDriver) }}</el-tag>
               </span>
             </div>
             <div class="info-row">
@@ -157,18 +168,22 @@
 
         <!-- 驱动库 -->
         <el-tab-pane :label="translateOr('driverCenter.tabLibraries', '驱动库')" name="libraries">
-          <el-table :data="selectedDriver.libraries" size="small" border class="lib-table">
-            <el-table-column prop="name" :label="translateOr('driverCenter.colName', '名称')" min-width="150" show-overflow-tooltip />
-            <el-table-column prop="type" :label="translateOr('driverCenter.colType', '类型')" width="80" align="center">
+          <el-table :data="selectedDriver.libraries" size="small" border class="lib-table library-main-table">
+            <el-table-column label="驱动库信息" min-width="230">
               <template #default="{ row }">
-                <el-tag size="small" :type="row.type === 'maven' ? 'primary' : 'info'">
-                  {{ row.type === 'maven' ? translateOr('driverCenter.libTypeMaven', 'Maven') : translateOr('driverCenter.libTypeJar', 'JAR') }}
-                </el-tag>
+                <div class="library-info">
+                  <strong class="library-name" :title="row.name">{{ row.name }}</strong>
+                  <div class="library-meta">
+                    <el-tag size="small" :type="row.type === 'maven' ? 'primary' : 'info'">
+                      {{ row.type === 'maven' ? translateOr('driverCenter.libTypeMaven', 'Maven') : translateOr('driverCenter.libTypeJar', 'JAR') }}
+                    </el-tag>
+                    <span v-if="row.version" class="library-version">{{ row.version }}</span>
+                    <span v-if="row.size" class="library-size">{{ row.size }}</span>
+                  </div>
+                </div>
               </template>
             </el-table-column>
-            <el-table-column prop="version" :label="translateOr('driverCenter.colVersion', '版本')" width="100" align="center" />
-            <el-table-column prop="size" :label="translateOr('driverCenter.colSize', '大小')" width="80" align="center" />
-            <el-table-column :label="translateOr('driverCenter.colStatusProgress', '状态 / 进度')" width="220" align="center">
+            <el-table-column :label="translateOr('driverCenter.colStatusProgress', '状态 / 进度')" min-width="130" align="center">
               <template #default="{ row, $index }">
                 <div class="library-task-status">
                   <el-tag size="small" :type="libStatusType(row.status)">
@@ -186,42 +201,76 @@
                       :show-text="getLibraryDownloadTask(selectedDriver.id, $index)?.progress != null"
                       :stroke-width="5"
                     />
-                    <span
-                      v-if="driverDownloadByteSummary(getLibraryDownloadTask(selectedDriver.id, $index))"
-                      class="library-task-bytes"
-                    >
+                    <span v-if="driverDownloadByteSummary(getLibraryDownloadTask(selectedDriver.id, $index))" class="library-task-bytes">
                       {{ driverDownloadByteSummary(getLibraryDownloadTask(selectedDriver.id, $index)) }}
                     </span>
+                    <details class="library-task-details">
+                      <summary>诊断信息</summary>
+                      <div v-if="getLibraryDownloadTask(selectedDriver.id, $index)?.speedBytesPerSecond != null">
+                        速度：{{ formatDriverDownloadBytes(getLibraryDownloadTask(selectedDriver.id, $index)?.speedBytesPerSecond) }}/s
+                      </div>
+                      <div v-if="getLibraryDownloadTask(selectedDriver.id, $index)?.actualSource">
+                        实际源：{{ getLibraryDownloadTask(selectedDriver.id, $index)?.actualSource }}
+                      </div>
+                      <div class="library-task-flags">
+                        <el-tag v-if="hasDriverFallback(getLibraryDownloadTask(selectedDriver.id, $index))" size="small" type="warning">已回退</el-tag>
+                        <el-tag v-if="hasDriverCircuitOpen(getLibraryDownloadTask(selectedDriver.id, $index))" size="small" type="danger">熔断跳过</el-tag>
+                        <el-tag v-if="getLibraryDownloadTask(selectedDriver.id, $index)?.verificationStatus" size="small" type="info">
+                          校验 {{ getLibraryDownloadTask(selectedDriver.id, $index)?.verificationStatus }}
+                        </el-tag>
+                      </div>
+                      <div v-if="getLibraryDownloadTask(selectedDriver.id, $index)?.failureCode" class="library-task-error">
+                        {{ getLibraryDownloadTask(selectedDriver.id, $index)?.failureCode }} · {{ getLibraryDownloadTask(selectedDriver.id, $index)?.errorMessage }}
+                      </div>
+                      <template v-if="hasDriverTaskDetails(getLibraryDownloadTask(selectedDriver.id, $index))">
+                        <div>expected SHA：{{ driverTaskShaSummary(getLibraryDownloadTask(selectedDriver.id, $index)?.expectedSha256) }}</div>
+                        <div>actual SHA：{{ driverTaskShaSummary(getLibraryDownloadTask(selectedDriver.id, $index)?.actualSha256) }}</div>
+                        <div v-for="(attempt, attemptIndex) in getLibraryDownloadTask(selectedDriver.id, $index)?.sourceAttemptHistory || []" :key="attemptIndex">
+                          {{ attempt.repositoryId || 'unknown' }} · {{ attempt.category || 'unknown' }} · {{ attempt.success ? '成功' : '失败' }} · {{ attempt.origin || 'unknown' }}
+                        </div>
+                      </template>
+                    </details>
                   </template>
                 </div>
               </template>
             </el-table-column>
-            <el-table-column :label="translateOr('driverCenter.colActions', '操作')" width="150" align="center">
+            <el-table-column :label="translateOr('driverCenter.colActions', '操作')" min-width="110" align="center">
               <template #default="{ row, $index }">
-                <el-button
-                  v-if="canDownloadLib(row) && !isDriverTaskActive(getLibraryDownloadTask(selectedDriver.id, $index))"
-                  size="small" type="primary" link
-                  @click="onDownloadLib($index)"
-                >{{ translateOr('driverCenter.btnDownloadInstall', '下载并安装') }}</el-button>
-                <el-button
-                  v-if="canUploadJarLib(row)"
-                  size="small" type="primary" link
-                  @click="onUploadJarFromDetail($index)"
-                >{{ translateOr('driverCenter.btnUpload', '上传') }}</el-button>
-                <el-button
-                  v-if="isDriverTaskActive(getLibraryDownloadTask(selectedDriver.id, $index)) && getLibraryDownloadTask(selectedDriver.id, $index)?.cancelable"
-                  size="small" type="warning" link
-                  @click="onCancelDownload(getLibraryDownloadTask(selectedDriver.id, $index))"
-                >{{ translateOr('driverCenter.btnCancel', '取消') }}</el-button>
-                <el-button
-                  v-else-if="isDriverTaskActive(getLibraryDownloadTask(selectedDriver.id, $index))"
-                  size="small" type="warning" link disabled
-                ><el-icon class="btn-icon"><Loading /></el-icon>{{ driverDownloadStepLabel(getLibraryDownloadTask(selectedDriver.id, $index)?.currentStep) }}</el-button>
-                <el-button
-                  v-if="row.status === 'installed' && !isDriverTaskActive(getLibraryDownloadTask(selectedDriver.id, $index))"
-                  size="small" type="danger" link
-                  @click="onRemoveLib($index)"
-                >{{ translateOr('driverCenter.btnRemove', '移除') }}</el-button>
+                <span v-if="isBundledDriver(selectedDriver)">内置</span>
+                <template v-else>
+                  <span v-if="isLocalUploadOnly(selectedDriver, row)" class="local-upload-only">仅支持本地上传</span>
+                  <el-button
+                    v-if="canDownloadLib(selectedDriver, row) && !isDriverTaskActive(getLibraryDownloadTask(selectedDriver.id, $index))"
+                    size="small" type="primary" link
+                    @click="onDownloadLib($index)"
+                  >{{ translateOr('driverCenter.btnDownloadInstall', '下载并安装') }}</el-button>
+                  <el-button
+                    v-if="isDriverTaskActive(getLibraryDownloadTask(selectedDriver.id, $index))"
+                    size="small" type="warning" link disabled
+                  ><el-icon class="btn-icon"><Loading /></el-icon>下载中</el-button>
+                  <el-button
+                    v-if="isDriverTaskActive(getLibraryDownloadTask(selectedDriver.id, $index)) && getLibraryDownloadTask(selectedDriver.id, $index)?.cancelable"
+                    size="small" type="warning" link
+                    @click="onCancelDownload(getLibraryDownloadTask(selectedDriver.id, $index))"
+                  >{{ translateOr('driverCenter.btnCancel', '取消') }}</el-button>
+                  <el-button
+                    v-if="getLibraryDownloadTask(selectedDriver.id, $index)?.status === 'FAILED' && getLibraryDownloadTask(selectedDriver.id, $index)?.recoverable"
+                    size="small" type="primary" link
+                    @click="onRetryDownload(getLibraryDownloadTask(selectedDriver.id, $index))"
+                  >重试</el-button>
+                  <el-button
+                    v-if="canImportOfflinePackage(selectedDriver, row)" size="small" type="primary" link
+                    :loading="uploadingOfflinePackage && offlineZipTargetIndex === $index"
+                    :disabled="uploadingOfflinePackage" @click="onImportOfflinePackage($index)"
+                  >导入离线 ZIP</el-button>
+                  <el-button v-if="canUploadJarLib(row)" size="small" type="primary" link @click="onUploadJarFromDetail($index)">
+                    {{ translateOr('driverCenter.btnUpload', '上传') }}
+                  </el-button>
+                  <el-button
+                    v-if="row.status === 'installed' && !isDriverTaskActive(getLibraryDownloadTask(selectedDriver.id, $index))"
+                    size="small" type="danger" link @click="onRemoveLib($index)"
+                  >{{ translateOr('driverCenter.btnRemove', '移除') }}</el-button>
+                </template>
               </template>
             </el-table-column>
           </el-table>
@@ -266,18 +315,24 @@
 
       <div class="detail-actions">
         <el-button size="small" @click="onCopyDriver"><DIcon name="row_copy" :size="14" class="btn-icon" /> {{ translateOr('driverCenter.btnCopyDriver', '复制驱动') }}</el-button>
+        <el-tag v-if="selectedDriver.distribution === 'MANUAL_ONLY'" type="warning" size="small">
+          仅支持手动上传 JAR
+        </el-tag>
         <el-button
+          v-if="!isBundledDriver(selectedDriver)"
           size="small" type="primary"
           :disabled="!hasDownloadableMissingLibs"
           :loading="downloadingAll"
           @click="onDownloadAll"
-        ><DIcon name="export" :size="14" class="btn-icon" /> {{ translateOr('driverCenter.btnDownloadDriver', '下载驱动') }}</el-button>
+        ><DIcon name="import" :size="14" class="btn-icon" /> {{ translateOr('driverCenter.btnDownloadDriver', '下载驱动') }}</el-button>
         <el-button
+          v-if="!isBundledDriver(selectedDriver)"
           size="small"
           :loading="uploadingJar"
           @click="onUploadJarFromDetail()"
-        ><DIcon name="import" :size="14" class="btn-icon" /> {{ translateOr('driverCenter.btnUploadJar', '上传 JAR') }}</el-button>
+        ><DIcon name="export" :size="14" class="btn-icon" /> {{ translateOr('driverCenter.btnUploadJar', '上传 JAR') }}</el-button>
         <el-button
+          v-if="!isBundledDriver(selectedDriver)"
           size="small"
           @click="onEditDriver"
         ><DIcon name="edit" :size="14" class="btn-icon" /> {{ translateOr('driverCenter.btnEdit', '编辑') }}</el-button>
@@ -351,7 +406,7 @@
             </el-row>
             <el-form-item :label="translateOr('driverCenter.formCategory', '分类')">
               <el-select v-model="editForm.category" style="width: 100%">
-                <el-option v-for="c in categories.filter(c => c.key !== 'all')" :key="c.key" :label="c.label" :value="c.key" />
+                <el-option v-for="c in editCategories" :key="c.key" :label="c.label" :value="c.key" />
               </el-select>
             </el-form-item>
             <el-form-item :label="translateOr('driverCenter.formDescription', '描述')">
@@ -488,27 +543,6 @@
       </template>
     </el-dialog>
 
-    <!-- RESTORE DIALOG -->
-    <el-dialog v-model="restoreDialogVisible" title="恢复已删除驱动" width="500px" destroy-on-close>
-      <el-table :data="disabledDrivers" size="small" border @selection-change="onRestoreSelChange">
-        <el-table-column type="selection" width="40" />
-        <el-table-column prop="name" label="驱动名称" min-width="120" />
-        <el-table-column prop="driverClass" label="驱动类" min-width="200" show-overflow-tooltip />
-        <el-table-column prop="category" label="分类" width="80" />
-      </el-table>
-      <template #footer>
-        <div class="dlg-footer">
-          <div></div>
-          <div class="dlg-footer-right">
-            <el-button class="dlg-btn" @click="restoreDialogVisible = false">取消</el-button>
-            <el-button type="primary" class="dlg-btn" :disabled="restoreSelection.length === 0" @click="onConfirmRestore">
-              恢复 {{ restoreSelection.length }} 个驱动
-            </el-button>
-          </div>
-        </div>
-      </template>
-    </el-dialog>
-
     <!-- LIB DETAILS DIALOG -->
     <el-dialog v-model="libDetailVisible" title="库文件详情" width="460px" destroy-on-close>
       <div v-if="libDetailData" class="info-grid">
@@ -540,6 +574,51 @@
       </template>
     </el-dialog>
 
+    <el-dialog v-model="downloadConfigVisible" title="驱动下载源设置" width="620px" destroy-on-close>
+      <el-form label-width="110px" v-loading="downloadConfigLoading">
+        <el-form-item label="区域策略">
+          <el-select v-model="downloadConfigForm.mode" style="width: 100%">
+            <el-option label="中国大陆（CNB → 阿里 → Central）" value="CHINA" />
+            <el-option label="国际（Central → CNB → 阿里）" value="INTERNATIONAL" />
+            <el-option label="自定义 HTTPS（custom → 其余）" value="CUSTOM" />
+          </el-select>
+        </el-form-item>
+        <el-form-item v-if="downloadConfigForm.mode === 'CUSTOM'" label="自定义 HTTPS">
+          <el-input v-model="downloadConfigForm.customUrl" placeholder="https://packages.example.com/maven" />
+        </el-form-item>
+        <el-form-item label="实际顺序">
+          <div class="download-config-list">
+            <code v-for="repository in downloadConfigResolvedRepositories" :key="repository">{{ repository }}</code>
+          </div>
+        </el-form-item>
+        <el-form-item label="存储目录"><code>{{ downloadConfigStorageDirectory || '—' }}</code></el-form-item>
+        <div class="maven-hint">下载沿用系统网络代理；客户端不会读取或保存 CNB 发布凭据，所有下载源必须为 HTTPS。</div>
+      </el-form>
+      <template #footer>
+        <el-button @click="downloadConfigVisible = false">取消</el-button>
+        <el-button type="primary" :loading="downloadConfigSaving" @click="onSaveDownloadConfig">保存</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="downloadHistoryVisible" title="驱动下载历史" width="900px" destroy-on-close>
+      <el-table :data="downloadHistory" v-loading="downloadHistoryLoading" size="small" border>
+        <el-table-column prop="libraryName" label="驱动库" min-width="150" />
+        <el-table-column prop="status" label="状态" width="100" />
+        <el-table-column prop="currentStep" label="阶段" width="100" />
+        <el-table-column prop="actualSource" label="实际源" min-width="160" show-overflow-tooltip />
+        <el-table-column prop="verificationStatus" label="校验" width="90" />
+        <el-table-column prop="failureCode" label="失败码" width="130" show-overflow-tooltip />
+        <el-table-column prop="updateTime" label="更新时间" width="170" />
+      </el-table>
+    </el-dialog>
+
+    <input
+      ref="offlineZipInputRef"
+      class="hidden-file-input"
+      type="file"
+      accept=".zip,application/zip"
+      @change="onOfflineZipSelected"
+    />
     <input
       ref="jarInputRef"
       class="hidden-file-input"
@@ -551,26 +630,46 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, onMounted, onUnmounted } from 'vue'
+import { ref, reactive, computed, onMounted, onUnmounted, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus'
 import { translateOr, translateOrWith } from '../utils/i18nText'
 import { Search, Loading } from '@element-plus/icons-vue'
 import DIcon from '../components/DIcon.vue'
 import DbIcon from '../components/DbIcon.vue'
 import { openExternal } from '../utils/openExternal'
+import { invalidateDriverStatusCache } from '../composables/useDriverInstallStatus'
+import {
+  resolveDatabasePresentation,
+  type DatabasePresentation,
+  type DatabasePrimaryCategory,
+} from '../catalog/databasePresentation'
 import {
   getDriverList, getDriverDetail, createDriver as apiCreateDriver, copyDriver as apiCopyDriver, updateDriver as apiUpdateDriver,
-  deleteDriver as apiDeleteDriver, removeDriverLib, uploadDriverJar,
-  getDisabledDrivers, restoreDriver, resetDriverToDefault, findDriverClasses,
-  createDriverDownloadTask, cancelDriverDownloadTask, trackDriverDownloadTask,
-  listTrackedDriverDownloadTasks, isDriverDownloadTaskTerminal, driverDownloadStepLabel,
-  formatDriverDownloadBytes,
-  type DriverInfo, type DriverLibrary, type DriverDownloadTask
+  deleteDriver as apiDeleteDriver, removeDriverLib, uploadDriverJar, importDriverOfflinePackage,
+  resetDriverToDefault, findDriverClasses,
+  createDriverDownloadTask, cancelDriverDownloadTask, retryDriverDownloadTask, trackDriverDownloadTask,
+  listTrackedDriverDownloadTasks, listDriverDownloadTasks, isDriverDownloadTaskTerminal, driverDownloadStepLabel,
+  getDriverDownloadConfig, saveDriverDownloadConfig, formatDriverDownloadBytes,
+  type DriverInfo, type DriverLibrary, type DriverDownloadTask, type DriverDownloadConfig
 } from '../api/driver'
 
-const categories = [
+type DriverBrowseCategory = 'all' | 'promoted' | DatabasePrimaryCategory
+
+const browseCategories: readonly { key: DriverBrowseCategory; label: string }[] = [
   { key: 'all', label: '全部' },
-  { key: 'chinese', label: '国产数据库' },
+  { key: 'promoted', label: '常用' },
+  { key: 'relational', label: '关系型' },
+  { key: 'analytics', label: '分析/数仓' },
+  { key: 'embedded', label: '嵌入式' },
+  { key: 'document-search', label: '文档/搜索' },
+  { key: 'timeseries', label: '时序' },
+  { key: 'mq', label: '消息队列' },
+  { key: 'graph', label: '图数据库' },
+  { key: 'other', label: '其他' },
+]
+
+const editCategories = [
   { key: 'sql', label: 'SQL' },
   { key: 'analytic', label: '分析型' },
   { key: 'embedded', label: '嵌入式' },
@@ -579,15 +678,12 @@ const categories = [
   { key: 'graph', label: '图数据库' },
 ]
 
-const CHINESE_DRIVER_IDS = new Set([
-  'dm', 'gbase8a', 'gbase8s', 'kingbase', 'kingbase-es',
-  'opengauss', 'gaussdb', 'sundb', 'xugudb', 'oceanbase', 'oceanbase-oracle'
-])
-
 const drivers = ref<DriverInfo[]>([])
 const selectedId = ref<string | null>(null)
+const route = useRoute()
 const searchText = ref('')
-const activeCategory = ref('all')
+const activeCategory = ref<DriverBrowseCategory>('all')
+const domesticOnly = ref(false)
 const detailTab = ref('basic')
 const downloadingAll = ref(false)
 const uploadingJar = ref(false)
@@ -598,6 +694,21 @@ const sortBy = ref<'recommended' | 'name' | 'status' | 'category'>('recommended'
 const jarInputRef = ref<HTMLInputElement>()
 const jarUploadTarget = ref<'detail' | 'edit'>('detail')
 const jarUploadReplaceIndex = ref<number | null>(null)
+const offlineZipInputRef = ref<HTMLInputElement>()
+const offlineZipTargetIndex = ref<number | null>(null)
+const uploadingOfflinePackage = ref(false)
+const downloadConfigVisible = ref(false)
+const downloadConfigLoading = ref(false)
+const downloadConfigSaving = ref(false)
+const downloadConfigResolvedRepositories = ref<string[]>([])
+const downloadConfigStorageDirectory = ref('')
+const downloadConfigForm = reactive<Pick<DriverDownloadConfig, 'mode' | 'customUrl'>>({
+  mode: 'CHINA',
+  customUrl: null,
+})
+const downloadHistoryVisible = ref(false)
+const downloadHistoryLoading = ref(false)
+const downloadHistory = ref<DriverDownloadTask[]>([])
 
 // Edit dialog state
 const editDialogVisible = ref(false)
@@ -618,11 +729,6 @@ const editNewParamValue = ref('')
 // Lib detail dialog
 const libDetailVisible = ref(false)
 const libDetailData = ref<DriverLibrary | null>(null)
-
-// Restore dialog
-const restoreDialogVisible = ref(false)
-const disabledDrivers = ref<DriverInfo[]>([])
-const restoreSelection = ref<DriverInfo[]>([])
 
 interface EditForm {
   name: string
@@ -665,12 +771,18 @@ const editRules: FormRules = {
 
 onMounted(async () => {
   drivers.value = await getDriverList()
+  // 支持从连接对话框「去驱动中心安装」跳转过来时预选对应驱动：/driver-center?select=<driverId>
+  const preselectId = typeof route.query.select === 'string' ? route.query.select : null
+  const preselected = preselectId ? drivers.value.find(d => d.id === preselectId && !d.disabled) : null
   const firstVisibleDriver = [...drivers.value]
     .filter(d => !d.disabled)
     .sort((a, b) => recommendedSortRank(a) - recommendedSortRank(b) || a.name.localeCompare(b.name))[0]
-  if (firstVisibleDriver) {
-    selectedId.value = firstVisibleDriver.id
+  const target = preselected ?? firstVisibleDriver
+  if (target) {
+    selectedId.value = target.id
   }
+  // 任务恢复可能早于驱动列表返回；列表就绪后重放快照，确保状态标签持续显示“下载中”。
+  listTrackedDriverDownloadTasks().forEach(updateDriverDownloadTaskSnapshot)
 })
 
 onMounted(() => {
@@ -684,25 +796,39 @@ onUnmounted(() => {
 
 // Computed
 const activeDrivers = computed(() => drivers.value.filter(d => !d.disabled))
+const facetDrivers = computed(() => domesticOnly.value
+  ? activeDrivers.value.filter(isDomesticDriver)
+  : activeDrivers.value)
+
+const availableCategories = computed(() => browseCategories.flatMap(category => {
+  const count = facetDrivers.value.filter(driver => driverMatchesCategory(driver, category.key)).length
+  return category.key === 'all' || count > 0 ? [{ ...category, count }] : []
+}))
 
 const filteredDrivers = computed(() => {
-  let list = activeDrivers.value
-  if (activeCategory.value !== 'all') {
-    if (activeCategory.value === 'chinese') {
-      list = list.filter(d => CHINESE_DRIVER_IDS.has(d.id))
-    } else {
-      list = list.filter(d => d.category === activeCategory.value)
-    }
+  let list = facetDrivers.value.filter(driver => driverMatchesCategory(driver, activeCategory.value))
+  const query = searchText.value.trim().toLocaleLowerCase()
+  if (query) {
+    list = list.filter(driver => {
+      const presentation = driverPresentation(driver)
+      const facetLabels = [
+        isPromotedDriver(driver) ? '常用 推荐 promoted' : '',
+        isDomesticDriver(driver) ? '国产 国内 domestic' : '',
+      ]
+      return [
+        driver.name,
+        driver.id,
+        driver.driverClass,
+        driver.description,
+        driver.category,
+        presentation.primaryCategory,
+        driverCategoryLabel(driver),
+        ...presentation.aliases,
+        ...facetLabels,
+      ].some(value => String(value || '').toLocaleLowerCase().includes(query))
+    })
   }
-  if (searchText.value) {
-    const q = searchText.value.toLowerCase()
-    list = list.filter(d =>
-      d.name.toLowerCase().includes(q) ||
-      d.driverClass.toLowerCase().includes(q) ||
-      d.description.toLowerCase().includes(q)
-    )
-  }
-  // Sort
+
   list = [...list]
   if (sortBy.value === 'recommended') {
     list.sort((a, b) => recommendedSortRank(a) - recommendedSortRank(b) || a.name.localeCompare(b.name))
@@ -715,7 +841,7 @@ const filteredDrivers = computed(() => {
       return ai - bi || a.name.localeCompare(b.name)
     })
   } else if (sortBy.value === 'category') {
-    list.sort((a, b) => a.category.localeCompare(b.category) || a.name.localeCompare(b.name))
+    list.sort((a, b) => driverCategoryLabel(a).localeCompare(driverCategoryLabel(b)) || a.name.localeCompare(b.name))
   }
   return list
 })
@@ -725,61 +851,134 @@ const selectedDriver = computed(() => {
   return drivers.value.find(d => d.id === selectedId.value && !d.disabled) || null
 })
 
+watch(availableCategories, categories => {
+  if (!categories.some(category => category.key === activeCategory.value)) activeCategory.value = 'all'
+})
+
+watch(filteredDrivers, visibleDrivers => {
+  if (!visibleDrivers.some(driver => driver.id === selectedId.value)) {
+    selectedId.value = visibleDrivers[0]?.id ?? null
+  }
+})
+
 const installedCount = computed(() => activeDrivers.value.filter(d => isInstalled(d)).length)
-const disabledCount = computed(() => drivers.value.filter(d => d.disabled).length)
 
 const hasDownloadableMissingLibs = computed(() => {
   if (!selectedDriver.value) return false
-  return selectedDriver.value.libraries.some(canDownloadLib)
+  return selectedDriver.value.libraries.some(lib => canDownloadLib(selectedDriver.value!, lib))
 })
 
-const hasEditDownloadableMissingLibs = computed(() => editForm.libraries.some(canDownloadLib))
+const hasEditDownloadableMissingLibs = computed(() => editForm.libraries.some(lib => Boolean(editingId.value && drivers.value.find(item => item.id === editingId.value && canDownloadLib(item, lib)))))
 
 // Helpers
-function isInstalled(d: DriverInfo) {
-  return d.libraries.length === 0 || d.libraries.every(l => l.status === 'installed' || l.status === 'available')
+function driverPresentation(driver: DriverInfo): DatabasePresentation {
+  return resolveDatabasePresentation(driver.id)
 }
 
-function canDownloadLib(lib: DriverLibrary) {
-  return lib.status === 'missing' && Boolean(lib.mavenCoords?.trim())
+function browseCategoryLabel(category: DatabasePrimaryCategory): string {
+  return browseCategories.find(item => item.key === category)?.label ?? category
+}
+
+function driverCategoryLabel(driver: DriverInfo): string {
+  return browseCategoryLabel(driverPresentation(driver).primaryCategory)
+}
+
+function isPromotedDriver(driver: DriverInfo): boolean {
+  return driver.promoted || driverPresentation(driver).facets.includes('promoted')
+}
+
+function isDomesticDriver(driver: DriverInfo): boolean {
+  return driverPresentation(driver).facets.includes('domestic')
+}
+
+function driverMatchesCategory(driver: DriverInfo, category: DriverBrowseCategory): boolean {
+  if (category === 'all') return true
+  if (category === 'promoted') return isPromotedDriver(driver)
+  return driverPresentation(driver).primaryCategory === category
+}
+
+function selectCategory(category: DriverBrowseCategory) {
+  activeCategory.value = category
+}
+
+function isBundledDriver(d: DriverInfo) {
+  return d.distribution === 'BUNDLED'
+}
+
+function isInstalled(d: DriverInfo) {
+  return d.availability === 'BUILT_IN' || d.availability === 'INSTALLED'
+}
+
+function canDownloadLib(driver: DriverInfo, lib: DriverLibrary) {
+  return Boolean(
+    driver.registryManaged
+    && driver.distribution === 'CNB_CURATED'
+    && !isBundledDriver(driver)
+    && lib.status === 'missing'
+    && lib.type === 'maven'
+    && lib.mavenCoords?.trim()
+  )
+}
+
+function persistedLibraryIndex(driver: DriverInfo, library: DriverLibrary) {
+  if (library.id == null) return -1
+  const matches = driver.libraries
+    .map((item, index) => item.id === library.id ? index : -1)
+    .filter(index => index >= 0)
+  return matches.length === 1 ? matches[0] : -1
+}
+
+function hasDuplicateLibraryIds(libraries: DriverLibrary[]) {
+  const ids = libraries.map(library => library.id).filter((id): id is number => id != null)
+  return new Set(ids).size !== ids.length
+}
+
+function isLocalUploadOnly(driver: DriverInfo, lib: DriverLibrary) {
+  return Boolean(
+    !isBundledDriver(driver)
+    && lib.status === 'missing'
+    && lib.type === 'maven'
+    && lib.mavenCoords?.trim()
+    && !canDownloadLib(driver, lib)
+  )
 }
 
 function canUploadJarLib(lib: DriverLibrary) {
   return lib.status === 'missing' && lib.type === 'jar' && !lib.mavenCoords?.trim()
 }
 
+function canImportOfflinePackage(driver: DriverInfo, lib: DriverLibrary) {
+  return Boolean(
+    driver.registryManaged
+    && driver.distribution === 'CNB_CURATED'
+    && !isBundledDriver(driver)
+    && lib.type === 'maven'
+  )
+}
+
 function recommendedSortRank(d: DriverInfo) {
-  const promotedRank = d.promoted ? 0 : 2
+  const promotedRank = isPromotedDriver(d) ? 0 : 2
   const installedRank = isInstalled(d) ? 0 : 1
   return promotedRank + installedRank
 }
 
-function hasUnknownLibraryStatus(d: DriverInfo) {
-  return d.libraries.some(l => l.status === 'unknown')
+function hasActiveTaskForDriver(driverId: string) {
+  return Object.values(driverDownloadTasks.value).some(task => task.driverKey === driverId && isDriverTaskActive(task))
 }
 
 function driverStatusLabel(d: DriverInfo) {
-  if (isInstalled(d)) {
-    return d.libraries.some(l => l.status === 'available') ? '已可用' : '已安装'
-  }
-  if (hasUnknownLibraryStatus(d)) return '状态未知'
+  if (hasActiveTaskForDriver(d.id)) return '下载中'
+  if (d.availability === 'BUILT_IN') return '内置'
+  if (d.availability === 'INSTALLED') return '已安装'
+  if (d.availability === 'UNKNOWN') return '状态未知'
   return '未安装'
 }
 
 function driverStatusType(d: DriverInfo) {
+  if (hasActiveTaskForDriver(d.id)) return 'warning'
   if (isInstalled(d)) return 'success'
-  if (hasUnknownLibraryStatus(d)) return 'info'
+  if (d.availability === 'UNKNOWN') return 'info'
   return 'warning'
-}
-
-function countByCategory(key: string) {
-  if (key === 'all') return activeDrivers.value.length
-  if (key === 'chinese') return activeDrivers.value.filter(d => CHINESE_DRIVER_IDS.has(d.id)).length
-  return activeDrivers.value.filter(d => d.category === key).length
-}
-
-function categoryLabel(cat: string) {
-  return categories.find(c => c.key === cat)?.label || cat
 }
 
 function libStatusLabel(status: string) {
@@ -805,12 +1004,24 @@ function copyText(text: string, label: string) {
   })
 }
 
-function driverLibraryTaskKey(driverId: string, libIndex: number) {
-  return `${driverId}:${libIndex}`
+function driverLibraryTaskKey(driverId: string, libIndex: number, libraryId?: number) {
+  return libraryId == null ? `${driverId}:index:${libIndex}` : `${driverId}:id:${libraryId}`
 }
 
 function getLibraryDownloadTask(driverId: string, libIndex: number): DriverDownloadTask | undefined {
-  return driverDownloadTasks.value[driverLibraryTaskKey(driverId, libIndex)]
+  const library = drivers.value.find(driver => driver.id === driverId)?.libraries[libIndex]
+  if (!library) return undefined
+  return driverDownloadTasks.value[driverLibraryTaskKey(driverId, libIndex, library.id)]
+}
+
+function taskLibrary(driver: DriverInfo | undefined, task: DriverDownloadTask) {
+  if (!driver) return undefined
+  if (task.libraryId == null) {
+    const library = driver.libraries[task.libraryIndex]
+    return library?.id == null ? library : undefined
+  }
+  const matches = driver.libraries.filter(library => library.id === task.libraryId)
+  return matches.length === 1 ? matches[0] : undefined
 }
 
 function isDriverTaskActive(task?: DriverDownloadTask): boolean {
@@ -822,6 +1033,28 @@ function driverDownloadByteSummary(task?: DriverDownloadTask): string {
   const completed = formatDriverDownloadBytes(task.completedUnits)
   if (task.totalUnits == null) return `已下载 ${completed}`
   return `${completed} / ${formatDriverDownloadBytes(task.totalUnits)}`
+}
+
+function hasDriverFallback(task?: DriverDownloadTask): boolean {
+  const attempts = task?.sourceAttemptHistory || []
+  return attempts.some(attempt => attempt.success === false) && attempts.some(attempt => attempt.success === true)
+}
+
+function hasDriverCircuitOpen(task?: DriverDownloadTask): boolean {
+  return (task?.sourceAttemptHistory || []).some(attempt => attempt.category === 'circuit-open')
+}
+
+function hasDriverTaskDetails(task?: DriverDownloadTask): boolean {
+  return Boolean(task && (
+    Object.keys(task.expectedSha256 || {}).length
+    || Object.keys(task.actualSha256 || {}).length
+    || task.sourceAttemptHistory?.length
+  ))
+}
+
+function driverTaskShaSummary(values?: Record<string, string>): string {
+  const entries = Object.entries(values || {})
+  return entries.length ? entries.map(([artifact, sha]) => `${artifact}=${sha}`).join('；') : '—'
 }
 
 function attachDriverDownloadTask(task: DriverDownloadTask) {
@@ -837,11 +1070,11 @@ function attachDriverDownloadTask(task: DriverDownloadTask) {
 function updateDriverDownloadTaskSnapshot(task: DriverDownloadTask) {
   driverDownloadTasks.value = {
     ...driverDownloadTasks.value,
-    [driverLibraryTaskKey(task.driverKey, task.libraryIndex)]: task
+    [driverLibraryTaskKey(task.driverKey, task.libraryIndex, task.libraryId)]: task
   }
 
   const driver = drivers.value.find(item => item.id === task.driverKey)
-  const library = driver?.libraries[task.libraryIndex]
+  const library = taskLibrary(driver, task)
   if (library && isDriverTaskActive(task)) library.status = 'downloading'
   if (library && (task.status === 'FAILED' || task.status === 'CANCELED') && library.status === 'downloading') {
     library.status = 'missing'
@@ -857,24 +1090,29 @@ async function refreshDriverAfterDownload(task: DriverDownloadTask) {
   try {
     const refreshed = await getDriverDetail(task.driverKey)
     if (!refreshed) return
+    invalidateDriverStatusCache()
     const driverIndex = drivers.value.findIndex(item => item.id === task.driverKey)
     if (driverIndex >= 0) drivers.value.splice(driverIndex, 1, refreshed)
     if (editingId.value === task.driverKey) editForm.libraries = refreshed.libraries.map(item => ({ ...item }))
   } catch {
     const driver = drivers.value.find(item => item.id === task.driverKey)
-    const library = driver?.libraries[task.libraryIndex]
-    if (library) library.status = task.status === 'COMPLETED' ? 'installed' : 'available'
+    const library = taskLibrary(driver, task)
+    if (library) library.status = 'unknown'
+    if (driver) driver.availability = 'UNKNOWN'
   }
 }
 
 async function startDriverLibraryDownload(driver: DriverInfo, libIndex: number, announce = true) {
   const lib = driver.libraries[libIndex]
-  if (!lib || !canDownloadLib(lib)) {
+  if (!lib || !canDownloadLib(driver, lib)) {
     if (lib && canUploadJarLib(lib)) onUploadJarFromDetail(libIndex)
     return undefined
   }
 
-  const currentTask = getLibraryDownloadTask(driver.id, libIndex)
+  const stableTask = driverDownloadTasks.value[driverLibraryTaskKey(driver.id, libIndex, lib.id)]
+  const currentTask = stableTask || (lib.id == null
+    ? driverDownloadTasks.value[driverLibraryTaskKey(driver.id, libIndex)]
+    : undefined)
   if (isDriverTaskActive(currentTask)) {
     if (announce) ElMessage.info(`${lib.name} 已在后台下载`)
     return currentTask
@@ -911,6 +1149,118 @@ async function onCancelDownload(task?: DriverDownloadTask) {
   }
 }
 
+async function onRetryDownload(task?: DriverDownloadTask) {
+  if (!task?.recoverable || task.status !== 'FAILED') return
+  try {
+    const retriedTask = await retryDriverDownloadTask(task.taskId)
+    attachDriverDownloadTask(retriedTask)
+    ElMessage.success('已创建重试任务')
+  } catch (error) {
+    const detail = error as { message?: unknown; response?: { data?: { message?: unknown } } }
+    const message = String(detail.response?.data?.message || detail.message || error || '未知错误')
+    if (message.includes('REGISTRY_CHANGED')) {
+      ElMessage.error('驱动 Registry 已更新，旧任务不能重试，请重新发起安装')
+      return
+    }
+    ElMessage.error(`重试失败：${message}`)
+  }
+}
+
+async function onShowDownloadConfig() {
+  downloadConfigVisible.value = true
+  downloadConfigLoading.value = true
+  try {
+    const config = await getDriverDownloadConfig()
+    downloadConfigForm.mode = config.mode
+    downloadConfigForm.customUrl = config.customUrl
+    downloadConfigResolvedRepositories.value = config.resolvedRepositories || []
+    downloadConfigStorageDirectory.value = config.storageDirectory || ''
+  } catch (error) {
+    ElMessage.error(`加载下载源配置失败：${String((error as Error)?.message || error || '未知错误')}`)
+  } finally {
+    downloadConfigLoading.value = false
+  }
+}
+
+async function onSaveDownloadConfig() {
+  if (downloadConfigForm.mode === 'CUSTOM') {
+    try {
+      const customUrl = new URL(downloadConfigForm.customUrl || '')
+      if (customUrl.protocol !== 'https:' || customUrl.username || customUrl.password
+        || customUrl.search || customUrl.hash) throw new Error('invalid')
+    } catch {
+      ElMessage.warning('自定义下载源必须是无凭据、无查询参数的 HTTPS URL')
+      return
+    }
+  }
+  downloadConfigSaving.value = true
+  try {
+    const saved = await saveDriverDownloadConfig({
+      mode: downloadConfigForm.mode,
+      customUrl: downloadConfigForm.mode === 'CUSTOM' ? downloadConfigForm.customUrl : null,
+    })
+    downloadConfigResolvedRepositories.value = saved.resolvedRepositories || []
+    downloadConfigStorageDirectory.value = saved.storageDirectory || ''
+    downloadConfigVisible.value = false
+    ElMessage.success('驱动下载源设置已保存')
+  } catch (error) {
+    ElMessage.error(`保存下载源配置失败：${String((error as Error)?.message || error || '未知错误')}`)
+  } finally {
+    downloadConfigSaving.value = false
+  }
+}
+
+async function onShowDownloadHistory() {
+  downloadHistoryVisible.value = true
+  downloadHistoryLoading.value = true
+  try {
+    downloadHistory.value = await listDriverDownloadTasks({
+      driverKey: selectedDriver.value?.id,
+      limit: 50,
+    })
+  } catch (error) {
+    ElMessage.error(`加载下载历史失败：${String((error as Error)?.message || error || '未知错误')}`)
+  } finally {
+    downloadHistoryLoading.value = false
+  }
+}
+
+function onImportOfflinePackage(libIndex: number) {
+  offlineZipTargetIndex.value = libIndex
+  offlineZipInputRef.value?.click()
+}
+
+async function onOfflineZipSelected(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  const driver = selectedDriver.value
+  const libIndex = offlineZipTargetIndex.value
+  if (!file || !driver || libIndex == null) return
+  if (!file.name.toLowerCase().endsWith('.zip')) {
+    ElMessage.warning('只支持导入 .zip 离线驱动包')
+    return
+  }
+  uploadingOfflinePackage.value = true
+  try {
+    const imported = await importDriverOfflinePackage(driver.id, libIndex, file)
+    driver.libraries.splice(libIndex, 1, imported)
+    driver.availability = 'INSTALLED'
+    invalidateDriverStatusCache()
+    const refreshed = await getDriverDetail(driver.id).catch(() => undefined)
+    if (refreshed) {
+      const driverIndex = drivers.value.findIndex(item => item.id === driver.id)
+      if (driverIndex >= 0) drivers.value.splice(driverIndex, 1, refreshed)
+    }
+    ElMessage.success(`${imported.name} 离线包校验、安装并激活成功`)
+  } catch (error) {
+    ElMessage.error(`离线包导入失败：${String((error as Error)?.message || error || '未知错误')}`)
+  } finally {
+    uploadingOfflinePackage.value = false
+    offlineZipTargetIndex.value = null
+  }
+}
+
 async function onRemoveLib(libIndex: number) {
   const d = selectedDriver.value
   if (!d) return
@@ -918,6 +1268,7 @@ async function onRemoveLib(libIndex: number) {
     await ElMessageBox.confirm('确认移除该驱动库？', '提示', { type: 'warning' })
     await removeDriverLib(d.id, libIndex)
     d.libraries.splice(libIndex, 1)
+    invalidateDriverStatusCache()
     ElMessage.success('已移除')
   } catch { /* cancelled */ }
 }
@@ -926,7 +1277,7 @@ async function onDownloadAll() {
   const driver = selectedDriver.value
   if (!driver) return
   const libraryIndexes = driver.libraries
-    .map((library, index) => canDownloadLib(library) ? index : -1)
+    .map((library, index) => canDownloadLib(driver, library) ? index : -1)
     .filter(index => index >= 0)
   if (!libraryIndexes.length) return
 
@@ -971,6 +1322,7 @@ async function onJarFileSelected(event: Event) {
   uploadingJar.value = true
   try {
     const uploaded = await uploadDriverJar(driverId, file)
+    invalidateDriverStatusCache()
     const driver = drivers.value.find(d => d.id === driverId)
     const replaceIndex = jarUploadReplaceIndex.value
     if (driver) {
@@ -1005,14 +1357,14 @@ async function onDeleteDriver() {
   if (!d) return
   try {
     await ElMessageBox.confirm(
-      `确认删除驱动「${d.name}」？可在"恢复"中找回。`,
+      `确认从驱动中心删除「${d.name}」？删除后将不再显示。`,
       '确认删除',
       { type: 'warning' }
     )
     await apiDeleteDriver(d.id)
     d.disabled = true
     selectedId.value = activeDrivers.value.length > 0 ? activeDrivers.value[0].id : null
-    ElMessage.success('已删除（可恢复）')
+    ElMessage.success('已从驱动中心删除')
   } catch { /* cancelled */ }
 }
 
@@ -1206,16 +1558,23 @@ async function onEditUpdateVersion() {
   const driver = drivers.value.find(item => item.id === editingId.value)
   if (!driver) return
 
+  if (hasDuplicateLibraryIds(editForm.libraries) || hasDuplicateLibraryIds(driver.libraries)) {
+    ElMessage.warning('驱动库标识重复，请先保存并刷新后再下载')
+    return
+  }
+
   const tasks: Array<DriverDownloadTask | undefined> = []
-  for (let i = 0; i < editForm.libraries.length; i++) {
-    const library = editForm.libraries[i]
-    if (!canDownloadLib(library)) continue
-    if (!library.id) {
-      ElMessage.warning('新增的 Maven 依赖请先保存，再下载')
+  for (const library of editForm.libraries) {
+    if (!canDownloadLib(driver, library)) continue
+    const persistedIndex = persistedLibraryIndex(driver, library)
+    if (persistedIndex < 0) {
+      ElMessage.warning('新增或已移除的 Maven 依赖请先保存，再下载')
       continue
     }
     library.status = 'downloading'
-    tasks.push(await startDriverLibraryDownload(driver, i, false))
+    const task = await startDriverLibraryDownload(driver, persistedIndex, false)
+    if (!task) library.status = 'missing'
+    tasks.push(task)
   }
   const createdCount = tasks.filter(Boolean).length
   if (createdCount) ElMessage.success(`已提交 ${createdCount} 个后台更新任务，可关闭编辑窗口`)
@@ -1289,37 +1648,13 @@ async function onResetDefaults() {
   } catch { /* cancelled */ }
 }
 
-// Restore deleted drivers
-async function onShowRestore() {
-  disabledDrivers.value = await getDisabledDrivers()
-  restoreSelection.value = []
-  restoreDialogVisible.value = true
-}
-
-function onRestoreSelChange(sel: DriverInfo[]) {
-  restoreSelection.value = sel
-}
-
-async function onConfirmRestore() {
-  for (const d of restoreSelection.value) {
-    await restoreDriver(d.id)
-    const local = drivers.value.find(x => x.id === d.id)
-    if (local) {
-      local.disabled = false
-    } else {
-      drivers.value.push(d)
-    }
-  }
-  restoreDialogVisible.value = false
-  ElMessage.success(`已恢复 ${restoreSelection.value.length} 个驱动`)
-}
 </script>
 
 <style scoped>
 .driver-center-page {
   height: 100%;
   display: grid;
-  grid-template-columns: 3fr 2fr;
+  grid-template-columns: minmax(380px, 0.9fr) minmax(500px, 1.1fr);
   gap: 10px;
   color: var(--text-primary);
   overflow: hidden;
@@ -1327,42 +1662,45 @@ async function onConfirmRestore() {
 
 /* LEFT PANEL */
 .driver-list-panel {
+  min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
   overflow: hidden;
   background: var(--bg-panel);
   border: 1px solid var(--border-color);
   border-radius: 10px;
-  padding: 14px 16px;
+  padding: 12px 14px;
 }
 .list-header {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
+  gap: 8px;
 }
 .list-header h2 { font-size: 18px; margin: 0; font-weight: 700; }
-.driver-count { font-size: 12px; color: var(--text-secondary); }
-.list-toolbar { display: flex; gap: 8px; align-items: center; }
-.search-input { flex: 1; }
-.sort-select { width: 100px; }
+.driver-count { font-size: 12px; color: var(--text-secondary); white-space: nowrap; }
+.list-toolbar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.list-toolbar :deep(.el-button + .el-button) { margin-left: 0; }
+.search-input { flex: 1 1 260px; min-width: 200px; }
+.sort-select { flex: 0 0 104px; }
 
 /* Category Tabs */
 .category-tabs {
   display: flex;
+  flex-wrap: wrap;
   gap: 4px;
-  overflow-x: auto;
-  padding-bottom: 4px;
 }
 .cat-tab {
-  height: 28px;
+  min-height: 26px;
   border: 1px solid var(--border-color);
-  border-radius: 8px;
+  border-radius: 7px;
   display: flex;
   align-items: center;
   gap: 4px;
-  padding: 0 10px;
+  padding: 3px 9px;
   font-size: 12px;
+  line-height: 1;
   color: var(--text-secondary);
   background: var(--bg-elevated);
   cursor: pointer;
@@ -1381,17 +1719,19 @@ async function onConfirmRestore() {
 /* Driver Card Grid */
 .driver-card-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-  gap: 8px;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 6px;
   overflow-y: auto;
   flex: 1;
   align-content: start;
+  padding-right: 2px;
 }
 .driver-card {
   display: flex;
   align-items: flex-start;
-  gap: 10px;
-  padding: 12px;
+  gap: 8px;
+  min-width: 0;
+  padding: 9px 10px;
   background: var(--bg-elevated);
   border: 1px solid var(--border-color);
   border-radius: 8px;
@@ -1411,8 +1751,8 @@ async function onConfirmRestore() {
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 25%, transparent);
 }
 .card-db-icon {
-  width: 30px;
-  height: 30px;
+  width: 28px;
+  height: 28px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1420,19 +1760,40 @@ async function onConfirmRestore() {
 }
 .card-body { min-width: 0; flex: 1; }
 .card-title {
+  min-width: 0;
   font-size: 13px;
   font-weight: 600;
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   margin-bottom: 2px;
 }
-.card-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.card-title .el-tag { flex-shrink: 0; }
+.card-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.db-type-facet {
+  flex: 0 0 auto;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: color-mix(in srgb, var(--accent) 82%, var(--text-primary));
+  font-size: 9px;
+  font-weight: 500;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+.card-meta {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 18px;
+  color: var(--text-secondary);
+  font-size: 10px;
+}
 .card-driver-class {
   font-size: 10px;
   color: var(--text-muted);
   font-family: 'Cascadia Code', 'Fira Code', monospace;
-  margin-bottom: 2px;
+  margin-bottom: 1px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1457,13 +1818,14 @@ async function onConfirmRestore() {
 
 /* RIGHT PANEL */
 .driver-detail-panel {
+  min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
   background: var(--bg-panel);
   border: 1px solid var(--border-color);
   border-radius: 10px;
-  padding: 16px;
+  padding: 14px;
   overflow-y: auto;
 }
 .detail-header {
@@ -1510,6 +1872,31 @@ async function onConfirmRestore() {
 .option-tags { display: flex; gap: 4px; flex-wrap: wrap; }
 
 /* Library Table */
+.library-info {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 8px;
+  white-space: nowrap;
+}
+.library-name {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.library-meta {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 5px;
+  color: var(--text-secondary);
+  font-size: 10px;
+  white-space: nowrap;
+}
+.library-version,
+.library-size { white-space: nowrap; }
 .library-task-status {
   display: flex;
   flex-direction: column;
@@ -1518,14 +1905,32 @@ async function onConfirmRestore() {
 }
 .library-task-status > .el-tag { align-self: center; }
 .library-task-step,
-.library-task-bytes {
+.library-task-bytes,
+.library-task-meta {
   color: var(--text-secondary);
   font-size: 10px;
   line-height: 1.2;
+  overflow-wrap: anywhere;
 }
+.library-task-error { color: var(--danger); font-size: 10px; overflow-wrap: anywhere; }
+.library-task-flags { display: flex; justify-content: flex-start; gap: 4px; flex-wrap: wrap; }
+.library-task-details {
+  margin-top: 2px;
+  padding-top: 3px;
+  border-top: 1px dashed var(--border-color);
+  text-align: left;
+  font-size: 10px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+.library-task-details summary { cursor: pointer; color: var(--accent); }
 .library-task-progress { width: 100%; }
+.download-config-list { display: flex; flex-direction: column; gap: 4px; overflow-wrap: anywhere; }
 
 .lib-table { width: 100%; }
+.library-main-table :deep(.el-table__cell) { padding: 6px 0; }
+.library-main-table :deep(.el-table__header .cell) { white-space: nowrap; }
 
 /* Property Editor */
 .prop-editor { display: flex; flex-direction: column; gap: 6px; }
@@ -1539,11 +1944,14 @@ async function onConfirmRestore() {
 /* Actions */
 .detail-actions {
   display: flex;
-  gap: 8px;
-  padding-top: 12px;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 10px;
   border-top: 1px solid var(--border-color);
   margin-top: auto;
 }
+.detail-actions :deep(.el-button + .el-button) { margin-left: 0; }
 
 /* Empty State */
 .detail-empty {
@@ -1591,4 +1999,25 @@ async function onConfirmRestore() {
 }
 
 .btn-icon { margin-right: 4px; vertical-align: middle; }
+/* 图标 SVG 内嵌硬编码蓝色，主色按钮蓝底上看不清，强制继承按钮文字色 */
+.detail-actions .el-button--primary :deep(.d-icon svg path) { fill: currentColor; }
+
+@media (max-width: 1180px) {
+  .driver-center-page {
+    grid-template-columns: minmax(0, 1fr);
+    align-content: start;
+    overflow-y: auto;
+  }
+  .driver-list-panel {
+    min-height: 360px;
+    height: min(46vh, 520px);
+  }
+  .driver-detail-panel {
+    min-height: 520px;
+    overflow: visible;
+  }
+  .detail-tabs,
+  .detail-tabs :deep(.el-tabs__content) { overflow: visible; }
+  .search-input { flex-basis: min(100%, 320px); }
+}
 </style>

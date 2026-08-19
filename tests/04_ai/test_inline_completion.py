@@ -1,6 +1,6 @@
 """Monaco 内联补全 API（AI-TASK-030/031/032）"""
 from tests.config import *
-from tests.utils import api_post, ok, fail, skip, run_module, get_module_name
+from tests.utils import api_post, api_post_ai, ok, fail, skip, run_module, get_module_name
 
 
 def test_all():
@@ -8,7 +8,7 @@ def test_all():
 
     # 1. 内联补全端点 — 验证端点可用（POST /api/ai/inline-complete，AI-TASK-030/031/032 已实现）
     try:
-        data = api_post("/api/ai/inline-complete", {
+        data = api_post_ai("/api/ai/inline-complete", {
             "dataSourceId": MYSQL_DS_ID,
             "databaseName": "mysql",
             "sql": "SELECT * FROM ",

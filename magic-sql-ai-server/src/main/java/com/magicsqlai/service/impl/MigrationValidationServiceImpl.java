@@ -387,10 +387,11 @@ public class MigrationValidationServiceImpl implements MigrationValidationServic
     }
 
     private String quoteIdentifierSegment(String identifier, String dbType) {
-        if (isDbType(dbType, "MYSQL", "MARIADB", "TIDB", "DORIS", "STARROCKS")) {
+        if (isDbType(dbType, "MYSQL", "MARIADB", "TIDB", "DORIS", "STARROCKS",
+                "PERCONA", "MATRIXONE", "GREPTIMEDB", "AURORA_MYSQL")) {
             return "`" + identifier + "`";
         }
-        if (isDbType(dbType, "SQLSERVER")) {
+        if (isDbType(dbType, "SQLSERVER", "AZURE_SQL", "AZURE_SYNAPSE", "BABELFISH")) {
             return "[" + identifier + "]";
         }
         return "\"" + identifier + "\"";

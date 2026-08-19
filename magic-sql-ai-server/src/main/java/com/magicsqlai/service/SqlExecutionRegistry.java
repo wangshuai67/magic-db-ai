@@ -5,10 +5,12 @@ import lombok.extern.slf4j.Slf4j;
 import java.sql.SQLFeatureNotSupportedException;
 import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -306,6 +308,31 @@ public class SqlExecutionRegistry {
             // 语句刚好在 cancel 之前跑完并关闭是正常竞态，不是错误。
             log.warn("[sql-cancel] Statement.cancel() failed executionId={}: {}", executionId, e.getMessage());
             return CancelOutcome.FAILED;
+        }
+    }
+
+    /**
+     * Returns only per-data-source counts. No execution id, database name, Statement or SQL text escapes.
+     */
+    public ActiveExecutionSummary summarizeByDataSourceIds(Collection<Long> dataSourceIds) {
+        if (dataSourceIds == null || dataSourceIds.isEmpty()) {
+            return new ActiveExecutionSummary(Map.of(), 0);
+        }
+        Set<Long> targets = Set.copyOf(dataSourceIds);
+        Map<Long, Integer> counts = new LinkedHashMap<>();
+        for (Registration registration : active.values()) {
+            Long dataSourceId = registration.dataSourceId;
+            if (dataSourceId != null && targets.contains(dataSourceId)) {
+                counts.merge(dataSourceId, 1, Integer::sum);
+            }
+        }
+        int total = counts.values().stream().mapToInt(Integer::intValue).sum();
+        return new ActiveExecutionSummary(Map.copyOf(counts), total);
+    }
+
+    public record ActiveExecutionSummary(Map<Long, Integer> countsByDataSourceId, int total) {
+        public int countFor(Long dataSourceId) {
+            return dataSourceId == null ? 0 : countsByDataSourceId.getOrDefault(dataSourceId, 0);
         }
     }
 

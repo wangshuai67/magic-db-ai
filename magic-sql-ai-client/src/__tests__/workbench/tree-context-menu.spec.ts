@@ -57,6 +57,11 @@ const hoisted = vi.hoisted(() => ({
   loadTablesForDatabaseMock: vi.fn().mockResolvedValue([]),
   loadStrategyForConnectionMock: vi.fn().mockResolvedValue('CATALOG_ONLY'),
   loadSchemasForDatabaseMock: vi.fn().mockResolvedValue([]),
+  databaseCapabilitiesStore: {
+    hasSnapshot: false,
+    supports: vi.fn((_dbType?: string, _feature?: string) => true),
+    unsupportedReason: vi.fn((_dbType?: string, _feature?: string) => null),
+  },
 }))
 
 const dataSourceList = reactive<any[]>([
@@ -67,6 +72,7 @@ const dataSourceList = reactive<any[]>([
   { id: 5, name: 'mongo-app', dbType: 'MONGODB', host: 'mongo.internal', port: 27017 },
   { id: 6, name: 'pg-analytics', dbType: 'POSTGRESQL', host: 'pg.internal', port: 5432 },
   { id: 7, name: 'mssql-sales', dbType: 'SQLSERVER', host: 'mssql.internal', port: 1433 },
+  { id: 8, name: 'iotdb-factory', dbType: 'Apache IoTDB', host: 'iotdb.internal', port: 6667 },
 ])
 
 const treeNodesMap: Record<string, any> = {}
@@ -78,7 +84,7 @@ function resetTreeNodesMap() {
   for (const key of Object.keys(treeNodesMap)) delete treeNodesMap[key]
   extraTreeNodes.length = 0
   createdTabs.length = 0
-  for (const id of [1, 2, 3, 4, 5, 6, 7]) {
+  for (const id of [1, 2, 3, 4, 5, 6, 7, 8]) {
     treeNodesMap[`conn-${id}`] = {
       loaded: true,
       loading: true,
@@ -272,6 +278,10 @@ vi.mock('../../api/ai', () => ({
 }))
 
 vi.mock('../../stores/workbench', () => ({ useWorkbenchStore: () => workbenchStore }))
+
+vi.mock('../../stores/databaseCapabilities', () => ({
+  useDatabaseCapabilitiesStore: () => hoisted.databaseCapabilitiesStore,
+}))
 
 vi.mock('../../stores/tabs', () => ({
   useTabStore: () => ({
@@ -599,8 +609,10 @@ function mountWorkbench() {
         ElScrollbar: Passthrough,
         ElTree: ElTreeStub,
         ElDialog: DialogStub,
+        ElDrawer: DialogStub,
         ElForm: Passthrough,
         ElFormItem: Passthrough,
+        ElInputNumber: true,
         ElSwitch: true,
         ElCheckbox: true,
         ElRadioGroup: Passthrough,
@@ -642,6 +654,7 @@ function mountWorkbench() {
         KafkaClusterTab: true,
         KafkaTopicTab: true,
         KafkaConsumerGroupTab: true,
+        Loading: true,
         MonacoSqlEditor: true,
         ServerMonitor: true,
         BackupRestore: true,
@@ -830,6 +843,10 @@ const nodes = {
     id: 'table-1-demo-orders', name: 'orders', nodeKind: 'table', connId: 1, dbType: 'MYSQL',
     dbName: 'demo', tableKey: 'orders', isLeaf: true,
   },
+  iotdbDevice: {
+    id: 'table-88-root-factory-line1-device1', name: 'line1.device1', nodeKind: 'table',
+    connId: 88, dbType: 'Apache IoTDB', dbName: 'root.factory', tableKey: 'line1.device1', isLeaf: true,
+  },
   mysqlView: {
     id: 'view-1-demo-v_orders', name: 'v_orders', nodeKind: 'dbObject', objectKind: 'view',
     connId: 1, dbType: 'MYSQL', dbName: 'demo', isLeaf: true,
@@ -981,6 +998,9 @@ beforeEach(() => {
   sessionStorage.clear()
   activeTab.resultState = { breadcrumb: '', kind: 'grid', columns: [], rows: [] }
   activeTab.resultSets = []
+  hoisted.databaseCapabilitiesStore.hasSnapshot = false
+  hoisted.databaseCapabilitiesStore.supports.mockReset().mockReturnValue(true)
+  hoisted.databaseCapabilitiesStore.unsupportedReason.mockReset().mockReturnValue(null)
   openTabs.splice(0, openTabs.length, activeTab)
   // activeSchema 是 toolContextSchemaName 的兜底源，用例会故意写脏它来验作用域不串味，
   // 不逐例复位会漏到后面的用例里
@@ -1868,6 +1888,103 @@ describe('folder 节点', () => {
   })
 })
 
+describe('table 节点 · IoTDB 与受限 P1 方言', () => {
+  it('IoTDB 用节点方言和 database 拼完整路径，不依赖连接列表', async () => {
+    const w = await boot(nodes.iotdbDevice)
+    await openMenu(w, 'line1.device1')
+    expect(topLevelLabels()).toEqual([
+      '打开数据', '打开 SQL 查询', '生成 SELECT',
+      '导出数据', '复制为', '数据对比…', '复制表名', '删除表',
+    ])
+    expect(allLabels()).toEqual(expect.arrayContaining([
+      '快速导出 CSV', '快速导出 JSON', '加载到结果面板', 'CSV', 'JSON',
+    ]))
+    for (const forbidden of ['设计表', '生成 INSERT', '生成 UPDATE', '查看 DDL', '重命名', '导入数据…', 'INSERT SQL', '生成测试数据', 'ER 图…', '更多工具与插件']) {
+      expect(allLabels(), forbidden).not.toContain(forbidden)
+    }
+
+    await clickItem('生成 SELECT')
+    expect(createdTabs.at(-1)).toMatchObject({
+      mode: 'query', connectionId: 88, title: 'line1.device1',
+      sql: 'SELECT *\nFROM root.factory.line1.device1;',
+    })
+
+    await pick(w, 'line1.device1', '打开数据')
+    expect(createdTabs.at(-1)).toMatchObject({
+      mode: 'data', connectionId: 88, database: 'root.factory', title: 'root.factory.line1.device1',
+    })
+
+    const confirm = vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as any)
+    await pick(w, 'line1.device1', '删除表')
+    expect(confirm).toHaveBeenCalledWith(
+      '确定要删除设备 "root.factory.line1.device1" 下的全部时序吗？此操作不可恢复。',
+      '删除设备下全部时序',
+      { confirmButtonText: '删除', cancelButtonText: '取消', type: 'warning' },
+    )
+    expect(hoisted.executeSqlMock).toHaveBeenCalledWith({
+      dataSourceId: 88,
+      databaseName: 'root.factory',
+      schemaName: undefined,
+      sql: 'DELETE TIMESERIES root.factory.line1.device1.*',
+    })
+  })
+
+  it('IoTDB 删除缺少 database 时在确认和执行前阻断', async () => {
+    const node = {
+      id: 'table-89-orphan-device', name: 'orphan.device', nodeKind: 'table',
+      connId: 89, dbType: 'Apache IoTDB', dbName: '', tableKey: 'orphan.device', isLeaf: true,
+    }
+    const confirm = vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as any)
+    const w = await boot(node)
+    await pick(w, 'orphan.device', '删除表')
+
+    expect(confirm).not.toHaveBeenCalled()
+    expect(hoisted.executeSqlMock).not.toHaveBeenCalled()
+    expect(ElMessage.warning).toHaveBeenCalledWith('节点缺少数据库上下文，已阻止删除')
+  })
+
+  it.each([
+    ['SelectDB', 'selectdb_orders'],
+    ['KWDB', 'kwdb_metrics'],
+    ['Manticore Search', 'products'],
+    ['QuestDB', 'trades'],
+    ['Trino', 'events'],
+    ['Apache Spark', 'facts'],
+  ])('%s 只开放已验证的只读对象动作', async (dbType, name) => {
+    const node = {
+      id: `table-p1-${name}`, name, nodeKind: 'table', connId: 80,
+      dbType, dbName: 'demo', tableKey: name, isLeaf: true,
+    }
+    const w = await boot(node)
+    await openMenu(w, name)
+    expect(topLevelLabels()).toEqual([
+      '打开数据', '打开 SQL 查询', '生成 SELECT',
+      '导出数据', '复制为', '数据对比…', '复制表名',
+    ])
+    expect(allLabels()).not.toContain('删除表')
+    expect(allLabels()).not.toContain('更多工具与插件')
+    disposeWorkbench(w)
+  })
+
+  it.each([
+    ['Cloudberry', 'cloudberry_orders'],
+    ['GoldenDB', 'goldendb_orders'],
+    ['TDSQL', 'tdsql_orders'],
+    ['PolarDB', 'polardb_orders'],
+    ['GreatSQL', 'greatsql_orders'],
+  ])('%s 保持后端已开放的关系型写动作', async (dbType, name) => {
+    const node = {
+      id: `table-writable-${name}`, name, nodeKind: 'table', connId: 80,
+      dbType, dbName: 'demo', schemaName: dbType === 'Cloudberry' ? 'public' : undefined,
+      tableKey: name, isLeaf: true,
+    }
+    const w = await boot(node)
+    await openMenu(w, name)
+    expect(allLabels()).toEqual(expect.arrayContaining(['设计表', '生成 INSERT', '生成 UPDATE', '删除表']))
+    disposeWorkbench(w)
+  })
+})
+
 describe('table 节点 · 关系型（MySQL）', () => {
   it('顶层菜单齐全，且导出/复制为/字典/测试数据是子菜单', async () => {
     const w = await boot(nodes.mysqlTable)
@@ -1932,9 +2049,17 @@ describe('table 节点 · 关系型（MySQL）', () => {
     expect(createdTabs.at(-1).designerInfo).toMatchObject({ designerMode: 'alter', tableName: 'orders' })
   })
 
-  it('查看 DDL → 开 ddl tab，objectInfo 指向该表', async () => {
+  it('服务端禁用变更 DDL 时仍保留查看 DDL，并隐藏重命名与删除', async () => {
+    hoisted.databaseCapabilitiesStore.hasSnapshot = true
+    hoisted.databaseCapabilitiesStore.supports.mockImplementation((_dbType?: string, feature?: string) => feature !== 'ddl')
     const w = await boot(nodes.mysqlTable)
-    await pick(w, 'orders', '查看 DDL')
+    await openMenu(w, 'orders')
+
+    expect(allLabels()).toContain('查看 DDL')
+    expect(allLabels()).not.toContain('重命名')
+    expect(allLabels()).not.toContain('删除表')
+
+    await clickItem('查看 DDL')
     expect(createdTabs.at(-1)).toMatchObject({ mode: 'ddl', title: '表 orders', connectionId: 1 })
     expect(createdTabs.at(-1).objectInfo).toMatchObject({ objectKind: 'table', objectName: 'orders', dbName: 'demo' })
   })
@@ -3338,23 +3463,35 @@ describe('Kafka 节点', () => {
     expect(topLevelLabels()).toEqual(['新建 Topic...', '刷新 Topics'])
   })
 
-  it('新建 Topic → prompt 后按 1 分区 1 副本创建', async () => {
-    vi.spyOn(ElMessageBox, 'prompt').mockResolvedValue({ value: 'payments.v1' } as any)
+  it('新建 Topic → 打开独立创建对话框并传入数据源', async () => {
     const w = await boot(nodes.kafkaTopicsFolder)
     await pick(w, 'Topics', '新建 Topic...')
     await flushPromises()
-    expect(hoisted.kafkaCreateTopicMock).toHaveBeenCalledWith({
-      dataSourceId: 3, topicName: 'payments.v1', partitions: 1, replicationFactor: 1,
-    })
-    expect(ElMessage.success).toHaveBeenCalledWith('Topic "payments.v1" 已创建')
+    const dialog = w.findComponent({ name: 'KafkaCreateTopicDialog' })
+    expect(dialog.exists()).toBe(true)
+    expect(dialog.props('modelValue')).toBe(true)
+    expect(dialog.props('dataSourceId')).toBe(3)
+    expect(hoisted.kafkaCreateTopicMock).not.toHaveBeenCalled()
   })
 
-  it('新建 Topic 取消 → 不建', async () => {
-    vi.spyOn(ElMessageBox, 'prompt').mockRejectedValue('cancel')
+  it('创建成功事件只刷新 Topics 节点，不刷新整个连接', async () => {
+    const topicsTreeNode = {
+      loaded: true,
+      loading: false,
+      childNodes: [{ id: 'existing-topic' }],
+      expand: vi.fn((done?: () => void) => done?.()),
+      data: nodes.kafkaTopicsFolder,
+    }
+    treeNodesMap['kafka-topics-3'] = topicsTreeNode
     const w = await boot(nodes.kafkaTopicsFolder)
     await pick(w, 'Topics', '新建 Topic...')
     await flushPromises()
-    expect(hoisted.kafkaCreateTopicMock).not.toHaveBeenCalled()
+    w.findComponent({ name: 'KafkaCreateTopicDialog' }).vm.$emit('success')
+    await flushPromises()
+
+    expect(topicsTreeNode.childNodes).toEqual([])
+    expect(topicsTreeNode.expand).toHaveBeenCalled()
+    expect(hoisted.refreshConnectionMock).not.toHaveBeenCalled()
   })
 
   it('Topic 节点菜单五项', async () => {

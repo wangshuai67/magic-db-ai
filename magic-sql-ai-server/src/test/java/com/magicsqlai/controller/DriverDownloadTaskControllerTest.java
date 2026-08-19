@@ -1,5 +1,7 @@
 package com.magicsqlai.controller;
 
+import com.magicsqlai.common.GlobalExceptionHandler;
+import com.magicsqlai.driver.registry.DriverRegistryChangedException;
 import com.magicsqlai.service.DriverCenterService;
 import com.magicsqlai.service.DriverDownloadTaskService;
 import com.magicsqlai.vo.DriverDownloadTaskVO;
@@ -28,6 +30,7 @@ class DriverDownloadTaskControllerTest {
         DriverCenterService driverCenterService = mock(DriverCenterService.class);
         mockMvc = MockMvcBuilders.standaloneSetup(
                         new DriverCenterController(driverCenterService, driverDownloadTaskService))
+                .setControllerAdvice(new GlobalExceptionHandler())
                 .build();
     }
 
@@ -100,6 +103,38 @@ class DriverDownloadTaskControllerTest {
                 .andExpect(jsonPath("$.data.cancelable").value(false));
 
         verify(driverDownloadTaskService).cancelTask("download-task-3");
+        verifyNoMoreInteractions(driverDownloadTaskService);
+    }
+
+    @Test
+    void retryDownloadTaskReturnsRegistryChangedAsHttp409() throws Exception {
+        when(driverDownloadTaskService.retryTask("stale-task"))
+                .thenThrow(new DriverRegistryChangedException());
+
+        mockMvc.perform(post("/api/drivers/download-tasks/stale-task/retry"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value(409))
+                .andExpect(jsonPath("$.message").value("REGISTRY_CHANGED"));
+
+        verify(driverDownloadTaskService).retryTask("stale-task");
+        verifyNoMoreInteractions(driverDownloadTaskService);
+    }
+
+    @Test
+    void retryDownloadTaskUsesRealRouteAndReturnsLineage() throws Exception {
+        DriverDownloadTaskVO task = task("download-task-4", "PENDING", "PENDING", true);
+        task.setRetryOfTaskId("download-task-3");
+        task.setRecoverable(false);
+        when(driverDownloadTaskService.retryTask("download-task-3")).thenReturn(task);
+
+        mockMvc.perform(post("/api/drivers/download-tasks/download-task-3/retry"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.taskId").value("download-task-4"))
+                .andExpect(jsonPath("$.data.retryOfTaskId").value("download-task-3"))
+                .andExpect(jsonPath("$.data.status").value("PENDING"));
+
+        verify(driverDownloadTaskService).retryTask("download-task-3");
         verifyNoMoreInteractions(driverDownloadTaskService);
     }
 

@@ -109,6 +109,79 @@ public final class DatabaseCapabilityManifest {
         register(result, DbTypeEnum.KAFKA, DatabaseCapabilityDialectFamily.NOSQL, DatabaseCapabilityIdentifierQuote.NONE, DatabaseCapabilityIdentifierCase.PRESERVE, false, false, false, false, false, false, false, false, false, false);
         register(result, DbTypeEnum.DUCKDB, DatabaseCapabilityDialectFamily.SQLITE, DatabaseCapabilityIdentifierQuote.DOUBLE_QUOTE, DatabaseCapabilityIdentifierCase.PRESERVE, true, true, true, false, true, true, false, false, true, true);
 
+        register(result, DbTypeEnum.IOTDB, DatabaseCapabilityDialectFamily.ANSI, DatabaseCapabilityIdentifierQuote.BACKTICK, DatabaseCapabilityIdentifierCase.PRESERVE, false, false, true, false, false, true, false, false, false, true);
+        register(result, DbTypeEnum.CLOUDBERRY, DatabaseCapabilityDialectFamily.POSTGRESQL, DatabaseCapabilityIdentifierQuote.DOUBLE_QUOTE, DatabaseCapabilityIdentifierCase.LOWER, true, true, true, false, true, true, true, false, true, true);
+        register(result, DbTypeEnum.SELECTDB, DatabaseCapabilityDialectFamily.MYSQL, DatabaseCapabilityIdentifierQuote.BACKTICK, DatabaseCapabilityIdentifierCase.PRESERVE, false, false, true, false, false, true, false, false, false, true);
+        register(result, DbTypeEnum.KWDB, DatabaseCapabilityDialectFamily.POSTGRESQL, DatabaseCapabilityIdentifierQuote.DOUBLE_QUOTE, DatabaseCapabilityIdentifierCase.LOWER, false, false, true, false, false, true, false, false, false, true);
+        register(result, DbTypeEnum.GOLDENDB, DatabaseCapabilityDialectFamily.MYSQL, DatabaseCapabilityIdentifierQuote.BACKTICK, DatabaseCapabilityIdentifierCase.PRESERVE, true, true, true, true, true, true, true, true, true, true);
+        register(result, DbTypeEnum.TDSQL, DatabaseCapabilityDialectFamily.MYSQL, DatabaseCapabilityIdentifierQuote.BACKTICK, DatabaseCapabilityIdentifierCase.PRESERVE, true, true, true, true, true, true, true, true, true, true);
+        register(result, DbTypeEnum.POLARDB, DatabaseCapabilityDialectFamily.MYSQL, DatabaseCapabilityIdentifierQuote.BACKTICK, DatabaseCapabilityIdentifierCase.PRESERVE, true, true, true, true, true, true, true, true, true, true);
+        register(result, DbTypeEnum.GREATSQL, DatabaseCapabilityDialectFamily.MYSQL, DatabaseCapabilityIdentifierQuote.BACKTICK, DatabaseCapabilityIdentifierCase.PRESERVE, true, true, true, true, true, true, true, true, true, true);
+        register(result, DbTypeEnum.QUESTDB, DatabaseCapabilityDialectFamily.POSTGRESQL, DatabaseCapabilityIdentifierQuote.DOUBLE_QUOTE, DatabaseCapabilityIdentifierCase.LOWER, false, false, true, false, false, true, false, false, false, true);
+        register(result, DbTypeEnum.MANTICORE, DatabaseCapabilityDialectFamily.MYSQL, DatabaseCapabilityIdentifierQuote.BACKTICK, DatabaseCapabilityIdentifierCase.PRESERVE, false, false, true, false, false, true, false, false, false, true);
+        register(result, DbTypeEnum.TRINO, DatabaseCapabilityDialectFamily.ANSI, DatabaseCapabilityIdentifierQuote.DOUBLE_QUOTE, DatabaseCapabilityIdentifierCase.LOWER, false, false, true, false, false, true, false, false, false, true);
+        register(result, DbTypeEnum.SPARK, DatabaseCapabilityDialectFamily.ANSI, DatabaseCapabilityIdentifierQuote.BACKTICK, DatabaseCapabilityIdentifierCase.PRESERVE, false, false, true, false, false, true, false, false, false, true);
+
+        register(result, DbTypeEnum.YUGABYTEDB, DatabaseCapabilityDialectFamily.POSTGRESQL, DatabaseCapabilityIdentifierQuote.DOUBLE_QUOTE, DatabaseCapabilityIdentifierCase.LOWER, true, true, true, false, true, true, true, false, true, true);
+        register(result, DbTypeEnum.ALLOYDB, DatabaseCapabilityDialectFamily.POSTGRESQL, DatabaseCapabilityIdentifierQuote.DOUBLE_QUOTE, DatabaseCapabilityIdentifierCase.LOWER, true, true, true, false, true, true, true, false, true, true);
+        register(result, DbTypeEnum.SINGLESTORE, DatabaseCapabilityDialectFamily.MYSQL, DatabaseCapabilityIdentifierQuote.BACKTICK, DatabaseCapabilityIdentifierCase.PRESERVE, true, true, true, false, true, true, true, true, true, true);
+        // Snowflake / Firebird / Sybase ASE / SAP HANA are new engine families with no live
+        // handshake yet, so they follow the conservative P1 profile: read + explain + export
+        // only. Promote a flag here once a real instance verifies that surface.
+        register(result, DbTypeEnum.SNOWFLAKE, DatabaseCapabilityDialectFamily.ANSI, DatabaseCapabilityIdentifierQuote.DOUBLE_QUOTE, DatabaseCapabilityIdentifierCase.UPPER, false, false, true, false, false, true, false, false, false, true);
+        register(result, DbTypeEnum.FIREBIRD, DatabaseCapabilityDialectFamily.ANSI, DatabaseCapabilityIdentifierQuote.DOUBLE_QUOTE, DatabaseCapabilityIdentifierCase.UPPER, false, false, true, false, false, true, false, false, false, true);
+        register(result, DbTypeEnum.SYBASE, DatabaseCapabilityDialectFamily.SQLSERVER, DatabaseCapabilityIdentifierQuote.BRACKET, DatabaseCapabilityIdentifierCase.PRESERVE, false, false, true, false, false, true, false, false, false, true);
+        register(result, DbTypeEnum.SAP_HANA, DatabaseCapabilityDialectFamily.ANSI, DatabaseCapabilityIdentifierQuote.DOUBLE_QUOTE, DatabaseCapabilityIdentifierCase.UPPER, false, false, true, false, false, true, false, false, false, true);
+
+        // Same conservative profile for the second batch: contract-level support only.
+        // HighGo and Vastbase are PostgreSQL forks and follow PG identifier folding.
+        register(result, DbTypeEnum.VERTICA, DatabaseCapabilityDialectFamily.ANSI, DatabaseCapabilityIdentifierQuote.DOUBLE_QUOTE, DatabaseCapabilityIdentifierCase.LOWER, false, false, true, false, false, true, false, false, false, true);
+        register(result, DbTypeEnum.TERADATA, DatabaseCapabilityDialectFamily.ANSI, DatabaseCapabilityIdentifierQuote.DOUBLE_QUOTE, DatabaseCapabilityIdentifierCase.UPPER, false, false, true, false, false, true, false, false, false, true);
+        register(result, DbTypeEnum.EXASOL, DatabaseCapabilityDialectFamily.ANSI, DatabaseCapabilityIdentifierQuote.DOUBLE_QUOTE, DatabaseCapabilityIdentifierCase.UPPER, false, false, true, false, false, true, false, false, false, true);
+        register(result, DbTypeEnum.HIGHGO, DatabaseCapabilityDialectFamily.POSTGRESQL, DatabaseCapabilityIdentifierQuote.DOUBLE_QUOTE, DatabaseCapabilityIdentifierCase.LOWER, false, false, true, false, false, true, false, false, false, true);
+        register(result, DbTypeEnum.VASTBASE, DatabaseCapabilityDialectFamily.POSTGRESQL, DatabaseCapabilityIdentifierQuote.DOUBLE_QUOTE, DatabaseCapabilityIdentifierCase.LOWER, false, false, true, false, false, true, false, false, false, true);
+
+        // Graph JDBC engines remain contract-level until live metadata and mutation tests exist.
+        register(result, DbTypeEnum.NEO4J, DatabaseCapabilityDialectFamily.GENERIC, DatabaseCapabilityIdentifierQuote.BACKTICK, DatabaseCapabilityIdentifierCase.PRESERVE, false, false, true, false, false, true, false, false, false, true);
+        register(result, DbTypeEnum.ORIENTDB, DatabaseCapabilityDialectFamily.GENERIC, DatabaseCapabilityIdentifierQuote.BACKTICK, DatabaseCapabilityIdentifierCase.PRESERVE, false, false, true, false, false, true, false, false, false, true);
+
+        // Newly curated JDBC families stay export-only until live capability handshakes verify more.
+        register(result, DbTypeEnum.CASSANDRA, DatabaseCapabilityDialectFamily.ANSI, DatabaseCapabilityIdentifierQuote.DOUBLE_QUOTE, DatabaseCapabilityIdentifierCase.PRESERVE, false, false, false, false, false, true, false, false, false, false);
+        register(result, DbTypeEnum.DATABEND, DatabaseCapabilityDialectFamily.ANSI, DatabaseCapabilityIdentifierQuote.DOUBLE_QUOTE, DatabaseCapabilityIdentifierCase.PRESERVE, false, false, false, false, false, true, false, false, false, false);
+        register(result, DbTypeEnum.DATABRICKS, DatabaseCapabilityDialectFamily.ANSI, DatabaseCapabilityIdentifierQuote.BACKTICK, DatabaseCapabilityIdentifierCase.PRESERVE, false, false, false, false, false, true, false, false, false, false);
+        register(result, DbTypeEnum.YASHANDB, DatabaseCapabilityDialectFamily.ORACLE, DatabaseCapabilityIdentifierQuote.DOUBLE_QUOTE, DatabaseCapabilityIdentifierCase.UPPER, false, false, false, false, false, true, false, false, false, false);
+        register(result, DbTypeEnum.IRIS, DatabaseCapabilityDialectFamily.GENERIC, DatabaseCapabilityIdentifierQuote.DOUBLE_QUOTE, DatabaseCapabilityIdentifierCase.PRESERVE, false, false, false, false, false, true, false, false, false, false);
+        register(result, DbTypeEnum.ACCESS, DatabaseCapabilityDialectFamily.SQLITE, DatabaseCapabilityIdentifierQuote.DOUBLE_QUOTE, DatabaseCapabilityIdentifierCase.PRESERVE, false, false, false, false, false, true, false, false, false, false);
+        register(result, DbTypeEnum.ATHENA, DatabaseCapabilityDialectFamily.ANSI, DatabaseCapabilityIdentifierQuote.DOUBLE_QUOTE, DatabaseCapabilityIdentifierCase.LOWER, false, false, false, false, false, true, false, false, false, false);
+        register(result, DbTypeEnum.ZOOKEEPER, DatabaseCapabilityDialectFamily.NOSQL, DatabaseCapabilityIdentifierQuote.NONE, DatabaseCapabilityIdentifierCase.PRESERVE, false, false, false, false, false, false, false, false, false, false);
+        register(result, DbTypeEnum.RABBITMQ, DatabaseCapabilityDialectFamily.NOSQL, DatabaseCapabilityIdentifierQuote.NONE, DatabaseCapabilityIdentifierCase.PRESERVE, false, false, false, false, false, false, false, false, false, false);
+        register(result, DbTypeEnum.ROCKETMQ, DatabaseCapabilityDialectFamily.NOSQL, DatabaseCapabilityIdentifierQuote.NONE, DatabaseCapabilityIdentifierCase.PRESERVE, false, false, false, false, false, false, false, false, false, false);
+        register(result, DbTypeEnum.PULSAR, DatabaseCapabilityDialectFamily.NOSQL, DatabaseCapabilityIdentifierQuote.NONE, DatabaseCapabilityIdentifierCase.PRESERVE, false, false, false, false, false, false, false, false, false, false);
+        register(result, DbTypeEnum.QDRANT, DatabaseCapabilityDialectFamily.NOSQL, DatabaseCapabilityIdentifierQuote.NONE, DatabaseCapabilityIdentifierCase.PRESERVE, false, false, false, false, false, false, false, false, false, false);
+
+        // Protocol-compatible aliases reusing existing drivers; none have a live handshake yet,
+        // so each follows the most conservative profile of its driver family.
+        register(result, DbTypeEnum.TIMESCALEDB, DatabaseCapabilityDialectFamily.POSTGRESQL, DatabaseCapabilityIdentifierQuote.DOUBLE_QUOTE, DatabaseCapabilityIdentifierCase.LOWER, false, false, true, false, false, true, false, false, false, true);
+        register(result, DbTypeEnum.EDB, DatabaseCapabilityDialectFamily.POSTGRESQL, DatabaseCapabilityIdentifierQuote.DOUBLE_QUOTE, DatabaseCapabilityIdentifierCase.LOWER, false, false, true, false, false, true, false, false, false, true);
+        register(result, DbTypeEnum.NEON, DatabaseCapabilityDialectFamily.POSTGRESQL, DatabaseCapabilityIdentifierQuote.DOUBLE_QUOTE, DatabaseCapabilityIdentifierCase.LOWER, false, false, true, false, false, true, false, false, false, true);
+        register(result, DbTypeEnum.SUPABASE, DatabaseCapabilityDialectFamily.POSTGRESQL, DatabaseCapabilityIdentifierQuote.DOUBLE_QUOTE, DatabaseCapabilityIdentifierCase.LOWER, false, false, true, false, false, true, false, false, false, true);
+        register(result, DbTypeEnum.RISINGWAVE, DatabaseCapabilityDialectFamily.POSTGRESQL, DatabaseCapabilityIdentifierQuote.DOUBLE_QUOTE, DatabaseCapabilityIdentifierCase.LOWER, false, false, true, false, false, true, false, false, false, true);
+        register(result, DbTypeEnum.MATERIALIZE, DatabaseCapabilityDialectFamily.POSTGRESQL, DatabaseCapabilityIdentifierQuote.DOUBLE_QUOTE, DatabaseCapabilityIdentifierCase.LOWER, false, false, true, false, false, true, false, false, false, true);
+        register(result, DbTypeEnum.CRATEDB, DatabaseCapabilityDialectFamily.POSTGRESQL, DatabaseCapabilityIdentifierQuote.DOUBLE_QUOTE, DatabaseCapabilityIdentifierCase.LOWER, false, false, true, false, false, true, false, false, false, true);
+        register(result, DbTypeEnum.AURORA_POSTGRESQL, DatabaseCapabilityDialectFamily.POSTGRESQL, DatabaseCapabilityIdentifierQuote.DOUBLE_QUOTE, DatabaseCapabilityIdentifierCase.LOWER, false, false, true, false, false, true, false, false, false, true);
+        register(result, DbTypeEnum.PERCONA, DatabaseCapabilityDialectFamily.MYSQL, DatabaseCapabilityIdentifierQuote.BACKTICK, DatabaseCapabilityIdentifierCase.PRESERVE, false, false, true, false, false, true, false, false, false, true);
+        register(result, DbTypeEnum.MATRIXONE, DatabaseCapabilityDialectFamily.MYSQL, DatabaseCapabilityIdentifierQuote.BACKTICK, DatabaseCapabilityIdentifierCase.PRESERVE, false, false, true, false, false, true, false, false, false, true);
+        register(result, DbTypeEnum.GREPTIMEDB, DatabaseCapabilityDialectFamily.MYSQL, DatabaseCapabilityIdentifierQuote.BACKTICK, DatabaseCapabilityIdentifierCase.PRESERVE, false, false, true, false, false, true, false, false, false, true);
+        register(result, DbTypeEnum.AURORA_MYSQL, DatabaseCapabilityDialectFamily.MYSQL, DatabaseCapabilityIdentifierQuote.BACKTICK, DatabaseCapabilityIdentifierCase.PRESERVE, false, false, true, false, false, true, false, false, false, true);
+        register(result, DbTypeEnum.AZURE_SQL, DatabaseCapabilityDialectFamily.SQLSERVER, DatabaseCapabilityIdentifierQuote.BRACKET, DatabaseCapabilityIdentifierCase.PRESERVE, false, false, true, false, false, true, false, false, false, true);
+        register(result, DbTypeEnum.AZURE_SYNAPSE, DatabaseCapabilityDialectFamily.SQLSERVER, DatabaseCapabilityIdentifierQuote.BRACKET, DatabaseCapabilityIdentifierCase.PRESERVE, false, false, true, false, false, true, false, false, false, true);
+        register(result, DbTypeEnum.BABELFISH, DatabaseCapabilityDialectFamily.SQLSERVER, DatabaseCapabilityIdentifierQuote.BRACKET, DatabaseCapabilityIdentifierCase.PRESERVE, false, false, true, false, false, true, false, false, false, true);
+        register(result, DbTypeEnum.ORACLE_AUTONOMOUS, DatabaseCapabilityDialectFamily.ORACLE, DatabaseCapabilityIdentifierQuote.DOUBLE_QUOTE, DatabaseCapabilityIdentifierCase.UPPER, false, false, false, false, false, true, false, false, false, false);
+        register(result, DbTypeEnum.SCYLLADB, DatabaseCapabilityDialectFamily.ANSI, DatabaseCapabilityIdentifierQuote.DOUBLE_QUOTE, DatabaseCapabilityIdentifierCase.PRESERVE, false, false, false, false, false, true, false, false, false, false);
+        register(result, DbTypeEnum.KYUUBI, DatabaseCapabilityDialectFamily.ANSI, DatabaseCapabilityIdentifierQuote.BACKTICK, DatabaseCapabilityIdentifierCase.PRESERVE, false, false, true, false, false, true, false, false, false, true);
+        register(result, DbTypeEnum.STARBURST, DatabaseCapabilityDialectFamily.ANSI, DatabaseCapabilityIdentifierQuote.DOUBLE_QUOTE, DatabaseCapabilityIdentifierCase.LOWER, false, false, true, false, false, true, false, false, false, true);
+        register(result, DbTypeEnum.BYCONITY, DatabaseCapabilityDialectFamily.ANSI, DatabaseCapabilityIdentifierQuote.BACKTICK, DatabaseCapabilityIdentifierCase.PRESERVE, false, true, true, false, true, true, true, false, false, true);
+
         if (result.size() != DbTypeEnum.values().length) {
             throw new IllegalStateException("Database capability manifest must cover every DbTypeEnum");
         }

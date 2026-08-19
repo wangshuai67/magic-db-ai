@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 /**
  * package-jre.mjs — 把 jlink 产物打成可上传 R2 的归档，并输出 manifest 片段 + 上传命令。
  *
@@ -121,6 +120,13 @@ function resolveRuntimeDir(explicit) {
   return ''
 }
 
+export function canExecuteTargetRuntime(
+  target,
+  host = { os: process.platform, arch: process.arch },
+) {
+  return target.os === host.os && target.arch === host.arch
+}
+
 /**
  * 打包前确认这个目录确实是 recipe pin 的那个运行时。
  *
@@ -184,7 +190,7 @@ function assertPinnedRuntime(runtimeDir, target) {
   // 第三层：厂商。只能实跑取，且只有归档目标平台与当前进程一致时才跑得起来
   // （交叉平台打包时 bin/java 根本不能执行，此时跳过而不是失败）。
   let vendor = null
-  if (target.os === process.platform) {
+  if (canExecuteTargetRuntime(target)) {
     // -XshowSettings:properties 把属性写到 stderr，不是 stdout。
     const r = spawnSync(javaBin(runtimeDir), ['-XshowSettings:properties', '-version'], {
       encoding: 'utf8',

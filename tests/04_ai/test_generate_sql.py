@@ -1,6 +1,6 @@
 """NL2SQL（同步 + SSE 流式）"""
 from tests.config import *
-from tests.utils import api_post, ok, fail, skip, run_module, get_module_name
+from tests.utils import api_post, api_post_ai, ok, fail, skip, run_module, get_module_name
 
 
 def test_all():
@@ -8,7 +8,7 @@ def test_all():
 
     # 1. 同步 NL2SQL（需要配置 AI API Key）
     try:
-        data = api_post("/api/ai/generate-sql", {
+        data = api_post_ai("/api/ai/generate-sql", {
             "dataSourceId": MYSQL_DS_ID,
             "databaseName": "mysql",
             "description": "查询所有用户",

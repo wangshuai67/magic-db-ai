@@ -70,7 +70,7 @@ function resolveDataSourceSecret({
 
   if (hasExistingDataSourceDatabase(dataDir, fsImpl)) {
     const error = new Error(
-      'Existing encrypted data source passwords were found, but no persisted Electron secret exists. ' +
+      'An existing local metadata database was found, but no persisted Electron data source secret exists. ' +
       'Set MAGIC_SQL_AI_DATASOURCE_SECRET to the secret previously used by this database for one launch; ' +
       'Electron will persist it under the private userData runtime directory. A new random secret was not generated.',
     )

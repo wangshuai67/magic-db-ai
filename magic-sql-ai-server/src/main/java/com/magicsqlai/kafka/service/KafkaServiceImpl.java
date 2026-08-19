@@ -19,10 +19,14 @@ import org.apache.kafka.clients.producer.RecordMetadata;
 import org.apache.kafka.common.Node;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.TopicPartitionInfo;
+import org.apache.kafka.common.errors.WakeupException;
 import org.springframework.stereotype.Service;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.time.Duration;
 import java.util.*;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 
 @Service
@@ -30,6 +34,8 @@ import java.util.stream.Collectors;
 public class KafkaServiceImpl implements KafkaService {
 
     private static final int MAX_MESSAGE_LIMIT = 1000;
+    private static final int MAX_CONSUME_LIMIT = 5000;
+    private static final int DEFAULT_CONSUME_LIMIT = 500;
 
     private final KafkaConnectionManager connectionManager;
     private final DataSourceService dataSourceService;
@@ -104,9 +110,16 @@ public class KafkaServiceImpl implements KafkaService {
 
     @Override
     public void createTopic(KafkaCreateTopicRequest request) {
-        try (AdminClient client = connectionManager.createAdminClient(getConfig(request.getDataSourceId()))) {
+        DataSource config = getConfig(request.getDataSourceId());
+        try (AdminClient client = connectionManager.createAdminClient(config)) {
+            int brokerCount = client.describeCluster().nodes().get().size();
+            if (request.getReplicationFactor() > brokerCount) {
+                throw new BusinessException("副本数不能超过 broker 数量（当前 " + brokerCount + " 个）");
+            }
             NewTopic topic = new NewTopic(request.getTopicName(), request.getPartitions(), request.getReplicationFactor());
             client.createTopics(List.of(topic)).all().get();
+        } catch (BusinessException e) {
+            throw e;
         } catch (Exception e) {
             throw new BusinessException("Kafka topic create failed: " + e.getMessage());
         }
@@ -142,15 +155,43 @@ public class KafkaServiceImpl implements KafkaService {
             consumer.assign(partitions);
             seekForRead(consumer, partitions, request, limit);
 
+            // 若指定 endTimestamp，使用 offsetsForTimes 求各分区终止 offset（近似值，还需逐条过滤）
+            Map<TopicPartition, Long> endOffsetByPartition = Collections.emptyMap();
+            if (request.getEndTimestamp() != null) {
+                Map<TopicPartition, Long> tsQuery = partitions.stream()
+                        .collect(Collectors.toMap(p -> p, p -> nextTimestampExclusive(request.getEndTimestamp())));
+                var tsOffsets = consumer.offsetsForTimes(tsQuery);
+                endOffsetByPartition = new HashMap<>();
+                for (Map.Entry<TopicPartition, org.apache.kafka.clients.consumer.OffsetAndTimestamp> entry : tsOffsets.entrySet()) {
+                    if (entry.getValue() != null) {
+                        endOffsetByPartition.put(entry.getKey(), entry.getValue().offset());
+                    }
+                }
+            }
+
             List<KafkaMessageVO> result = new ArrayList<>();
             long deadline = System.currentTimeMillis() + 5000;
             Duration pollTimeout = connectionManager.pollTimeout(config);
-            while (result.size() < limit && System.currentTimeMillis() < deadline) {
+            Set<TopicPartition> exhausted = new HashSet<>();
+
+            while (result.size() < limit && System.currentTimeMillis() < deadline
+                    && (endOffsetByPartition.isEmpty() || exhausted.size() < partitions.size())) {
                 var records = consumer.poll(pollTimeout);
                 if (records.isEmpty()) {
                     break;
                 }
                 for (ConsumerRecord<String, String> record : records) {
+                    TopicPartition tp = new TopicPartition(record.topic(), record.partition());
+                    if (exhausted.contains(tp)) continue;
+
+                    Long endOffset = endOffsetByPartition.get(tp);
+                    if (endOffset != null && record.offset() >= endOffset) {
+                        exhausted.add(tp);
+                        continue;
+                    }
+                    if (!isInTimeRange(record.timestamp(), request.getEndTimestamp())) {
+                        continue;
+                    }
                     result.add(recordToVo(record));
                     if (result.size() >= limit) {
                         break;
@@ -162,6 +203,97 @@ public class KafkaServiceImpl implements KafkaService {
         } catch (Exception e) {
             throw new BusinessException("Kafka message query failed: " + e.getMessage());
         }
+    }
+
+    @Override
+    public SseEmitter streamConsume(Long dataSourceId, String topicName, String from, Integer partition, Integer limit) {
+        int effectiveLimit = clampConsumeLimit(limit);
+        DataSource config = getConfig(dataSourceId);
+        String groupId = "magicdb-debug-" + UUID.randomUUID();
+        String autoOffsetReset = parseAutoOffsetReset(from);
+
+        SseEmitter emitter = new SseEmitter(0L);
+        AtomicBoolean running = new AtomicBoolean(true);
+        AtomicReference<KafkaConsumer<String, String>> consumerRef = new AtomicReference<>();
+
+        Runnable stopConsumer = () -> {
+            running.set(false);
+            KafkaConsumer<String, String> c = consumerRef.get();
+            if (c != null) {
+                try {
+                    c.wakeup();
+                } catch (Exception ignored) {
+                }
+            }
+        };
+        emitter.onCompletion(stopConsumer);
+        emitter.onTimeout(stopConsumer);
+        emitter.onError(e -> stopConsumer.run());
+
+        Thread consumeThread = new Thread(() -> {
+            KafkaConsumer<String, String> consumer = null;
+            try {
+                consumer = connectionManager.createConsumer(config, groupId, autoOffsetReset);
+                consumerRef.set(consumer);
+
+                if (partition != null) {
+                    TopicPartition tp = new TopicPartition(topicName, partition);
+                    consumer.assign(List.of(tp));
+                    seekForConsume(consumer, tp, from);
+                } else {
+                    consumer.subscribe(List.of(topicName));
+                }
+
+                // 立即提交 SSE 响应，避免客户端在首条 Kafka 消息前一直等不到响应头。
+                // 前端忽略 ping；集成测试可在收到 ready 后再生产消息，消除 latest 模式竞态。
+                emitter.send(SseEmitter.event().name("ping").data("ready"));
+
+                int sent = 0;
+                int emptyPolls = 0;
+                long pollTimeoutMs = connectionManager.pollTimeout(config).toMillis();
+
+                while (running.get()) {
+                    var records = consumer.poll(connectionManager.pollTimeout(config));
+                    if (records.isEmpty()) {
+                        emptyPolls++;
+                        if (emptyPolls * pollTimeoutMs >= 15000) {
+                            emitter.send(SseEmitter.event().name("ping").data(""));
+                            emptyPolls = 0;
+                        }
+                    } else {
+                        emptyPolls = 0;
+                        for (ConsumerRecord<String, String> record : records) {
+                            if (!running.get()) break;
+                            emitter.send(SseEmitter.event().name("message").data(recordToVo(record)));
+                            sent++;
+                            if (sent >= effectiveLimit) {
+                                emitter.complete();
+                                return;
+                            }
+                        }
+                    }
+                }
+            } catch (WakeupException e) {
+                // 客户端断开时由 onCompletion/onTimeout/onError 触发 wakeup()，属正常退出
+            } catch (Exception e) {
+                try {
+                    emitter.completeWithError(e);
+                } catch (Exception ignored) {
+                }
+            } finally {
+                consumerRef.set(null);
+                if (consumer != null) {
+                    try {
+                        consumer.close();
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+        }, "kafka-consume-" + dataSourceId + "-" + topicName);
+
+        consumeThread.setDaemon(true);
+        consumeThread.start();
+        return emitter;
     }
 
     @Override
@@ -232,6 +364,84 @@ public class KafkaServiceImpl implements KafkaService {
             ).all().get();
         } catch (Exception e) {
             throw new BusinessException("Kafka consumer group offset update failed: " + e.getMessage());
+        }
+    }
+
+    // ─── 辅助方法（部分包级可见，便于单测） ───────────────────────────────────────
+
+    /**
+     * 将 from 参数转换为 AUTO_OFFSET_RESET 策略。
+     * <ul>
+     *   <li>latest → "latest"</li>
+     *   <li>earliest → "earliest"</li>
+     *   <li>timestamp:&lt;ms&gt; → "earliest"（subscribe 模式无法 seek，用 earliest 尽量不遗漏）</li>
+     * </ul>
+     * 包级可见，便于单测。
+     */
+    static String parseAutoOffsetReset(String from) {
+        if (from == null || from.isBlank()) return "latest";
+        String lower = from.trim().toLowerCase();
+        if ("latest".equals(lower)) return "latest";
+        if ("earliest".equals(lower)) return "earliest";
+        if (lower.startsWith("timestamp:")) return "earliest";
+        throw new BusinessException("Invalid 'from' parameter: " + from
+                + ". Expected 'latest', 'earliest', or 'timestamp:<ms>'");
+    }
+
+    /**
+     * 解析 timestamp:&lt;ms&gt; 格式中的毫秒值。包级可见，便于单测。
+     */
+    static long parseTimestampValue(String from) {
+        if (from == null || !from.toLowerCase().startsWith("timestamp:")) {
+            throw new BusinessException("Expected 'timestamp:<ms>' format: " + from);
+        }
+        String tsStr = from.substring("timestamp:".length()).trim();
+        try {
+            return Long.parseLong(tsStr);
+        } catch (NumberFormatException e) {
+            throw new BusinessException("Invalid timestamp in 'from' parameter: " + from);
+        }
+    }
+
+    /**
+     * 截断 limit 至合法范围 [1, MAX_CONSUME_LIMIT]，null 时返回默认值。包级可见，便于单测。
+     */
+    static int clampConsumeLimit(Integer limit) {
+        if (limit == null) return DEFAULT_CONSUME_LIMIT;
+        return Math.min(Math.max(1, limit), MAX_CONSUME_LIMIT);
+    }
+
+    /**
+     * 判断消息时间戳是否在允许范围内（endTimestamp 为 null 时始终允许）。包级可见，便于单测。
+     */
+    static boolean isInTimeRange(long recordTimestamp, Long endTimestamp) {
+        return endTimestamp == null || recordTimestamp <= endTimestamp;
+    }
+
+    /** offsetsForTimes 的终止查询使用开区间时间，避免排除恰好位于 endTimestamp 的消息。 */
+    static long nextTimestampExclusive(long endTimestamp) {
+        return endTimestamp == Long.MAX_VALUE ? Long.MAX_VALUE : endTimestamp + 1;
+    }
+
+    /**
+     * 在 assign 模式下按 from 参数 seek 到起始位置。
+     */
+    private void seekForConsume(KafkaConsumer<String, String> consumer, TopicPartition tp, String from) {
+        if (from == null || from.isBlank()) return;
+        String lower = from.trim().toLowerCase();
+        if ("earliest".equals(lower)) {
+            consumer.seekToBeginning(List.of(tp));
+        } else if ("latest".equals(lower)) {
+            consumer.seekToEnd(List.of(tp));
+        } else if (lower.startsWith("timestamp:")) {
+            long ts = parseTimestampValue(from);
+            var result = consumer.offsetsForTimes(Map.of(tp, ts));
+            var oat = result.get(tp);
+            if (oat != null) {
+                consumer.seek(tp, oat.offset());
+            } else {
+                consumer.seekToEnd(List.of(tp));
+            }
         }
     }
 

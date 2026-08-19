@@ -66,17 +66,61 @@ export interface DesignerTableOptions {
 // ─── DB Family Helpers ────────────────────────────────────────
 
 // Use normalized names (no spaces, underscores, hyphens) for consistency
-const PG_FAMILY = ['POSTGRESQL', 'POSTGRES', 'PGSQL', 'GREENPLUM', 'OPENGAUSS', 'GAUSSDB', 'KINGBASE', 'KINGBASEES', 'SUNDB', 'COCKROACHDB', 'REDSHIFT', 'DUCKDB']
+const PG_FAMILY = [
+  'POSTGRESQL', 'POSTGRES', 'PGSQL', 'GREENPLUM', 'OPENGAUSS', 'GAUSSDB', 'KINGBASE',
+  'KINGBASEES', 'SUNDB', 'COCKROACHDB', 'REDSHIFT', 'DUCKDB', 'CLOUDBERRY',
+  'APACHECLOUDBERRY', 'KWDB', 'YUGABYTEDB', 'ALLOYDB', 'HIGHGO', 'VASTBASE',
+  'TIMESCALEDB', 'EDB', 'NEON', 'SUPABASE', 'RISINGWAVE', 'MATERIALIZE', 'CRATEDB',
+  'AURORAPOSTGRESQL',
+]
 const DOUBLE_QUOTE_FAMILY = [
   ...PG_FAMILY,
-  'ORACLE', 'DM', 'DAMENG', 'GBASE8S', 'INFORMIX', 'OCEANBASEORACLE', 'XUGUDB', 'XUGU', 'DB2', 'H2', 'BIGQUERY', 'SQLITE',
+  'ORACLE', 'DM', 'DAMENG', 'GBASE8S', 'INFORMIX', 'OCEANBASEORACLE', 'XUGUDB', 'XUGU',
+  'DB2', 'H2', 'BIGQUERY', 'SQLITE', 'QUESTDB', 'TRINO',
+  'SNOWFLAKE', 'SAPHANA', 'FIREBIRD', 'VERTICA', 'TERADATA', 'EXASOL',
+  'ORACLEAUTONOMOUS', 'STARBURST', 'SCYLLADB',
 ]
-const UPPER_CASE_DB = new Set(['ORACLE', 'DM', 'DAMENG', 'DB2', 'H2', 'OCEANBASEORACLE', 'XUGUDB', 'XUGU'])
-const MYSQL_FAMILY = ['MYSQL', 'MARIADB', 'OCEANBASE', 'TIDB', 'DORIS', 'STARROCKS']
-const ORACLE_FAMILY = ['ORACLE', 'OCEANBASEORACLE', 'DM', 'DAMENG']
+const UPPER_CASE_DB = new Set([
+  'ORACLE', 'DM', 'DAMENG', 'DB2', 'H2', 'OCEANBASEORACLE', 'XUGUDB', 'XUGU',
+  'SNOWFLAKE', 'SAPHANA', 'FIREBIRD', 'TERADATA', 'EXASOL',
+  'ORACLEAUTONOMOUS',
+])
+const MYSQL_FAMILY = [
+  'MYSQL', 'MARIADB', 'OCEANBASE', 'TIDB', 'STARROCKS',
+  'GOLDENDB', 'TDSQL', 'POLARDB', 'GREATSQL', 'SINGLESTORE',
+  'PERCONA', 'MATRIXONE', 'GREPTIMEDB', 'AURORAMYSQL',
+]
+const ORACLE_FAMILY = ['ORACLE', 'OCEANBASEORACLE', 'DM', 'DAMENG', 'ORACLEAUTONOMOUS']
+const READ_ONLY_DESIGNER_DDL_TYPES = new Set([
+  'SELECTDB', 'KWDB', 'IOTDB', 'APACHEIOTDB', 'QUESTDB',
+  'MANTICORE', 'MANTICORESEARCH', 'TRINO', 'SPARK', 'APACHESPARK',
+  // Mirrors the backend capability manifest: no DDL until a live instance verifies it.
+  'SNOWFLAKE', 'SAPHANA', 'FIREBIRD', 'SYBASE',
+  'VERTICA', 'TERADATA', 'EXASOL', 'HIGHGO', 'VASTBASE',
+  // Protocol-compatible aliases without a live handshake yet — same conservative contract.
+  'TIMESCALEDB', 'EDB', 'NEON', 'SUPABASE', 'RISINGWAVE', 'MATERIALIZE', 'CRATEDB',
+  'AURORAPOSTGRESQL', 'PERCONA', 'MATRIXONE', 'GREPTIMEDB', 'AURORAMYSQL',
+  'AZURESQL', 'AZURESYNAPSE', 'BABELFISH', 'ORACLEAUTONOMOUS',
+  'SCYLLADB', 'KYUUBI', 'STARBURST', 'BYCONITY',
+])
+const DEDICATED_DDL_REQUIRED_TYPES = new Set(['DORIS'])
+
+function normalizedDbType(dbType: string): string {
+  return dbType.toUpperCase().replace(/[\s_-]/g, '')
+}
+
+function assertDdlGenerationSupported(dbType: string): void {
+  const type = normalizedDbType(dbType)
+  if (READ_ONLY_DESIGNER_DDL_TYPES.has(type)) {
+    throw new Error(`${type} designer DDL is disabled by the read-only capability contract`)
+  }
+  if (DEDICATED_DDL_REQUIRED_TYPES.has(type)) {
+    throw new Error(`${type} DDL generation requires a dedicated dialect adapter`)
+  }
+}
 
 export function isMySQLFamily(dbType: string): boolean {
-  return MYSQL_FAMILY.includes(dbType.toUpperCase().replace(/[\s_-]/g, ''))
+  return MYSQL_FAMILY.includes(normalizedDbType(dbType))
 }
 
 export function isPGFamily(dbType: string): boolean {
@@ -89,7 +133,7 @@ export function isOracleFamily(dbType: string): boolean {
 
 function isSQLServer(dbType: string): boolean {
   const upper = dbType.toUpperCase().replace(/[\s_-]/g, '')
-  return upper === 'SQLSERVER' || upper === 'MSSQL'
+  return ['SQLSERVER', 'MSSQL', 'AZURESQL', 'AZURESYNAPSE', 'BABELFISH'].includes(upper)
 }
 
 /**
@@ -119,6 +163,9 @@ function supportsCommentOn(dbType: string): boolean {
 export function inferDbTypeFromUrl(url?: string): string | null {
   if (!url) return null
   const lower = url.toLowerCase()
+  if (lower.includes('iotdb')) return 'IOTDB'
+  if (lower.includes('kaiwudb')) return 'KWDB'
+  if (lower.includes('trino')) return 'TRINO'
   if (lower.includes('postgresql')) return 'POSTGRESQL'
   if (lower.includes('mysql')) return 'MYSQL'
   if (lower.includes('mariadb')) return 'MARIADB'
@@ -152,7 +199,10 @@ export function inferDbTypeFromUrl(url?: string): string | null {
 export function q(name: string, dbType: string): string {
   // Normalize dbType: uppercase and remove spaces, underscores, hyphens
   const upper = dbType.toUpperCase().replace(/[\s_-]/g, '')
-  if (upper === 'SQLSERVER' || upper === 'MSSQL') return `[${name.replace(/]/g, ']]')}]`
+  // Sybase ASE is T-SQL over jTDS, so it shares SQL Server's bracket quoting.
+  if (['SQLSERVER', 'MSSQL', 'SYBASE', 'AZURESQL', 'AZURESYNAPSE', 'BABELFISH'].includes(upper)) {
+    return `[${name.replace(/]/g, ']]')}]`
+  }
   if (DOUBLE_QUOTE_FAMILY.includes(upper)) {
     const n = UPPER_CASE_DB.has(upper) ? name.toUpperCase() : name
     return `"${n.replace(/"/g, '""')}"`
@@ -377,6 +427,7 @@ export function generateCreateTableSql(
   tableOptions?: DesignerTableOptions,
   schemaName?: string
 ): string {
+  assertDdlGenerationSupported(dbType)
   const upper = dbType.toUpperCase()
   const lines: string[] = []
 
@@ -595,6 +646,7 @@ export function generateAlterTableSql(
   oldTableOptions?: DesignerTableOptions,
   schemaName?: string
 ): string {
+  assertDdlGenerationSupported(dbType)
   const upper = dbType.toUpperCase()
   const stmts: string[] = []
 
@@ -799,10 +851,10 @@ export function newChkId() { return `chk-${++_chkId}` }
 // ─── Factory Functions ────────────────────────────────────────
 
 export function createEmptyColumn(dbType?: string): DesignerColumn {
-  const upper = dbType?.toUpperCase() ?? ''
+  const upper = dbType?.toUpperCase().replace(/[\s_-]/g, '') ?? ''
   const defaultType = upper === 'CLICKHOUSE'
     ? 'String'
-    : upper === 'BIGQUERY'
+    : ['BIGQUERY', 'IOTDB', 'APACHEIOTDB', 'QUESTDB', 'MANTICORE', 'MANTICORESEARCH', 'SPARK', 'APACHESPARK'].includes(upper)
       ? 'STRING'
       : isOracleFamily(upper)
         ? 'VARCHAR2'

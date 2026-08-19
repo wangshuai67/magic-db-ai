@@ -1069,13 +1069,15 @@ public class DataTransferServiceImpl implements DataTransferService {
 
     private String dbFamily(String dbType) {
         String normalized = normalizeDbType(dbType);
-        if (Set.of("MYSQL", "MARIADB", "OCEANBASE", "TIDB", "DORIS", "STARROCKS").contains(normalized)) {
+        if (Set.of("MYSQL", "MARIADB", "OCEANBASE", "TIDB", "DORIS", "STARROCKS",
+                "PERCONA", "MATRIXONE", "GREPTIMEDB", "AURORA_MYSQL").contains(normalized)) {
             return "MYSQL";
         }
-        if (Set.of("POSTGRESQL", "OPENGAUSS", "GAUSSDB", "KINGBASE", "KINGBASE_ES", "SUNDB", "COCKROACHDB", "REDSHIFT", "DUCKDB").contains(normalized)) {
+        if (Set.of("POSTGRESQL", "OPENGAUSS", "GAUSSDB", "KINGBASE", "KINGBASE_ES", "SUNDB", "COCKROACHDB", "REDSHIFT", "DUCKDB",
+                "TIMESCALEDB", "EDB", "NEON", "SUPABASE", "RISINGWAVE", "MATERIALIZE", "CRATEDB", "AURORA_POSTGRESQL").contains(normalized)) {
             return "PG";
         }
-        if (Set.of("ORACLE", "OCEANBASE_ORACLE", "DM").contains(normalized)) {
+        if (Set.of("ORACLE", "OCEANBASE_ORACLE", "ORACLE_AUTONOMOUS", "DM").contains(normalized)) {
             return "ORACLE";
         }
         return normalized;

@@ -37,12 +37,20 @@ public class KafkaConnectionManager {
     }
 
     public KafkaConsumer<String, String> createReadOnlyConsumer(DataSource config) {
+        return createConsumer(config, "magic-kafka-browser-" + UUID.randomUUID(), "latest");
+    }
+
+    /**
+     * 创建带指定 groupId 和 auto.offset.reset 策略的 Consumer。
+     * 供 messages/topicDetail/consumerGroupOffsets 以及实时消费 SSE 端点使用。
+     */
+    public KafkaConsumer<String, String> createConsumer(DataSource config, String groupId, String autoOffsetReset) {
         Properties props = baseProperties(config);
         props.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class.getName());
         props.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class.getName());
-        props.put(ConsumerConfig.GROUP_ID_CONFIG, "magic-kafka-browser-" + UUID.randomUUID());
+        props.put(ConsumerConfig.GROUP_ID_CONFIG, groupId);
         props.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, "false");
-        props.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "latest");
+        props.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, autoOffsetReset);
         return new KafkaConsumer<>(props);
     }
 

@@ -11,6 +11,10 @@ import com.magicsqlai.mapper.DataSourceMapper;
 import com.magicsqlai.service.DataSourcePasswordCrypto;
 import com.magicsqlai.service.MetadataService;
 import com.magicsqlai.service.analyzer.DruidSqlAnalyzer;
+import com.magicsqlai.support.IoTDBMetadataSupport;
+import com.magicsqlai.support.ManticoreMetadataSupport;
+import com.magicsqlai.support.QuestDbMetadataSupport;
+import com.magicsqlai.support.SparkMetadataSupport;
 import com.magicsqlai.utils.SqlIdentifierUtils;
 import com.magicsqlai.vo.CreateDatabaseResultVO;
 import com.magicsqlai.vo.DataSourceVO;
@@ -182,6 +186,15 @@ public class MetadataServiceImpl implements MetadataService {
             if (isInformixFamily(dbType)) {
                 return readInformixMetadataNames(conn, INFORMIX_DATABASES_SQL);
             }
+            if (dbType == DbTypeEnum.IOTDB) {
+                return IoTDBMetadataSupport.listDatabases(conn);
+            }
+            if (dbType == DbTypeEnum.SPARK) {
+                return SparkMetadataSupport.listDatabases(conn);
+            }
+            if (dbType == DbTypeEnum.QUESTDB) {
+                return QuestDbMetadataSupport.listDatabases(conn);
+            }
             DatabaseMetaData metaData = conn.getMetaData();
 
             switch (strategy) {
@@ -262,6 +275,18 @@ public class MetadataServiceImpl implements MetadataService {
             if (isInformixFamily(dbType)) {
                 return readInformixMetadataNames(conn, INFORMIX_TABLES_SQL);
             }
+            if (dbType == DbTypeEnum.IOTDB) {
+                return IoTDBMetadataSupport.listTables(conn, databaseName);
+            }
+            if (dbType == DbTypeEnum.MANTICORE) {
+                return ManticoreMetadataSupport.listTables(conn);
+            }
+            if (dbType == DbTypeEnum.SPARK) {
+                return SparkMetadataSupport.listTables(conn, databaseName);
+            }
+            if (dbType == DbTypeEnum.QUESTDB) {
+                return QuestDbMetadataSupport.listTables(conn, databaseName, schemaName);
+            }
             DatabaseMetaData metaData = conn.getMetaData();
 
             switch (strategy) {
@@ -286,6 +311,9 @@ public class MetadataServiceImpl implements MetadataService {
     @Cacheable(value = "meta-views", key = "#dataSourceId + ':' + #databaseName + ':' + (#schemaName ?: '')")
     public List<String> getViews(Long dataSourceId, String databaseName, String schemaName) throws SQLException {
         DbTypeEnum dbType = DbTypeEnum.fromName(resolveDbType(dataSourceId));
+        if (dbType == DbTypeEnum.IOTDB) {
+            return Collections.emptyList();
+        }
         DbTypeEnum.SchemaStrategy strategy = dbType.getSchemaStrategy();
         javax.sql.DataSource dataSource = getDataSource(dataSourceId);
         java.sql.Connection conn = null;
@@ -598,7 +626,8 @@ public class MetadataServiceImpl implements MetadataService {
     @Override
     @Cacheable(value = "meta-table-detail", key = "#dataSourceId + ':' + #databaseName + ':' + (#schemaName ?: '') + ':' + #tableName")
     public TableVO getTableDetail(Long dataSourceId, String databaseName, String schemaName, String tableName) throws SQLException {
-        DbTypeEnum.SchemaStrategy strategy = resolveStrategy(dataSourceId);
+        DbTypeEnum dbType = DbTypeEnum.fromName(resolveDbType(dataSourceId));
+        DbTypeEnum.SchemaStrategy strategy = dbType.getSchemaStrategy();
         javax.sql.DataSource dataSource = getDataSource(dataSourceId);
         java.sql.Connection conn = null;
         ResultSet rs = null;
@@ -610,6 +639,18 @@ public class MetadataServiceImpl implements MetadataService {
 
         try {
             conn = dataSource.getConnection();
+            if (dbType == DbTypeEnum.IOTDB) {
+                return IoTDBMetadataSupport.describeTable(conn, databaseName, tableName);
+            }
+            if (dbType == DbTypeEnum.MANTICORE) {
+                return ManticoreMetadataSupport.describeTable(conn, tableName);
+            }
+            if (dbType == DbTypeEnum.SPARK) {
+                return SparkMetadataSupport.describeTable(conn, databaseName, tableName);
+            }
+            if (dbType == DbTypeEnum.QUESTDB) {
+                return QuestDbMetadataSupport.describeTable(conn, databaseName, schemaName, tableName);
+            }
             DatabaseMetaData metaData = conn.getMetaData();
 
             // 根据策略决定 catalog 和 schema 参数
@@ -820,6 +861,11 @@ public class MetadataServiceImpl implements MetadataService {
             return hint;
         }
 
+        DbTypeEnum dbType = DbTypeEnum.fromName(resolveDbType(dataSourceId));
+        if (isDedicatedMetadataType(dbType)) {
+            return buildSchemaHintForTables(dataSourceId, databaseName, schemaName, limitedTables);
+        }
+
         java.util.Set<String> tableSet = new java.util.HashSet<>(limitedTables);
         java.util.Map<String, List<String>> columnMap = new java.util.LinkedHashMap<>();
 
@@ -935,10 +981,16 @@ public class MetadataServiceImpl implements MetadataService {
         // 用实际表名喂 buildSchemaHintForTables（元数据查询按实际 TABLE_NAME 命中）。
         List<String> allTables = getTables(dataSourceId, databaseName, schemaName);
         Map<String, String> lowerToActual = new LinkedHashMap<>();
+        boolean ioTdb = config != null && DbTypeEnum.fromName(config.getDbType()) == DbTypeEnum.IOTDB;
         if (allTables != null) {
             for (String t : allTables) {
                 if (t != null) {
                     lowerToActual.putIfAbsent(t.toLowerCase(Locale.ROOT), t);
+                    if (ioTdb) {
+                        String relative = IoTDBMetadataSupport.relativeTableName(databaseName, t);
+                        lowerToActual.putIfAbsent(relative.toLowerCase(Locale.ROOT), t);
+                        lowerToActual.putIfAbsent(bareTableName(relative).toLowerCase(Locale.ROOT), t);
+                    }
                 }
             }
         }
@@ -1022,6 +1074,54 @@ public class MetadataServiceImpl implements MetadataService {
         Set<String> tableSet = new HashSet<>(tables);
         Map<String, List<String>> columnMap = new LinkedHashMap<>();
         Map<String, List<String>> columnDetailMap = new LinkedHashMap<>();
+
+        DbTypeEnum dbType = DbTypeEnum.fromName(resolveDbType(dataSourceId));
+        if (isDedicatedMetadataType(dbType)) {
+            for (String tableName : tables) {
+                TableVO table = getTableDetail(dataSourceId, databaseName, schemaName, tableName);
+                List<String> columns = new ArrayList<>();
+                List<String> columnDetails = new ArrayList<>();
+                if (table != null && table.getColumns() != null) {
+                    for (TableVO.ColumnVO column : table.getColumns()) {
+                        String columnName = column.getColumnName();
+                        if (columnName == null) {
+                            continue;
+                        }
+                        columns.add(columnName);
+                        StringBuilder detail = new StringBuilder(columnName);
+                        if (StringUtils.hasText(column.getDataType())) {
+                            detail.append(": ").append(column.getDataType());
+                            if (column.getColumnSize() != null && column.getColumnSize() > 0) {
+                                detail.append("(").append(column.getColumnSize());
+                                if (column.getDecimalDigits() != null && column.getDecimalDigits() > 0) {
+                                    detail.append(",").append(column.getDecimalDigits());
+                                }
+                                detail.append(")");
+                            }
+                        }
+                        if (Boolean.TRUE.equals(column.getPrimaryKey())) {
+                            detail.append(" PK");
+                        }
+                        if (Boolean.FALSE.equals(column.getNullable())) {
+                            detail.append(" NOT NULL");
+                        }
+                        if (StringUtils.hasText(column.getDefaultValue())) {
+                            detail.append(" DEFAULT ").append(column.getDefaultValue());
+                        }
+                        if (StringUtils.hasText(column.getColumnComment())) {
+                            detail.append(" COMMENT '").append(column.getColumnComment()).append("'");
+                        }
+                        columnDetails.add(detail.toString());
+                    }
+                }
+                columnMap.put(tableName, columns);
+                columnDetailMap.put(tableName, columnDetails);
+            }
+            hint.setTables(tables);
+            hint.setColumns(columnMap);
+            hint.setColumnDetails(columnDetailMap);
+            return hint;
+        }
 
         DbTypeEnum.SchemaStrategy strategy = resolveStrategy(dataSourceId);
         javax.sql.DataSource dataSource = getDataSource(dataSourceId);
@@ -1184,6 +1284,8 @@ public class MetadataServiceImpl implements MetadataService {
         if (dbType.contains("MYSQL") || dbType.contains("MARIADB")
                 || dbType.contains("OCEANBASE") || dbType.contains("TIDB")
                 || dbType.contains("DORIS") || dbType.contains("STARROCKS")
+                || dbType.contains("PERCONA") || dbType.contains("MATRIXONE")
+                || dbType.contains("GREPTIMEDB")
                 || dbType.contains("GBASE8A")) {
             String db = quoteName(databaseName != null ? databaseName : schemaName, dbType);
             return "RENAME TABLE " + db + "." + old + " TO " + db + "." + neu;
@@ -1193,6 +1295,10 @@ public class MetadataServiceImpl implements MetadataService {
         if (dbType.contains("POSTGRESQL") || dbType.contains("OPENGAUSS")
                 || dbType.contains("GAUSSDB") || dbType.contains("KINGBASE")
                 || dbType.contains("SUNDB") || dbType.contains("COCKROACHDB")
+                || dbType.contains("TIMESCALEDB") || dbType.equals("EDB")
+                || dbType.contains("NEON") || dbType.contains("SUPABASE")
+                || dbType.contains("RISINGWAVE") || dbType.contains("MATERIALIZE")
+                || dbType.contains("CRATEDB")
                 || dbType.contains("REDSHIFT") || dbType.contains("H2")
                 || dbType.contains("DB2")) {
             String schema = quoteName(schemaName != null ? schemaName : databaseName, dbType);
@@ -1205,7 +1311,8 @@ public class MetadataServiceImpl implements MetadataService {
         }
 
         // SQL Server
-        if (dbType.contains("SQLSERVER")) {
+        if (dbType.contains("SQLSERVER") || dbType.contains("AZURE_SQL")
+                || dbType.contains("AZURE_SYNAPSE") || dbType.contains("BABELFISH")) {
             String schema = quoteName(schemaName != null ? schemaName : "dbo", dbType);
             return "EXEC sp_rename '" + schema + "." + oldName.replace("'", "''") + "', '" + newName.replace("'", "''") + "'";
         }
@@ -1239,11 +1346,14 @@ public class MetadataServiceImpl implements MetadataService {
         if (dbType.contains("MYSQL") || dbType.contains("MARIADB")
                 || dbType.contains("OCEANBASE") || dbType.contains("TIDB")
                 || dbType.contains("DORIS") || dbType.contains("STARROCKS")
+                || dbType.contains("PERCONA") || dbType.contains("MATRIXONE")
+                || dbType.contains("GREPTIMEDB")
                 || dbType.contains("GBASE8A")) {
             return "`" + name.replace("`", "``") + "`";
         }
         // SQL Server uses brackets by default, but double quotes are also supported
-        if (dbType.contains("SQLSERVER")) {
+        if (dbType.contains("SQLSERVER") || dbType.contains("AZURE_SQL")
+                || dbType.contains("AZURE_SYNAPSE") || dbType.contains("BABELFISH")) {
             return "[" + name.replace("]", "]]") + "]";
         }
         // PostgreSQL, Oracle, SQLite, etc. use double quotes
@@ -1465,6 +1575,13 @@ public class MetadataServiceImpl implements MetadataService {
         BeanUtils.copyProperties(entity, copy);
         copy.setPassword(passwordCrypto.decryptIfPresent(entity.getPassword()));
         return copy;
+    }
+
+    private static boolean isDedicatedMetadataType(DbTypeEnum dbType) {
+        return dbType == DbTypeEnum.IOTDB
+                || dbType == DbTypeEnum.MANTICORE
+                || dbType == DbTypeEnum.SPARK
+                || dbType == DbTypeEnum.QUESTDB;
     }
 
     static boolean isInformixFamily(DbTypeEnum dbType) {

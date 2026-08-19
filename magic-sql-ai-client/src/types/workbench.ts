@@ -94,6 +94,12 @@ export interface WorkbenchBrowserResult {
   countExecutionId?: string
   /** 是否为服务端分页模式 */
   serverPaginated?: boolean
+  /**
+   * 服务端分页：已加载行数的高水位（历次翻页里 offset + 本页行数 的最大值）。
+   * 总数未知时分页器 total 用「高水位 + 1」，翻回前面的页页码不会回缩；
+   * 不能用「当前页偏移 + 当前页行数」，那在回翻时会把分页器 total 算小。
+   */
+  loadedHighWater?: number
   /** 服务端分页：当前使用的SQL（翻页时重新执行） */
   paginationSql?: string
   /** 阶段 4：当前页/数据库筛选排序的分层查询上下文，随结果运行一同归档。 */

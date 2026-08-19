@@ -224,6 +224,43 @@ class ConnectionBackupRestoreServiceImplTest {
         assertEquals(0, countDataSourcesByName(dsName));
     }
 
+    @Test
+    void shouldClearReservedH2BindingWhileRestoringLegacyBackup() {
+        long suffix = System.nanoTime();
+        String dsName = "ut-restore-h2-" + suffix;
+        String entry = "{\"sourceId\":9001,\"name\":\"" + dsName
+                + "\",\"dbType\":\"H2\",\"url\":\"jdbc:h2:mem:restored\","
+                + "\"driverClass\":\"org.h2.Driver\",\"driverKey\":\"h2\",\"username\":\"sa\"}";
+        when(backupCrypto.decryptBackup(any(byte[].class), any(char[].class)))
+                .thenReturn(payload(null, entry, null));
+
+        RestoreResult result = restoreService.restore(FILE_BYTES, PASSPHRASE, "SKIP");
+
+        Long id = result.getDataSourceIdMap().get(9001L);
+        assertNotNull(id);
+        assertNull(dataSourceMapper.selectById(id).getDriverKey());
+    }
+
+    @Test
+    void shouldClearPreviousDriverBindingWhenOverwritingFromLegacyH2Backup() {
+        long suffix = System.nanoTime();
+        String dsName = "ut-overwrite-h2-" + suffix;
+        DataSource existing = insertDataSource(dsName, "old-db-host");
+        existing.setDriverKey("h2-custom");
+        dataSourceMapper.updateById(existing);
+
+        String entry = "{\"sourceId\":9001,\"name\":\"" + dsName
+                + "\",\"dbType\":\"H2\",\"url\":\"jdbc:h2:mem:restored\","
+                + "\"driverClass\":\"org.h2.Driver\",\"driverKey\":\"h2\",\"username\":\"sa\"}";
+        when(backupCrypto.decryptBackup(any(byte[].class), any(char[].class)))
+                .thenReturn(payload(null, entry, null));
+
+        RestoreResult result = restoreService.restore(FILE_BYTES, PASSPHRASE, "OVERWRITE");
+
+        assertEquals(existing.getId(), result.getDataSourceIdMap().get(9001L));
+        assertNull(dataSourceMapper.selectById(existing.getId()).getDriverKey());
+    }
+
     // ---------- 悬空 sshProfileId ----------
 
     @Test

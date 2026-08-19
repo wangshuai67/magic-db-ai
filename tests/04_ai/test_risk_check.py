@@ -1,6 +1,6 @@
 """SQL 执行前 AI 风险分析（AI-TASK-040）"""
 from tests.config import *
-from tests.utils import api_post, ok, fail, skip, run_module, get_module_name
+from tests.utils import api_post, api_post_ai, ok, fail, skip, run_module, get_module_name
 
 
 def test_all():
@@ -8,7 +8,7 @@ def test_all():
 
     # 1. AI 风险分析 — DELETE 语句
     try:
-        data = api_post("/api/ai/explain-sql", {
+        data = api_post_ai("/api/ai/explain-sql", {
             "sql": "DELETE FROM users WHERE status = 'inactive'",
         }, timeout=60)
         result = data.get("data", "")
@@ -23,7 +23,7 @@ def test_all():
 
     # 2. AI 风险分析 — UPDATE 无 WHERE
     try:
-        data = api_post("/api/ai/explain-sql", {
+        data = api_post_ai("/api/ai/explain-sql", {
             "sql": "UPDATE orders SET amount = 0",
         }, timeout=60)
         result = data.get("data", "")
@@ -38,7 +38,7 @@ def test_all():
 
     # 3. AI 风险分析 — DROP TABLE
     try:
-        data = api_post("/api/ai/explain-sql", {
+        data = api_post_ai("/api/ai/explain-sql", {
             "sql": "DROP TABLE IF EXISTS temp_logs",
         }, timeout=60)
         result = data.get("data", "")

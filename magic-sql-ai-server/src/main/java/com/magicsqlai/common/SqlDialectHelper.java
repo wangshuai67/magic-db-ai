@@ -9,14 +9,21 @@ public final class SqlDialectHelper {
 
     public static boolean isMySQLFamily(String dbType) {
         return switch (dbType.toUpperCase()) {
-            case "MYSQL", "MARIADB", "OCEANBASE", "TIDB", "DORIS", "STARROCKS" -> true;
+            case "MYSQL", "MARIADB", "OCEANBASE", "TIDB", "DORIS", "STARROCKS",
+                    "SELECTDB", "GOLDENDB", "TDSQL", "POLARDB", "GREATSQL", "MANTICORE",
+                    "SINGLESTORE", "PERCONA", "MATRIXONE", "GREPTIMEDB", "AURORA_MYSQL" -> true;
             default -> false;
         };
     }
 
     public static boolean isPGFamily(String dbType) {
         return switch (dbType.toUpperCase()) {
-            case "POSTGRESQL", "GREENPLUM", "OPENGAUSS", "GAUSSDB", "KINGBASE", "KINGBASE_ES", "SUNDB", "COCKROACHDB", "REDSHIFT" -> true;
+            case "POSTGRESQL", "GREENPLUM", "OPENGAUSS", "GAUSSDB", "KINGBASE", "KINGBASE_ES", "SUNDB",
+                    "COCKROACHDB", "REDSHIFT", "CLOUDBERRY", "KWDB", "YUGABYTEDB", "ALLOYDB",
+                    "HIGHGO", "VASTBASE", "TIMESCALEDB", "EDB", "NEON", "SUPABASE",
+                    "RISINGWAVE", "MATERIALIZE", "CRATEDB", "AURORA_POSTGRESQL" -> true;
+            // QuestDB uses PostgreSQL wire transport, but its SQL/session semantics are
+            // intentionally not promoted to the complete PostgreSQL family.
             default -> false;
         };
     }

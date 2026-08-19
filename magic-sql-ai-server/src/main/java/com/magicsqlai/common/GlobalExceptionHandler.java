@@ -2,6 +2,9 @@ package com.magicsqlai.common;
 
 import lombok.extern.slf4j.Slf4j;
 import org.slf4j.MDC;
+import com.magicsqlai.driver.registry.DriverRegistryChangedException;
+import org.springframework.http.ResponseEntity;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.validation.BindException;
 import org.springframework.web.HttpMediaTypeNotSupportedException;
@@ -61,6 +64,14 @@ public class GlobalExceptionHandler {
      * 业务异常。注意这类异常常伴随 HTTP 200/4xx 返回，自动化测试极易假绿
      * （接口"没报错"但功能已坏），因此日志必须带请求摘要，让 error.log 能反查。
      */
+    @ExceptionHandler(DriverRegistryChangedException.class)
+    public ResponseEntity<Result<Void>> handleDriverRegistryChanged(DriverRegistryChangedException e) {
+        log.warn("Driver registry changed | traceId={} | req={} | code={} | msg={}",
+                MDC.get("traceId"), currentRequest(), e.getCode(), e.getMessage());
+        return ResponseEntity.status(HttpStatus.CONFLICT)
+                .body(Result.error(e.getCode(), e.getMessage()));
+    }
+
     @ExceptionHandler(BusinessException.class)
     public Result<Void> handleBusinessException(BusinessException e) {
         log.warn("Business exception | traceId={} | req={} | code={} | msg={}",
@@ -132,10 +143,11 @@ public class GlobalExceptionHandler {
      * 不能落入通用 Exception 兜底而误报 500，应明确返回 404。
      */
     @ExceptionHandler(NoResourceFoundException.class)
-    public Result<Void> handleNoResourceFound(NoResourceFoundException e) {
+    public ResponseEntity<Result<Void>> handleNoResourceFound(NoResourceFoundException e) {
         log.warn("Resource not found | traceId={} | req={} | path={}",
                 MDC.get("traceId"), currentRequest(), e.getResourcePath());
-        return Result.error(404, "接口不存在: " + e.getResourcePath());
+        return ResponseEntity.status(HttpStatus.NOT_FOUND)
+                .body(Result.error(404, "接口不存在: " + e.getResourcePath()));
     }
 
     @ExceptionHandler(IllegalArgumentException.class)

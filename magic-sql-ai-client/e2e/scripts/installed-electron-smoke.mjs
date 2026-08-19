@@ -53,6 +53,20 @@ export function resolveDefaultExecutable({
   )
 }
 
+export function selectAuthenticationMode({
+  authShape,
+  setupVisible,
+  unlockVisible,
+  workbenchVisible,
+}) {
+  // session store 会根据上次缓存先乐观渲染界面，后端返回真实认证状态后再校正。
+  // 因此任何可见界面都不能单独作为依据，必须与 /users/bootstrap 的结果一致。
+  if (!authShape) return null
+  if (!authShape.initialized) return setupVisible ? 'setup' : null
+  if (authShape.hasPassword) return unlockVisible ? 'unlock' : null
+  return workbenchVisible ? 'already-unlocked' : null
+}
+
 export function validateAuthenticationResult(result) {
   if (result.authMode === 'unlock' && result.invalidPasswordRejected !== true) {
     throw new Error(
@@ -413,17 +427,51 @@ async function unlockOrInitialize(page, result) {
   await page.waitForFunction(() => document.body?.innerText?.trim().length > 0, null, { timeout: 120_000 })
   const setupTitle = page.getByText('首次使用向导', { exact: true })
   const unlockTitle = page.getByText('解锁 MagicDB Studio', { exact: true })
-  const workbench = page.getByText('工作台', { exact: true }).first()
+  // 不按翻译文案定位：用户设置可能在认证初始化期间把界面从中文切为英文。
+  // 工作台路由稳定地渲染 MainLayout 的根节点，认证页与启动骨架均不包含它。
+  const workbench = page.locator('.layout-container').first()
 
   // 启动页现在一直展示到后端就绪才显示主窗口，页面可能仍在渲染；
   // 单次 isVisible 检查存在时序竞争，轮询等待界面落地。
+  const authShape = await page.evaluate(async ({ timeoutMs, retryIntervalMs }) => {
+    const params = new URLSearchParams(location.search)
+    let port = Number(params.get('backendPort') || 0)
+    if (!port && window.electronAPI?.getBackendPort) {
+      port = Number(await window.electronAPI.getBackendPort())
+    }
+    if (!port) throw new Error('Backend port was not exposed before authentication')
+
+    const deadline = Date.now() + timeoutMs
+    let lastError = null
+    while (Date.now() < deadline) {
+      try {
+        const response = await fetch(`http://127.0.0.1:${port}/api/users/bootstrap`)
+        const body = await response.json().catch(() => null)
+        if (response.ok && body?.code === 200 && typeof body?.data?.initialized === 'boolean') {
+          return {
+            initialized: body.data.initialized,
+            hasPassword: body.data.hasPassword === true,
+          }
+        }
+        lastError = `HTTP ${response.status}, business code ${body?.code ?? 'unknown'}`
+      } catch (error) {
+        lastError = error instanceof Error ? error.message : String(error)
+      }
+      await new Promise(resolve => setTimeout(resolve, retryIntervalMs))
+    }
+    throw new Error(`Authentication status did not become ready within ${timeoutMs}ms (${lastError || 'unknown error'})`)
+  }, { timeoutMs: 60_000, retryIntervalMs: 250 })
+
   let mode = null
-  const deadline = Date.now() + 60_000
+  const deadline = Date.now() + 15_000
   while (!mode && Date.now() < deadline) {
-    if (await setupTitle.isVisible().catch(() => false)) mode = 'setup'
-    else if (await unlockTitle.isVisible().catch(() => false)) mode = 'unlock'
-    else if (await workbench.isVisible().catch(() => false)) mode = 'already-unlocked'
-    else await page.waitForTimeout(500)
+    mode = selectAuthenticationMode({
+      authShape,
+      setupVisible: await setupTitle.isVisible().catch(() => false),
+      unlockVisible: await unlockTitle.isVisible().catch(() => false),
+      workbenchVisible: await workbench.isVisible().catch(() => false),
+    })
+    if (!mode) await page.waitForTimeout(250)
   }
 
   if (mode === 'setup') {

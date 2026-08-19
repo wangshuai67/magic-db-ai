@@ -22,6 +22,11 @@ public class DriverVO {
     private Boolean embedded;
     private Boolean promoted;
     private Boolean custom;
+    private String distribution;
+    private String runtimeKind;
+    private Boolean registryManaged;
+    private String availability;
+    private Integer registryRevision;
     private List<DriverLibraryVO> libraries;
     private Map<String, String> connectionProperties;
     private String providerId;

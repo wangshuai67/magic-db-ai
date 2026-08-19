@@ -11,7 +11,7 @@
 - `scripts/test-all.{ps1,sh}`：一键跑全部三层测试（Maven / Vitest / Python），容器缺失时数据库依赖层显式跳过。
 - `config/python-local.env` 与 `config/datasources.local.json`：本地档位配置，供容器环境使用。
 - `docs/本地测试环境搭建.md`：各库端口、profile 切换与接入说明。
-- 桌面打包能力公开：`magic-sql-ai-client/build/`（应用图标、NSIS 安装脚本、macOS entitlements、许可证文本）与 `magic-sql-ai-client/scripts/`（JRE 拉取/构建/探测/捆绑工具链、安装包校验脚本、版本号生成）随快照发布，克隆后 `npm run electron:build` 与 `electron:build:full` 可直接跑通。`electron:build:full` 首次执行需要网络访问以下载 JRE。
+- 桌面打包能力公开：`magic-sql-ai-client/build/`（应用图标、NSIS 安装脚本、macOS entitlements、许可证文本）与 `magic-sql-ai-client/scripts/`（JRE 拉取/构建/探测/捆绑工具链、安装包校验脚本、版本号生成）随快照发布。克隆后需先运行 `npm ci` 和 `npm run jre:fetch` 准备目标平台 JRE，再运行 `npm run electron:build` 或 `npm run electron:build:full`；后者只额外执行后端 Maven 构建，不会隐式准备 JRE。
 
 ### 修复
 

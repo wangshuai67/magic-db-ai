@@ -12,23 +12,41 @@ export type SchemaStrategy = 'CATALOG_ONLY' | 'CATALOG_THEN_SCHEMA' | 'SCHEMA_ON
 const CATALOG_ONLY_TYPES = new Set([
   'MYSQL', 'MARIADB', 'CLICKHOUSE', 'TIDB', 'OCEANBASE', 'DORIS', 'STARROCKS',
   'HIVE', 'GBASE8A', 'PRESTO', 'APACHEKYLIN', 'TDENGINE', 'ELASTICSEARCH',
-  'MONGODB', 'MONGODBNATIVE', 'REDIS'
+  'MONGODB', 'MONGODBNATIVE', 'REDIS', 'NEO4J', 'ORIENTDB',
+  'SELECTDB', 'GOLDENDB', 'TDSQL', 'POLARDB', 'GREATSQL', 'SPARK', 'APACHESPARK',
+  'PERCONA', 'MATRIXONE', 'GREPTIMEDB', 'AURORAMYSQL', 'SCYLLADB', 'KYUUBI', 'BYCONITY',
 ])
 
 const CATALOG_THEN_SCHEMA_TYPES = new Set([
   'POSTGRESQL', 'POSTGRES', 'PGSQL', 'GREENPLUM', 'OPENGAUSS', 'KINGBASE', 'KINGBASEES',
-  'GAUSSDB', 'SUNDB', 'COCKROACHDB', 'REDSHIFT', 'DB2', 'SQLSERVER', 'MSSQL', 'H2', 'BIGQUERY'
+  'GAUSSDB', 'SUNDB', 'COCKROACHDB', 'REDSHIFT', 'DB2', 'SQLSERVER', 'MSSQL', 'H2', 'BIGQUERY',
+  'CLOUDBERRY', 'APACHECLOUDBERRY', 'KWDB', 'QUESTDB', 'TRINO',
+  'YUGABYTEDB', 'ALLOYDB', 'SINGLESTORE', 'SNOWFLAKE', 'SYBASE',
+  'VERTICA', 'HIGHGO', 'VASTBASE',
+  'TIMESCALEDB', 'EDB', 'NEON', 'SUPABASE', 'RISINGWAVE', 'MATERIALIZE', 'CRATEDB',
+  'AURORAPOSTGRESQL', 'AZURESQL', 'AZURESYNAPSE', 'BABELFISH', 'STARBURST',
 ])
 
 const SCHEMA_ONLY_TYPES = new Set([
-  'ORACLE', 'DM', 'DAMENG', 'GBASE8S', 'INFORMIX', 'OCEANBASEORACLE', 'XUGUDB', 'XUGU'
+  'ORACLE', 'DM', 'DAMENG', 'GBASE8S', 'INFORMIX', 'OCEANBASEORACLE', 'XUGUDB', 'XUGU',
+  'IOTDB', 'APACHEIOTDB', 'SAPHANA', 'FIREBIRD', 'TERADATA', 'EXASOL',
+  'ORACLEAUTONOMOUS',
 ])
 
-const FLAT_TYPES = new Set(['SQLITE', 'KAFKA', 'DUCKDB'])
+const FLAT_TYPES = new Set(['SQLITE', 'KAFKA', 'DUCKDB', 'MANTICORE', 'MANTICORESEARCH'])
+const IOTDB_TYPES = new Set(['IOTDB', 'APACHEIOTDB'])
 
 /** 归一化 dbType：大写并去掉空格 / 下划线 / 连字符，兼容 "SQL Server"、"oceanbase_oracle" 等写法 */
 function normalizeDbType(dbType?: string | null): string {
   return (dbType || '').toUpperCase().replace(/[\s_-]/g, '')
+}
+
+function iotdbPathParts(tableName: string, databaseName: string): string[] {
+  const tablePath = tableName.split('.').map(part => part.trim()).filter(Boolean)
+  const databasePath = databaseName.split('.').map(part => part.trim()).filter(Boolean)
+  const alreadyQualified = databasePath.length > 0
+    && databasePath.every((part, index) => tablePath[index] === part)
+  return alreadyQualified ? tablePath : [...databasePath, ...tablePath]
 }
 
 /** 取 dbType 对应的层级策略；未知类型按 MySQL 系（CATALOG_ONLY）兜底 */
@@ -58,6 +76,7 @@ export function needsDatabaseSelector(dbType?: string | null): boolean {
  *
  * 关键点：绝不把 databaseName 当成 schema 用。
  * PG 的 `postgres.pg_stat_activity`、SQLServer 的 `testdb.MY_TBL` 都会直接报对象不存在。
+ * IoTDB 的 database 和设备名都是路径，后端若已返回完整路径则不能再次拼接 database。
  */
 export function qualifiedNameParts(
   tableName: string,
@@ -65,9 +84,12 @@ export function qualifiedNameParts(
   databaseName?: string | null,
   schemaName?: string | null
 ): string[] {
+  const type = normalizeDbType(dbType)
   const db = (databaseName || '').trim()
   const schema = (schemaName || '').trim()
-  switch (getSchemaStrategy(dbType)) {
+  if (IOTDB_TYPES.has(type)) return iotdbPathParts(tableName, db)
+
+  switch (getSchemaStrategy(type)) {
     case 'CATALOG_ONLY':
       return db ? [db, tableName] : [tableName]
     case 'CATALOG_THEN_SCHEMA':

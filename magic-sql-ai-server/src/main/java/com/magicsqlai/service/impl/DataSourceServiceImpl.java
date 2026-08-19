@@ -1,7 +1,9 @@
 package com.magicsqlai.service.impl;
 
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.magicsqlai.common.BusinessException;
+import com.magicsqlai.driver.DriverKeyPolicy;
 import com.magicsqlai.config.DynamicDataSource;
 import com.magicsqlai.dto.DataSourceDTO;
 import com.magicsqlai.entity.DataSource;
@@ -78,13 +80,12 @@ public class DataSourceServiceImpl extends ServiceImpl<DataSourceMapper, DataSou
                 ? oldEnvironment
                 : normalizeEnvironment(dto.getEnvironment());
 
-        // 移除旧的数据源缓存
-        resourceCleanupService.cleanup(id);
-
         BeanUtils.copyProperties(dto, entity);
         entity.setId(id);
         entity.setEnvironment(normalizedEnvironment);
-        if (isBlank(dto.getDriverKey()) && !isBlank(oldDriverKey) && Objects.equals(oldDbType, dto.getDbType())) {
+        if (isBlank(dto.getDriverKey()) && !isBlank(oldDriverKey)
+                && !DriverKeyPolicy.isApplicationClasspathOnly(oldDriverKey)
+                && Objects.equals(oldDbType, dto.getDbType())) {
             entity.setDriverKey(oldDriverKey);
         }
         fillUrlAndDriver(dto, entity);
@@ -121,6 +122,12 @@ public class DataSourceServiceImpl extends ServiceImpl<DataSourceMapper, DataSou
         // update 总是以 DTO 值覆盖（copyProperties 已赋值），前端传 null 即清除引用；
         // 实体字段 updateStrategy=IGNORED 保证 null 也会写入 updateById 的 SQL。
         updateById(entity);
+        if (entity.getDriverKey() == null) {
+            update(new LambdaUpdateWrapper<DataSource>()
+                    .eq(DataSource::getId, id)
+                    .set(DataSource::getDriverKey, null));
+        }
+        resourceCleanupService.cleanupAfterCommit(id);
         return convertToVO(entity);
     }
 
@@ -132,10 +139,8 @@ public class DataSourceServiceImpl extends ServiceImpl<DataSourceMapper, DataSou
             throw new BusinessException("数据源不存在");
         }
 
-        // 移除数据源缓存
-        resourceCleanupService.cleanup(id);
-        
         removeById(id);
+        resourceCleanupService.cleanupAfterCommit(id);
     }
 
     @Override
@@ -178,7 +183,7 @@ public class DataSourceServiceImpl extends ServiceImpl<DataSourceMapper, DataSou
 
     private void fillUrlAndDriver(DataSourceDTO dto, DataSource entity) {
         DbTypeEnum dbType = resolveDbType(dto.getDbType());
-        if (dbType.isNoSql()) {
+        if (dbType.isNative()) {
             entity.setUrl("");
             entity.setDriverClass("");
             entity.setDriverKey(null);
@@ -210,14 +215,14 @@ public class DataSourceServiceImpl extends ServiceImpl<DataSourceMapper, DataSou
 
     private void assertJdbcTestSupported(String dbTypeName) {
         DbTypeEnum dbType = resolveDbType(dbTypeName);
-        if (dbType.isNoSql()) {
+        if (dbType.isNative()) {
             throw new BusinessException(dbType.getDisplayName() + " 请使用 NoSQL 专用连接测试接口");
         }
     }
 
     private void fillUrlAndDriverIfMissing(DataSource entity) {
         DbTypeEnum dbType = resolveDbType(entity.getDbType());
-        if (dbType.isNoSql()) {
+        if (dbType.isNative()) {
             entity.setUrl("");
             entity.setDriverClass("");
             entity.setDriverKey(null);

@@ -7,6 +7,7 @@ const NON_RELATIONAL_TOOL_TYPES = new Set([
   'ELASTICSEARCH',
   'NEO4J',
   'ARANGODB',
+  'QDRANT',
 ])
 
 export function normalizeDbTypeName(dbType?: string): string {

@@ -102,18 +102,25 @@ public class ExplainPlanServiceImpl implements ExplainPlanService {
                 // OCEANBASE_ORACLE uses Oracle driver — route to generic fallback
                 if (dbType.contains("MYSQL") || dbType.contains("MARIADB") || dbType.contains("TIDB")
                         || dbType.contains("DORIS") || dbType.contains("STARROCKS")
+                        || dbType.contains("PERCONA") || dbType.contains("MATRIXONE")
+                        || dbType.contains("GREPTIMEDB")
                         || "OCEANBASE".equals(dbType)) {
                     return explainMySQL(session, coreSql);
                 } else if (dbType.contains("POSTGRESQL") || dbType.contains("OPENGAUSS")
-                        || dbType.contains("GAUSSDB") || dbType.contains("COCKROACHDB")) {
+                        || dbType.contains("GAUSSDB") || dbType.contains("COCKROACHDB")
+                        || dbType.contains("TIMESCALEDB") || dbType.equals("EDB")
+                        || dbType.contains("NEON") || dbType.contains("SUPABASE")
+                        || dbType.contains("RISINGWAVE") || dbType.contains("MATERIALIZE")
+                        || dbType.contains("CRATEDB")) {
                     return explainPostgres(session, coreSql);
                 } else if (dbType.contains("SQLITE") || dbType.contains("DUCKDB")) {
                     return explainSQLite(session, coreSql);
                 } else if (dbType.contains("ORACLE") || dbType.contains("DM") || dbType.contains("KINGBASE")) {
                     return explainOracle(session, coreSql);
-                } else if (dbType.contains("SQLSERVER")) {
+                } else if (dbType.contains("SQLSERVER") || dbType.contains("AZURE_SQL")
+                        || dbType.contains("AZURE_SYNAPSE") || dbType.contains("BABELFISH")) {
                     return explainSqlServer(session, coreSql);
-                } else if (dbType.contains("CLICKHOUSE")) {
+                } else if (dbType.contains("CLICKHOUSE") || dbType.contains("BYCONITY")) {
                     return explainClickHouse(session, coreSql);
                 }
                 return explainText(session, coreSql);

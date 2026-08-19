@@ -22,6 +22,32 @@
   "baseUrl": "https://pub-cd6bfe3c6d764740b9ebc627ba43443e.r2.dev/runtime/jre",
   "_baseUrlNote": "R2 公开域名。上传路径为 s3://magic-db-studio/runtime/jre/，若公开域名未绑定该 bucket 需同步修正此处。",
   "binaries": {
+    "darwin-x64": {
+      "javaVersion": "21.0.11",
+      "runtimeType": "jlink-custom",
+      "distribution": "temurin",
+      "release": "jdk-21.0.11+10",
+      "file": "magicdb-jre-21.0.11-jlink-darwin-x64.tar.gz",
+      "sha256": "b64c13b6965e14ab495949b333ef5b45151f843c9369728303151815e750e1d7",
+      "bytes": 38099782,
+      "stripComponents": 1,
+      "publishedAt": "2026-07-28",
+      "_verified": "2026-07-28 在 Intel macOS 本机按 recipe 构建；probe 9/9 通过，归档 190 个条目，R2 回读 SHA-256 与本字段一致。",
+      "_published": "经 Wrangler OAuth 上传至 s3://magic-db-studio/runtime/jre/。公网 HEAD 为 200，content-length=38099782，cache-control=public, max-age=31536000, immutable。"
+    },
+    "darwin-arm64": {
+      "javaVersion": "21.0.11",
+      "runtimeType": "jlink-custom",
+      "distribution": "temurin",
+      "release": "jdk-21.0.11+10",
+      "file": "magicdb-jre-21.0.11-jlink-darwin-arm64.tar.gz",
+      "sha256": "b6b2310c6c82f55a240ec825632a4a0720da370e0b3fa9bddb769f5d9cc73b13",
+      "bytes": 36899336,
+      "stripComponents": 1,
+      "publishedAt": "2026-08-11",
+      "_verified": "2026-08-11 在 Intel macOS 使用 arm64 目标 JDK jmods 与 x64 host jlink 交叉生成；24 个模块、190 个归档条目，静态架构校验通过。目标 java 的 9 项运行探针需在 Apple Silicon 补跑。",
+      "_published": "2026-08-11 经 Wrangler OAuth 上传至 s3://magic-db-studio/runtime/jre/。公网 HEAD 为 200，content-length=36899336；完整回读 SHA-256 与本字段一致。"
+    },
     "win32-x64": {
       "javaVersion": "21.0.11",
       "runtimeType": "jlink-custom",
@@ -40,7 +66,7 @@
     "_doc": "已在本地产出、SHA 已固定、但还没上传 R2 的归档。上传后原样搬进 binaries 即可，数字不用重算。"
   },
   "_todo": [
-    "darwin-x64 / darwin-arm64 / linux-x64：需在各自平台机器上 npm run jre:release 产出后再上传。",
+    "linux-x64：需在 Linux x64 机器上 npm run jre:release 产出后再上传。",
     "在没有条目的平台上，本机构建路径已可自足，不阻塞该平台打包。"
   ],
   "_dropped": {

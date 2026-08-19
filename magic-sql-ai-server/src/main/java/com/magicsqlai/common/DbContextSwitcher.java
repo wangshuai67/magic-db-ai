@@ -38,6 +38,23 @@ public final class DbContextSwitcher {
             return null;
         }
 
+        // These contexts are fixed by the JDBC endpoint/URL. A standalone USE issued
+        // through JdbcTemplate may run on a different pooled connection than the query:
+        // - IoTDB tree-model databases are path filters, not switchable SQL catalogs;
+        // - QuestDB and Manticore do not expose compatible session switching;
+        // - Trino persists catalog/schema in /catalog/schema on every physical connection.
+        if (dbEnum == DbTypeEnum.IOTDB || dbEnum == DbTypeEnum.QUESTDB
+                || dbEnum == DbTypeEnum.MANTICORE || dbEnum == DbTypeEnum.TRINO
+                || dbEnum == DbTypeEnum.STARBURST) {
+            return null;
+        }
+        // Spark SQL/HiveServer2 uses USE database; its identifiers follow Hive backticks.
+        if (dbEnum == DbTypeEnum.SPARK) {
+            return hasText(databaseName)
+                    ? "USE " + SqlIdentifierUtils.quoteId(databaseName.trim(), dbType)
+                    : null;
+        }
+
         return switch (dbEnum.getSchemaStrategy()) {
             case CATALOG_ONLY -> hasText(databaseName)
                     ? "USE " + SqlIdentifierUtils.quoteId(databaseName, dbType)
@@ -51,7 +68,8 @@ public final class DbContextSwitcher {
 
     private static String buildCatalogThenSchemaSql(DbTypeEnum dbEnum, String dbType,
                                                      String databaseName, String schemaName) {
-        if (dbEnum == DbTypeEnum.SQLSERVER) {
+        if (dbEnum == DbTypeEnum.SQLSERVER || dbEnum == DbTypeEnum.AZURE_SQL
+                || dbEnum == DbTypeEnum.AZURE_SYNAPSE || dbEnum == DbTypeEnum.BABELFISH) {
             return hasText(databaseName)
                     ? "USE " + SqlIdentifierUtils.quoteId(databaseName, dbType)
                     : null;

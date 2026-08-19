@@ -84,6 +84,36 @@ describe('驱动下载异步任务前端闭环', () => {
     )
   })
 
+  it('下载源、重试和离线 ZIP 使用明确后端契约', async () => {
+    const api = await loadDriverApi()
+    const config = {
+      mode: 'CHINA' as const,
+      customUrl: null,
+      resolvedRepositories: ['https://cnb.example.invalid/maven'],
+      storageDirectory: 'D:/test-fixture/drivers',
+    }
+    mocks.get.mockResolvedValueOnce(config)
+    mocks.put.mockResolvedValueOnce({ ...config, mode: 'INTERNATIONAL' })
+    mocks.post
+      .mockResolvedValueOnce({ ...runningTask, taskId: 'retry-task', retryOfTaskId: 'driver-task-42' })
+      .mockResolvedValueOnce({ name: 'driver.jar', type: 'maven', version: '1', size: '1 MB', status: 'installed' })
+
+    await expect(api.getDriverDownloadConfig()).resolves.toEqual(config)
+    await expect(api.saveDriverDownloadConfig({ mode: 'INTERNATIONAL', customUrl: null }))
+      .resolves.toMatchObject({ mode: 'INTERNATIONAL' })
+    await expect(api.retryDriverDownloadTask('driver/task')).resolves.toMatchObject({ taskId: 'retry-task' })
+    await expect(api.importDriverOfflinePackage('iotdb/curated', 2, new File(['zip'], 'driver.zip')))
+      .resolves.toMatchObject({ status: 'installed' })
+
+    expect(mocks.get).toHaveBeenCalledWith('/drivers/download-config')
+    expect(mocks.put).toHaveBeenCalledWith('/drivers/download-config', { mode: 'INTERNATIONAL', customUrl: null })
+    expect(mocks.post).toHaveBeenNthCalledWith(
+      1, '/drivers/download-tasks/driver%2Ftask/retry', null, { errorMode: 'silent' }
+    )
+    expect(mocks.post.mock.calls[1][0]).toBe('/drivers/iotdb%2Fcurated/libraries/2/offline-package')
+    expect(mocks.post.mock.calls[1][1]).toBeInstanceOf(FormData)
+  })
+
   it('页面取消订阅后模块级轮询仍完成通知，未知总大小不伪造百分比', async () => {
     mocks.get.mockResolvedValueOnce({
       ...runningTask,
@@ -190,13 +220,63 @@ describe('驱动下载异步任务前端闭环', () => {
     expect(formatDriverDownloadBytes(1536)).toBe('1.50 KB')
   })
 
-  it('驱动中心安装入口已切换任务接口并展示不确定进度与取消入口', () => {
+  it('通知保留速度、实际源、回退、校验、SHA 和失败分类', async () => {
+    const { trackDriverDownloadTask } = await loadDriverApi()
+    trackDriverDownloadTask({
+      ...runningTask,
+      status: 'FAILED',
+      cancelable: false,
+      speedBytesPerSecond: 4096,
+      actualSource: 'https://repo.maven.apache.org',
+      sourceAttemptHistory: [
+        { repositoryId: 'cnb-curated', category: 'circuit-open', success: false },
+        { repositoryId: 'maven-central', category: 'success', success: true },
+      ],
+      verificationStatus: 'FAILED',
+      expectedSha256: { artifact: 'a'.repeat(64) },
+      actualSha256: { artifact: 'b'.repeat(64) },
+      failureCode: 'SHA256_MISMATCH',
+      recoverable: true,
+    })
+
+    expect(latestNotification().message).toContain('SHA256_MISMATCH')
+    expect(latestNotification().metadata).toMatchObject({
+      speedBytesPerSecond: 4096,
+      actualSource: 'https://repo.maven.apache.org',
+      verificationStatus: 'FAILED',
+      failureCode: 'SHA256_MISMATCH',
+      recoverable: true,
+    })
+    expect(latestNotification().metadata.sourceAttemptHistory).toContain('circuit-open')
+    expect(latestNotification().metadata.expectedSha256).toContain('artifact')
+    expect(latestNotification().metadata.actualSha256).toContain('artifact')
+  })
+
+  it('驱动中心持续显示下载中遥测、内置只读、源设置与离线 ZIP 入口', () => {
     const source = readFileSync('src/views/DriverCenter.vue', 'utf8')
 
     expect(source).toContain('createDriverDownloadTask(driver.id, libIndex)')
     expect(source).toContain(':indeterminate="getLibraryDownloadTask(selectedDriver.id, $index)?.progress == null"')
-    expect(source).toContain('@click="onCancelDownload(getLibraryDownloadTask(selectedDriver.id, $index))"')
+    expect(source).toContain('<el-icon class="btn-icon"><Loading /></el-icon>下载中')
+    expect(source).toContain('getLibraryDownloadTask(selectedDriver.id, $index)?.actualSource')
+    expect(source).toContain('hasDriverCircuitOpen')
+    expect(source).toContain('driverTaskShaSummary')
+    expect(source).toContain("d.distribution === 'BUNDLED'")
+    expect(source).toContain("selectedDriver.runtimeKind === 'NATIVE'")
+    expect(source).toContain('getDriverDownloadConfig')
+    expect(source).toContain('importDriverOfflinePackage')
+    expect(source).toContain('accept=".zip,application/zip"')
+    expect(source).not.toContain('d.libraries.length === 0')
     expect(source).not.toContain('downloadDriverLib(')
+  })
+
+  it('客户端 API 只暴露异步下载任务，不保留同步安装旁路', () => {
+    const source = readFileSync('src/api/driver.ts', 'utf8')
+
+    expect(source).toContain('export function createDriverDownloadTask')
+    expect(source).toContain('/download-tasks`')
+    expect(source).not.toContain('export async function downloadDriverLib')
+    expect(source).not.toContain('/libraries/${libIndex}/install')
   })
 })
 

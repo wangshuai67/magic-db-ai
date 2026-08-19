@@ -4,6 +4,9 @@ import os
 import time
 import uuid
 
+import requests
+
+from tests.config import BASE_URL
 from tests.utils import api_delete, api_post, fail, get_module_name, ok, run_module, skip
 
 
@@ -12,6 +15,9 @@ KAFKA_ENABLED = (
     os.environ.get("MAGIC_TEST_KAFKA_ENABLED", "false").lower() not in {"0", "false", "no"}
     and bool(KAFKA_BOOTSTRAP_SERVERS)
 )
+KAFKA_KEEP_TOPIC = os.environ.get("MAGIC_TEST_KAFKA_KEEP_TOPIC", "false").lower() not in {
+    "0", "false", "no"
+}
 if KAFKA_BOOTSTRAP_SERVERS:
     KAFKA_HOST, KAFKA_PORT_TEXT = KAFKA_BOOTSTRAP_SERVERS.rsplit(":", 1)
     KAFKA_PORT = int(KAFKA_PORT_TEXT)
@@ -140,6 +146,28 @@ def test_all():
 
         if sent:
             try:
+                start_timestamp = int(time.time() * 1000) - 1_000
+                end_timestamp = int(time.time() * 1000) + 5_000
+                ranged = api_post(
+                    "/api/kafka/messages",
+                    {
+                        "dataSourceId": data_source_id,
+                        "topicName": topic,
+                        "partition": sent["partition"],
+                        "timestamp": start_timestamp,
+                        "endTimestamp": end_timestamp,
+                        "limit": 10,
+                    },
+                    timeout=20,
+                )["data"]
+                assert all(item.get("timestamp", 0) <= end_timestamp for item in ranged), (
+                    "Kafka time-range query returned a message after endTimestamp"
+                )
+                ok("Kafka time-range read", f"rows={len(ranged)}")
+            except Exception as exc:
+                fail("Kafka time-range read", exc, mod)
+
+            try:
                 deadline = time.time() + 10
                 matched = None
                 while time.time() < deadline and matched is None:
@@ -168,17 +196,71 @@ def test_all():
                 ok("Kafka read message", f"offset={matched.get('offset')}")
             except Exception as exc:
                 fail("Kafka read message", exc, mod)
+
+            try:
+                stream_key = f"stream-{suffix}"
+                stream_value = f"Kafka SSE message {suffix}"
+                with requests.get(
+                    f"{BASE_URL}/api/kafka/consume",
+                    params={
+                        "dataSourceId": data_source_id,
+                        "topicName": topic,
+                        "from": "latest",
+                        "partition": sent["partition"],
+                        "limit": 1,
+                    },
+                    headers={"Accept": "text/event-stream"},
+                    stream=True,
+                    timeout=(10, 20),
+                ) as response:
+                    response.raise_for_status()
+                    lines = response.iter_lines(decode_unicode=True)
+                    ready = False
+                    for line in lines:
+                        if line == "event:ping":
+                            continue
+                        if line.startswith("data:") and line.removeprefix("data:").strip() == "ready":
+                            ready = True
+                            break
+                    assert ready, "Kafka SSE stream did not send the ready event"
+                    api_post(
+                        "/api/kafka/send-message",
+                        {
+                            "dataSourceId": data_source_id,
+                            "topicName": topic,
+                            "partition": sent["partition"],
+                            "key": stream_key,
+                            "value": stream_value,
+                        },
+                        timeout=20,
+                    )
+                    event_data = None
+                    for line in lines:
+                        if not line or not line.startswith("data:"):
+                            continue
+                        candidate = json.loads(line.removeprefix("data:").strip())
+                        if candidate.get("key") == stream_key:
+                            event_data = candidate
+                            break
+                    assert event_data is not None, "Kafka SSE stream did not deliver the produced message"
+                    assert event_data.get("value") == stream_value
+                    ok("Kafka SSE consume", f"offset={event_data.get('offset')}")
+            except Exception as exc:
+                fail("Kafka SSE consume", exc, mod)
     finally:
         if topic_created and data_source_id is not None:
-            try:
-                api_post(
-                    "/api/kafka/delete-topic",
-                    {"dataSourceId": data_source_id, "topicName": topic},
-                    timeout=20,
-                )
-                ok("Kafka delete topic", topic)
-            except Exception as exc:
-                fail("Kafka delete topic", exc, mod)
+            if KAFKA_KEEP_TOPIC:
+                ok("Keep Kafka test topic", topic)
+            else:
+                try:
+                    api_post(
+                        "/api/kafka/delete-topic",
+                        {"dataSourceId": data_source_id, "topicName": topic},
+                        timeout=20,
+                    )
+                    ok("Kafka delete topic", topic)
+                except Exception as exc:
+                    fail("Kafka delete topic", exc, mod)
         if data_source_id is not None:
             try:
                 api_delete(f"/api/datasource/{data_source_id}")

@@ -10,7 +10,6 @@ export default {
     sortStatus: 'By Status',
     sortCategory: 'By Category',
     createDriver: 'Create Driver',
-    restoreDisabled: 'Restore ({count})',
     // ===== Empty states =====
     noMatch: 'No matching drivers',
     selectDriverHint: 'Select a driver from the left to view details',

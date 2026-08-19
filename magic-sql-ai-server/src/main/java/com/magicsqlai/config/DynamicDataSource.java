@@ -19,10 +19,16 @@ import java.sql.SQLException;
 import java.sql.SQLFeatureNotSupportedException;
 import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.regex.Pattern;
 
 /**
@@ -33,6 +39,9 @@ public class DynamicDataSource {
 
     private static final Map<String, javax.sql.DataSource> dataSourceMap = new ConcurrentHashMap<>();
     private static final Map<String, JdbcTemplate> jdbcTemplateMap = new ConcurrentHashMap<>();
+    /** poolKey -> effective driverKey; legacy rows fall back to normalized dbType. */
+    private static final Map<String, String> poolDriverKeyMap = new ConcurrentHashMap<>();
+    private static final Map<String, DriverDrainGate> driverDrainGates = new ConcurrentHashMap<>();
     private static CacheManager cacheManager;
     private static DruidPoolConfig poolConfig = new DruidPoolConfig();
     private static DriverRuntimeService driverRuntimeService;
@@ -70,12 +79,14 @@ public class DynamicDataSource {
     /**
      * 把调用方传来的 targetDatabase 归一成"可以拿去重建 URL 的真实库名"，不能重建的返回 null。
      *
-     * 三类不能重建：
+     * 四类不能重建：
      * 1. FLAT（SQLite/DuckDB）：数据库即文件本身，无法通过 URL 切换；元数据层返回伪库名 "main"，
      *    当作真实库名重建 URL 会指向不存在的文件。
      * 2. H2：把当前库名作为 JDBC catalog 暴露出来，但它不是可切换的服务端库；
      *    用这个 catalog 重建会丢掉原始的 file/mem URL，拼出无效的 tcp://host:0。
-     * 3. SCHEMA_ONLY（Oracle/DM/Informix/xuguDB 等）：这些方言没有"库"这一层，
+     * 3. IoTDB Tree model：数据库名是 root 开头的路径过滤条件，不是可切换 catalog；
+     *    按路径重建 URL 或连接池会改变已保存端点，并为同一物理库制造无意义的多套连接池。
+     * 4. SCHEMA_ONLY（Oracle/DM/Informix/xuguDB 等）：这些方言没有"库"这一层，
      *    getDatabases() 返回的是 schema 列表（见 MetadataServiceImpl#getDatabases 的 SCHEMA_ONLY 分支），
      *    而 URL 模板里的 ${database} 是 SID / 服务名 / 实例名。把 schema 填进去会拼出
      *    jdbc:oracle:thin:@host:1521:MAGIC_TEST 这种指向不存在实例的 URL，连接直接失败
@@ -87,7 +98,7 @@ public class DynamicDataSource {
         try {
             DbTypeEnum dbType = DbTypeEnum.fromName(config.getDbType());
             DbTypeEnum.SchemaStrategy strategy = dbType.getSchemaStrategy();
-            if (dbType == DbTypeEnum.H2
+            if (dbType == DbTypeEnum.H2 || dbType == DbTypeEnum.IOTDB
                     || strategy == DbTypeEnum.SchemaStrategy.FLAT
                     || strategy == DbTypeEnum.SchemaStrategy.SCHEMA_ONLY) {
                 return null;
@@ -120,6 +131,13 @@ public class DynamicDataSource {
 
     static SshTunnelOpener sshTunnelOpener = SshTunnel::open;
 
+    @FunctionalInterface
+    interface PoolCloseObserver {
+        void beforeClose(DruidDataSource pool);
+    }
+
+    static PoolCloseObserver poolCloseObserver = pool -> { };
+
     /**
      * 创建或获取数据源
      */
@@ -128,6 +146,15 @@ public class DynamicDataSource {
     }
 
     public static javax.sql.DataSource getDataSource(DataSource config, String targetDatabase) throws SQLException {
+        DriverDrainGate gate = gateFor(effectiveDriverKey(config));
+        if (gate == null) {
+            return getOrCreateDataSource(config, targetDatabase, null);
+        }
+        return gate.withRead(() -> getOrCreateDataSource(config, targetDatabase, gate));
+    }
+
+    private static javax.sql.DataSource getOrCreateDataSource(DataSource config, String targetDatabase,
+                                                               DriverDrainGate gate) throws SQLException {
         String resolved = normalizeTargetDatabase(config, targetDatabase);
         String key = dsKey(config, resolved);
         javax.sql.DataSource ds = dataSourceMap.get(key);
@@ -147,9 +174,13 @@ public class DynamicDataSource {
                         // SHOW TABLES 报 No database selected。
                         effective = copyWithDatabase(config, resolved);
                     }
-                    ds = createDataSource(effective);
+                    ds = createDataSource(effective, gate);
                     dataSourceMap.put(key, ds);
                     jdbcTemplateMap.put(key, new JdbcTemplate(ds));
+                    String driverKey = effectiveDriverKey(config);
+                    if (!driverKey.isBlank()) {
+                        poolDriverKeyMap.put(key, driverKey);
+                    }
                 }
             }
         }
@@ -178,20 +209,205 @@ public class DynamicDataSource {
         evictCacheForDataSource(id);
 
         String prefix = id + ":";
-        List<String> keysToRemove = new ArrayList<>();
+        List<DruidDataSource> poolsToClose = new ArrayList<>();
         dataSourceMap.forEach((key, ds) -> {
-            if (key.startsWith(prefix)) {
-                keysToRemove.add(key);
-                if (ds instanceof DruidDataSource) {
-                    closeQuietly((DruidDataSource) ds);
+            if (key.startsWith(prefix) && dataSourceMap.remove(key, ds)) {
+                jdbcTemplateMap.remove(key);
+                poolDriverKeyMap.remove(key);
+                if (ds instanceof DruidDataSource druid) {
+                    poolsToClose.add(druid);
                 }
             }
         });
-        keysToRemove.forEach(key -> {
-            dataSourceMap.remove(key);
-            jdbcTemplateMap.remove(key);
-        });
+        poolsToClose.forEach(DynamicDataSource::closeQuietly);
         log.info("Removed data source: {} (all databases)", id);
+    }
+
+    /**
+     * Marks one dynamic driver as draining and waits for all in-flight pool lookups/borrows to finish.
+     * The returned session owns the write lock until {@link DriverDrain#close()}.
+     */
+    public static DriverDrain beginDriverDrain(String driverKey) {
+        String normalized = normalizeDriverKey(driverKey);
+        if (normalized.isBlank()) {
+            throw new BusinessException("驱动标识不能为空");
+        }
+        DriverDrainGate gate = driverDrainGates.computeIfAbsent(normalized, ignored -> new DriverDrainGate(normalized));
+        gate.beginDrain();
+        return new DriverDrain(normalized, gate);
+    }
+
+    public static final class DriverDrain implements AutoCloseable {
+        private final String driverKey;
+        private final DriverDrainGate gate;
+        private boolean closed;
+
+        private DriverDrain(String driverKey, DriverDrainGate gate) {
+            this.driverKey = driverKey;
+            this.gate = gate;
+        }
+
+        public int activeConnections(Long dataSourceId) {
+            if (dataSourceId == null) return 0;
+            String prefix = dataSourceId + ":";
+            int total = 0;
+            for (Map.Entry<String, javax.sql.DataSource> entry : dataSourceMap.entrySet()) {
+                if (entry.getKey().startsWith(prefix)
+                        && driverKey.equals(poolDriverKeyMap.get(entry.getKey()))
+                        && entry.getValue() instanceof DruidDataSource druid) {
+                    total += druid.getActiveCount();
+                }
+            }
+            return total;
+        }
+
+        /** Removes map visibility before closing pools. SSH tunnels are deliberately untouched. */
+        public void closePoolsAndEvictCaches(Collection<Long> boundDataSourceIds) {
+            Set<Long> cacheIds = new HashSet<>();
+            if (boundDataSourceIds != null) {
+                boundDataSourceIds.stream().filter(java.util.Objects::nonNull).forEach(cacheIds::add);
+            }
+            List<DruidDataSource> poolsToClose = new ArrayList<>();
+            poolDriverKeyMap.forEach((poolKey, indexedDriverKey) -> {
+                if (!driverKey.equals(indexedDriverKey)) return;
+                javax.sql.DataSource pool = dataSourceMap.remove(poolKey);
+                jdbcTemplateMap.remove(poolKey);
+                poolDriverKeyMap.remove(poolKey, indexedDriverKey);
+                Long id = dataSourceIdFromPoolKey(poolKey);
+                if (id != null) cacheIds.add(id);
+                if (pool instanceof DruidDataSource druid) {
+                    poolsToClose.add(druid);
+                }
+            });
+            poolsToClose.forEach(DynamicDataSource::closeQuietly);
+            cacheIds.forEach(DynamicDataSource::evictCacheForDataSource);
+            log.info("Drained {} JDBC pools for driverKey={}", poolsToClose.size(), driverKey);
+        }
+
+        @Override
+        public void close() {
+            if (closed) return;
+            closed = true;
+            gate.endDrain();
+        }
+    }
+
+    private static DriverDrainGate gateFor(String driverKey) {
+        String normalized = normalizeDriverKey(driverKey);
+        return normalized.isBlank()
+                ? null
+                : driverDrainGates.computeIfAbsent(normalized, ignored -> new DriverDrainGate(normalized));
+    }
+
+    private static String normalizeDriverKey(String value) {
+        return value == null ? "" : value.trim().toLowerCase(Locale.ROOT).replace('_', '-');
+    }
+
+    private static String effectiveDriverKey(DataSource config) {
+        if (config == null) {
+            return "";
+        }
+        String explicit = normalizeDriverKey(config.getDriverKey());
+        return explicit.isBlank() ? normalizeDriverKey(config.getDbType()) : explicit;
+    }
+
+    private static Long dataSourceIdFromPoolKey(String poolKey) {
+        if (poolKey == null) return null;
+        int separator = poolKey.indexOf(':');
+        if (separator <= 0) return null;
+        try {
+            return Long.valueOf(poolKey.substring(0, separator));
+        } catch (NumberFormatException ignored) {
+            return null;
+        }
+    }
+
+    private static final class DriverDrainGate {
+        private final String driverKey;
+        private final AtomicBoolean draining = new AtomicBoolean();
+        private final ReentrantReadWriteLock lock = new ReentrantReadWriteLock(true);
+
+        private DriverDrainGate(String driverKey) {
+            this.driverKey = driverKey;
+        }
+
+        private <T> T withRead(SqlSupplier<T> action) throws SQLException {
+            if (draining.get()) {
+                throw drainingException();
+            }
+            lock.readLock().lock();
+            try {
+                if (draining.get()) {
+                    throw drainingException();
+                }
+                return action.get();
+            } finally {
+                lock.readLock().unlock();
+            }
+        }
+
+        private void beginDrain() {
+            if (!draining.compareAndSet(false, true)) {
+                throw new BusinessException("驱动正在进行运行时切换: " + driverKey);
+            }
+            boolean locked = false;
+            try {
+                lock.writeLock().lock();
+                locked = true;
+            } finally {
+                if (!locked) draining.set(false);
+            }
+        }
+
+        private void endDrain() {
+            draining.set(false);
+            lock.writeLock().unlock();
+        }
+
+        private SQLException drainingException() {
+            return new SQLException("驱动正在切换，暂时不能创建或借用连接: " + driverKey);
+        }
+    }
+
+    @FunctionalInterface
+    private interface SqlSupplier<T> {
+        T get() throws SQLException;
+    }
+
+    private static final class DriverAwareDruidDataSource extends DruidDataSource {
+        private final DriverDrainGate gate;
+
+        private DriverAwareDruidDataSource(DriverDrainGate gate) {
+            this.gate = gate;
+        }
+
+        @Override
+        public com.alibaba.druid.pool.DruidPooledConnection getConnection() throws SQLException {
+            return gate.withRead(super::getConnection);
+        }
+
+        @Override
+        public Connection getConnection(String username, String password) throws SQLException {
+            return gate.withRead(() -> super.getConnection(username, password));
+        }
+    }
+
+    static void registerPoolForTest(String poolKey, String driverKey, DruidDataSource pool) {
+        dataSourceMap.put(poolKey, pool);
+        jdbcTemplateMap.put(poolKey, new JdbcTemplate(pool));
+        poolDriverKeyMap.put(poolKey, normalizeDriverKey(driverKey));
+    }
+
+    static void resetDriverLifecycleForTest() {
+        dataSourceMap.values().stream()
+                .filter(DruidDataSource.class::isInstance)
+                .map(DruidDataSource.class::cast)
+                .forEach(DynamicDataSource::closeQuietly);
+        dataSourceMap.clear();
+        jdbcTemplateMap.clear();
+        poolDriverKeyMap.clear();
+        driverDrainGates.clear();
+        poolCloseObserver = pool -> { };
     }
 
     /**
@@ -244,6 +460,7 @@ public class DynamicDataSource {
     private static void closeQuietly(DruidDataSource ds) {
         if (ds == null) return;
         try {
+            poolCloseObserver.beforeClose(ds);
             ds.close();
         } catch (Throwable e) {
             log.warn("Failed to close data source cleanly: {}", e.getMessage());
@@ -254,10 +471,14 @@ public class DynamicDataSource {
      * 创建 Druid 数据源
      */
     private static DruidDataSource createDataSource(DataSource config) throws SQLException {
-        DruidDataSource ds = new DruidDataSource();
+        return createDataSource(config, gateFor(effectiveDriverKey(config)));
+    }
+
+    private static DruidDataSource createDataSource(DataSource config, DriverDrainGate gate) throws SQLException {
+        DruidDataSource ds = gate == null ? new DruidDataSource() : new DriverAwareDruidDataSource(gate);
 
         DbTypeEnum dbType = DbTypeEnum.fromName(config.getDbType());
-        if (dbType.isNoSql()) {
+        if (dbType.isNative()) {
             throw new BusinessException(dbType.getDisplayName() + " 不支持 JDBC 连接，请使用对应的 NoSQL/Kafka 专用能力");
         }
 
@@ -268,7 +489,7 @@ public class DynamicDataSource {
         }
         ClassLoader driverClassLoader = driverRuntimeService == null
                 ? null
-                : driverRuntimeService.getDriverClassLoader(config.getDriverKey(), config.getDbType(), driverClassName);
+                : driverRuntimeService.getDriverClassLoader(effectiveDriverKey(config), config.getDbType(), driverClassName);
         if (driverClassLoader != null) {
             ds.setDriverClassLoader(driverClassLoader);
             log.info("Using driver-center ClassLoader for {} ({})", config.getName(), driverClassName);
@@ -307,6 +528,11 @@ public class DynamicDataSource {
         ds.setTimeBetweenConnectErrorMillis(poolConfig.getTimeBetweenConnectErrorMillis());
         ds.setFailFast(true);
 
+        List<String> connectionInitSqls = buildConnectionInitSqls(config, dbType);
+        if (!connectionInitSqls.isEmpty()) {
+            ds.setConnectionInitSqls(connectionInitSqls);
+        }
+
         ds.init();
         log.info("Created data source: {} ({}, {})", config.getName(), dbType.getDisplayName(), url);
         
@@ -314,14 +540,28 @@ public class DynamicDataSource {
     }
 
     /**
+     * Spark 的 USE 必须在每条新建物理连接上执行。IoTDB Tree model 不支持 USE；
+     * Cloudberry 用 JDBC currentSchema，Trino 用 /catalog/schema，二者都由 URL 固化上下文。
+     */
+    static List<String> buildConnectionInitSqls(DataSource config, DbTypeEnum dbType) {
+        if (dbType != DbTypeEnum.SPARK) return List.of();
+        String sql = com.magicsqlai.common.DbContextSwitcher.buildContextSwitchSql(
+                config.getDbType(), config.getDatabaseName(), null);
+        return sql == null ? List.of() : List.of(sql);
+    }
+
+    /**
      * 决定最终 JDBC URL。sshEnabled=1 时先建隧道（经 SshConfigResolver 解析有效 SSH 配置）：
      * - 无自定义 URL：照旧把 host/port 替换为本地转发端口后用模板拼接，再附加 SSL 参数；
      * - 有自定义 URL：不再绕过隧道，把 URL 里的目标 host:port 重写为 127.0.0.1:本地端口。
+     * 新接入的 P1/Hive 数据库会保存完整 URL，因此这些方言也必须对自定义 URL 应用 SSL；
+     * 其他方言的自定义 URL 保持原样，避免改变既有配置语义。
      */
     static String resolveJdbcUrl(DataSource config, DbTypeEnum dbType) throws SQLException {
         String url = config.getUrl();
+        boolean customUrl = url != null && !url.isEmpty();
         boolean sshEnabled = SshConfigResolver.isSshEnabled(config);
-        if (url == null || url.isEmpty()) {
+        if (!customUrl) {
             String host = config.getHost();
             int port = config.getPort() != null ? config.getPort() : 0;
             if (sshEnabled) {
@@ -331,14 +571,58 @@ public class DynamicDataSource {
                 port = localPort;
             }
             url = dbType.buildUrl(host, port, config.getDatabaseName(), config.getProperties());
-            // 附加 SSL 参数
-            return appendSslParams(url, dbType, config.getProperties());
-        }
-        if (sshEnabled) {
+        } else if (sshEnabled) {
             int localPort = openTunnel(config);
-            return rewriteUrlToTunnel(url, config, localPort);
+            url = rewriteUrlToTunnel(url, config, localPort);
+        }
+        url = completeDialectUrl(url, config, dbType);
+        return !customUrl || isP1Database(dbType) || dbType == DbTypeEnum.HIVE
+                ? appendSslParams(url, dbType, config.getProperties())
+                : url;
+    }
+
+    /** Trino 的连接上下文必须固化在 /catalog/schema，不能依赖跨连接的 USE。 */
+    static String completeDialectUrl(String url, DataSource config, DbTypeEnum dbType) {
+        if (dbType != DbTypeEnum.TRINO) return url;
+        String catalog = config.getDatabaseName();
+        String schema = propertyText(config.getProperties(), "schema");
+        if (schema == null || schema.isBlank() || catalog == null || catalog.isBlank()) return url;
+
+        int query = url.indexOf('?');
+        String base = query >= 0 ? url.substring(0, query) : url;
+        String suffix = query >= 0 ? url.substring(query) : "";
+        int authority = base.indexOf("//");
+        int pathStart = authority >= 0 ? base.indexOf('/', authority + 2) : -1;
+        String expectedPath = catalog.trim() + "/" + schema.trim();
+        if (pathStart < 0 || pathStart == base.length() - 1) {
+            return base + (base.endsWith("/") ? "" : "/") + expectedPath + suffix;
+        }
+        String path = base.substring(pathStart + 1);
+        if (path.equals(catalog.trim())) {
+            return base + "/" + schema.trim() + suffix;
         }
         return url;
+    }
+
+    private static String propertyText(String propertiesJson, String key) {
+        if (propertiesJson == null || propertiesJson.isBlank()) return null;
+        try {
+            com.fasterxml.jackson.databind.JsonNode node =
+                    new com.fasterxml.jackson.databind.ObjectMapper().readTree(propertiesJson).path(key);
+            return node.isMissingNode() || node.isNull() ? null : node.asText(null);
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private static boolean isP1Database(DbTypeEnum dbType) {
+        return switch (dbType) {
+            case IOTDB, CLOUDBERRY, SELECTDB, KWDB, GOLDENDB, TDSQL, POLARDB,
+                    GREATSQL, QUESTDB, MANTICORE, TRINO, SPARK,
+                    YUGABYTEDB, ALLOYDB, SINGLESTORE, SNOWFLAKE, FIREBIRD, SYBASE, SAP_HANA,
+                    VERTICA, TERADATA, EXASOL, HIGHGO, VASTBASE, NEO4J, ORIENTDB -> true;
+            default -> false;
+        };
     }
 
     private static int openTunnel(DataSource config) throws SQLException {
@@ -425,6 +709,10 @@ public class DynamicDataSource {
         return switch (dbType) {
             case ORACLE -> "SELECT 1 FROM DUAL";
             case GBASE8S, INFORMIX -> "SELECT FIRST 1 1 FROM systables";
+            // Firebird and SAP HANA both reject a bare SELECT 1 and require their dummy table.
+            case FIREBIRD -> "SELECT 1 FROM RDB$DATABASE";
+            case SAP_HANA -> "SELECT 1 FROM DUMMY";
+            case NEO4J -> "RETURN 1";
             default -> "SELECT 1";
         };
     }
@@ -465,30 +753,158 @@ public class DynamicDataSource {
         int tail = path.indexOf(';');
         if (tail >= 0) path = path.substring(0, tail);
         if (path.isEmpty()) return false;
+        try {
+            DbTypeEnum type = DbTypeEnum.fromName(config.getDbType());
+            if (type == DbTypeEnum.TRINO || type == DbTypeEnum.PRESTO) {
+                // Trino/Presto URL path is /catalog/schema; databaseName represents
+                // the catalog, so preserve the schema suffix when the catalog matches.
+                int schemaSeparator = path.indexOf('/');
+                if (schemaSeparator >= 0) path = path.substring(0, schemaSeparator);
+            }
+        } catch (IllegalArgumentException ignored) {
+            // Unknown type keeps the generic whole-path comparison.
+        }
         return path.equalsIgnoreCase(targetDatabase);
     }
 
-    private static String appendSslParams(String url, DbTypeEnum dbType, String propertiesJson) {
+    static String appendSslParams(String url, DbTypeEnum dbType, String propertiesJson) {
         if (propertiesJson == null || propertiesJson.isBlank()) return url;
         try {
             com.fasterxml.jackson.databind.JsonNode node =
                     new com.fasterxml.jackson.databind.ObjectMapper().readTree(propertiesJson);
+            String adjustedUrl = url;
+            if (dbType == DbTypeEnum.CLOUDBERRY) {
+                String schema = node.path("schema").asText(null);
+                if (schema != null && !schema.isBlank()) {
+                    // PG JDBC applies currentSchema while opening every physical connection;
+                    // a separate SET search_path through JdbcTemplate could hit another pool lease.
+                    adjustedUrl = setQueryParameter(adjustedUrl, "currentSchema", schema.trim());
+                }
+            }
+
             boolean ssl = node.path("ssl").asBoolean(false);
             boolean skipVerify = node.path("sslSkipVerify").asBoolean(false);
-            if (!ssl) return url;
-            String sep = url.contains("?") ? "&" : "?";
+            if (dbType == DbTypeEnum.QUESTDB && ssl) {
+                throw new BusinessException("QuestDB JDBC/PGWire 连接不支持当前 SSL 配置，请关闭 SSL");
+            }
+            if (!ssl) return adjustedUrl;
+
+            if (dbType == DbTypeEnum.SELECTDB || dbType == DbTypeEnum.GOLDENDB
+                    || dbType == DbTypeEnum.TDSQL || dbType == DbTypeEnum.POLARDB
+                    || dbType == DbTypeEnum.GREATSQL || dbType == DbTypeEnum.MANTICORE
+                    || dbType == DbTypeEnum.SINGLESTORE) {
+                String secured = setQueryParameter(adjustedUrl, "useSSL", "true");
+                return skipVerify
+                        ? setQueryParameter(secured, "verifyServerCertificate", "false")
+                        : secured;
+            }
+            if (dbType == DbTypeEnum.CLOUDBERRY) {
+                String secured = setQueryParameter(adjustedUrl, "ssl", "true");
+                return skipVerify
+                        ? setQueryParameter(secured, "sslfactory", "org.postgresql.ssl.NonValidatingFactory")
+                        : secured;
+            }
+            if (dbType == DbTypeEnum.KWDB) {
+                return setQueryParameter(adjustedUrl, "ssl", "true");
+            }
+            if (dbType == DbTypeEnum.IOTDB) {
+                return setQueryParameter(adjustedUrl, "useSSL", "true");
+            }
+            if (dbType == DbTypeEnum.TRINO) {
+                String secured = setQueryParameter(adjustedUrl, "SSL", "true");
+                return skipVerify ? setQueryParameter(secured, "SSLVerification", "NONE") : secured;
+            }
+            if (dbType == DbTypeEnum.SPARK || dbType == DbTypeEnum.HIVE) {
+                // Hive JDBC URL grammar puts session variables before '?' as ';key=value'.
+                return setSessionParameter(adjustedUrl, "ssl", "true");
+            }
+            // HighGo and Vastbase are PostgreSQL forks and keep the pgjdbc ssl parameters.
+            if (dbType == DbTypeEnum.YUGABYTEDB || dbType == DbTypeEnum.ALLOYDB
+                    || dbType == DbTypeEnum.HIGHGO || dbType == DbTypeEnum.VASTBASE) {
+                String secured = setQueryParameter(adjustedUrl, "ssl", "true");
+                return skipVerify
+                        ? setQueryParameter(secured, "sslfactory", "org.postgresql.ssl.NonValidatingFactory")
+                        : secured;
+            }
+            if (dbType == DbTypeEnum.NEO4J) {
+                return setQueryParameter(adjustedUrl, "sslMode", skipVerify ? "require" : "verify-full");
+            }
+            // Snowflake is TLS-only; the driver rejects an explicit ssl=false and needs no flag.
+            if (dbType == DbTypeEnum.SNOWFLAKE) {
+                return adjustedUrl;
+            }
+            // SAP HANA's ngdbc driver spells the switch 'encrypt' and validates by default.
+            if (dbType == DbTypeEnum.SAP_HANA) {
+                String secured = setQueryParameter(adjustedUrl, "encrypt", "true");
+                return skipVerify
+                        ? setQueryParameter(secured, "validateCertificate", "false")
+                        : secured;
+            }
+            // Jaybird carries TLS through the wire-crypt setting rather than a URL ssl flag.
+            if (dbType == DbTypeEnum.FIREBIRD) {
+                return setQueryParameter(adjustedUrl, "wireCrypt", "REQUIRED");
+            }
+            // jTDS uses ';ssl=require' session syntax, not query parameters.
+            if (dbType == DbTypeEnum.SYBASE) {
+                return setSessionParameter(adjustedUrl, "ssl", skipVerify ? "require" : "authenticate");
+            }
+            if (dbType == DbTypeEnum.VERTICA) {
+                return setQueryParameter(adjustedUrl, "TLSmode",
+                        skipVerify ? "require" : "verify-ca");
+            }
+            // Teradata and Exasol both use ';key=value' session syntax rather than a query string.
+            if (dbType == DbTypeEnum.TERADATA) {
+                return setSessionParameter(adjustedUrl, "SSLMODE", skipVerify ? "REQUIRE" : "VERIFY-CA");
+            }
+            if (dbType == DbTypeEnum.EXASOL) {
+                return skipVerify
+                        ? setSessionParameter(adjustedUrl, "validateservercertificate", "0")
+                        : adjustedUrl;
+            }
+
+            String sep = adjustedUrl.contains("?") ? "&" : "?";
             return switch (dbType) {
-                case MYSQL, MARIADB -> url + sep + "useSSL=true" + (skipVerify ? "&verifyServerCertificate=false" : "");
-                case POSTGRESQL, OPENGAUSS, GAUSSDB, COCKROACHDB -> url + sep + "ssl=true" +
+                case MYSQL, MARIADB -> adjustedUrl + sep + "useSSL=true" + (skipVerify ? "&verifyServerCertificate=false" : "");
+                case POSTGRESQL, OPENGAUSS, GAUSSDB, COCKROACHDB -> adjustedUrl + sep + "ssl=true" +
                         (skipVerify ? "&sslfactory=org.postgresql.ssl.NonValidatingFactory" : "");
-                case SQLSERVER -> url + (url.contains(";encrypt=") ? "" : ";encrypt=true") +
+                case SQLSERVER -> adjustedUrl + (adjustedUrl.contains(";encrypt=") ? "" : ";encrypt=true") +
                         (skipVerify ? ";trustServerCertificate=true" : "");
-                default -> url;
+                default -> adjustedUrl;
             };
+        } catch (BusinessException e) {
+            throw e;
         } catch (Exception e) {
             log.warn("Failed to parse SSL properties: {}", e.getMessage());
             return url;
         }
+    }
+
+    private static String setQueryParameter(String url, String key, String value) {
+        Pattern parameter = Pattern.compile("(?i)([?&])" + Pattern.quote(key) + "=[^&;]*");
+        java.util.regex.Matcher matcher = parameter.matcher(url);
+        if (matcher.find()) {
+            return matcher.replaceFirst(java.util.regex.Matcher.quoteReplacement(
+                    matcher.group(1) + key + "=" + value));
+        }
+        String separator = url.endsWith("?") || url.endsWith("&")
+                ? ""
+                : (url.contains("?") ? "&" : "?");
+        return url + separator + key + "=" + value;
+    }
+
+    private static String setSessionParameter(String url, String key, String value) {
+        Pattern parameter = Pattern.compile("(?i)(;)" + Pattern.quote(key) + "=[^;?&#]*");
+        java.util.regex.Matcher matcher = parameter.matcher(url);
+        if (matcher.find()) {
+            return matcher.replaceFirst(java.util.regex.Matcher.quoteReplacement(
+                    matcher.group(1) + key + "=" + value));
+        }
+        int query = url.indexOf('?');
+        int fragment = url.indexOf('#');
+        int suffixAt = query < 0 ? fragment : (fragment < 0 ? query : Math.min(query, fragment));
+        String base = suffixAt < 0 ? url : url.substring(0, suffixAt);
+        String suffix = suffixAt < 0 ? "" : url.substring(suffixAt);
+        return base + (base.endsWith(";") ? "" : ";") + key + "=" + value + suffix;
     }
 
     /**

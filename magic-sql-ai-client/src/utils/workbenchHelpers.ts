@@ -33,6 +33,135 @@ export function formatSqlLiteral(value: unknown): string {
 
 // ============ 验证函数 ============
 
+export function normalizeWorkbenchDbType(dbType?: string): string {
+  return String(dbType || '').trim().toUpperCase().replace(/[\s_-]+/g, '')
+}
+
+export function isIoTdbType(dbType?: string): boolean {
+  const type = normalizeWorkbenchDbType(dbType)
+  return type === 'APACHEIOTDB' || type === 'IOTDB'
+}
+
+/**
+ * 将 IoTDB 的 storage group/database 与相对 device path 合成完整路径。
+ * 元数据已返回 root.* 完整路径或已带同一前缀时保持原样，避免重复拼接。
+ */
+export function buildIoTdbPath(dbName?: string, tableKey?: string): string {
+  const database = String(dbName || '').trim().replace(/^\.+|\.+$/g, '')
+  const table = String(tableKey || '').trim().replace(/^\.+|\.+$/g, '')
+  if (!database) return table
+  if (!table) return database
+  if (table === database || table.startsWith(`${database}.`) || table.startsWith('root.')) return table
+  return `${database}.${table}`
+}
+
+const READ_ONLY_RESULT_DB_TYPES = new Set([
+  'APACHEIOTDB', 'IOTDB',
+  'SELECTDB', 'KWDB',
+  'MANTICORESEARCH', 'MANTICORE',
+  'QUESTDB', 'TRINO',
+  'APACHESPARK', 'SPARK',
+  // New engine families with no live handshake yet — mirrors the backend capability manifest.
+  'SNOWFLAKE', 'SAPHANA', 'FIREBIRD', 'SYBASE',
+  'VERTICA', 'TERADATA', 'EXASOL', 'HIGHGO', 'VASTBASE',
+  // Protocol-compatible aliases (2026-08-18 batch): all unverified, so all read-only.
+  'TIMESCALEDB', 'EDB', 'NEON', 'SUPABASE', 'RISINGWAVE', 'MATERIALIZE', 'CRATEDB',
+  'AURORAPOSTGRESQL', 'PERCONA', 'MATRIXONE', 'GREPTIMEDB', 'AURORAMYSQL',
+  'AZURESQL', 'AZURESYNAPSE', 'BABELFISH', 'ORACLEAUTONOMOUS',
+  'SCYLLADB', 'KYUUBI', 'STARBURST', 'BYCONITY'
+])
+
+export interface WorkbenchResultWriteCapability {
+  hasSnapshot: boolean
+  tableDataEditSupported: boolean
+}
+
+/** 服务端清单可用时以 tableDataEdit 为准，否则使用静态兼容矩阵。 */
+export function isWorkbenchResultReadOnlyDbType(
+  dbType?: string,
+  capability?: WorkbenchResultWriteCapability
+): boolean {
+  if (capability?.hasSnapshot) return !capability.tableDataEditSupported
+  return READ_ONLY_RESULT_DB_TYPES.has(normalizeWorkbenchDbType(dbType))
+}
+
+/** 特殊 P1 方言尚无执行计划契约测试，不允许落入后端通用 EXPLAIN。 */
+export function isWorkbenchExecPlanUnsupportedDbType(dbType?: string): boolean {
+  return isWorkbenchResultReadOnlyDbType(dbType)
+}
+
+export interface WorkbenchResultContextSnapshot {
+  dbType?: string
+  database?: string
+  schema?: string
+  qualifiedName: readonly string[]
+  readOnly: boolean
+}
+
+type WorkbenchResultContextCarrier = {
+  dbType?: string
+  dbName?: string
+  tableName?: string
+  exportQualifiedName?: string[]
+  readOnly?: boolean
+  __workbenchContext?: Readonly<WorkbenchResultContextSnapshot>
+}
+
+/**
+ * 将结果创建时的方言和对象上下文固化在结果对象中。
+ * 快照自身及限定名数组不可变；它作为可枚举字段会随结果 spread/归档继续保留。
+ */
+export function freezeWorkbenchResultContext<T extends WorkbenchResultContextCarrier>(
+  result: T,
+  context: {
+    dbType?: string
+    database?: string
+    schema?: string
+    tableName?: string
+    qualifiedName?: readonly string[]
+    readOnly?: boolean
+  }
+): T {
+  const dbType = context.dbType ?? result.dbType
+  const database = context.database ?? result.dbName
+  const tableName = context.tableName ?? result.tableName
+  const qualifiedName = context.qualifiedName
+    ?? (tableName
+      ? (isIoTdbType(dbType)
+        ? [buildIoTdbPath(database, tableName)]
+        : qualifiedNameParts(tableName, dbType || 'MYSQL', database, context.schema))
+      : result.exportQualifiedName || [])
+  const snapshot: Readonly<WorkbenchResultContextSnapshot> = Object.freeze({
+    dbType,
+    database,
+    schema: context.schema,
+    qualifiedName: Object.freeze([...qualifiedName]),
+    readOnly: Boolean(context.readOnly || result.readOnly || isWorkbenchResultReadOnlyDbType(dbType))
+  })
+  result.dbType = snapshot.dbType
+  result.dbName = snapshot.database
+  result.exportQualifiedName = [...snapshot.qualifiedName]
+  result.readOnly = snapshot.readOnly
+  result.__workbenchContext = snapshot
+  return result
+}
+
+/** 读取结果创建时的不可变上下文；旧结果没有快照时才使用调用方提供的兜底。 */
+export function getWorkbenchResultContext(
+  result?: WorkbenchResultContextCarrier | null,
+  fallback: Partial<WorkbenchResultContextSnapshot> = {}
+): Readonly<WorkbenchResultContextSnapshot> {
+  if (result?.__workbenchContext) return result.__workbenchContext
+  const dbType = result?.dbType ?? fallback.dbType
+  return Object.freeze({
+    dbType,
+    database: result?.dbName ?? fallback.database,
+    schema: fallback.schema,
+    qualifiedName: Object.freeze([...(result?.exportQualifiedName ?? fallback.qualifiedName ?? [])]),
+    readOnly: Boolean(result?.readOnly || fallback.readOnly || isWorkbenchResultReadOnlyDbType(dbType))
+  })
+}
+
 /**
  * 检查是否为模拟数据插入请求
  */
@@ -147,6 +276,8 @@ export function buildSelect(
   dbName?: string,
   schemaName?: string
 ): string {
+  // IoTDB 元数据可能返回相对 device path；统一补齐 storage group 后保持整段裸路径。
+  if (isIoTdbType(dbType)) return `SELECT *\nFROM ${buildIoTdbPath(dbName, table)};`
   return `SELECT *\nFROM ${qualifyObjectName(table, dbType, dbName, schemaName)};`
 }
 
@@ -198,7 +329,8 @@ export function quoteIdentifier(name: string, dbType: string): string {
   const upper = dbType.toUpperCase().replace(/[\s_-]/g, '')
   if (upper === 'SQLSERVER' || upper === 'MSSQL') return `[${name.replace(/]/g, ']]')}]`
   if (
-    ['POSTGRESQL', 'POSTGRES', 'PGSQL', 'GREENPLUM', 'OPENGAUSS', 'GAUSSDB', 'KINGBASE', 'KINGBASEES', 'SUNDB',
+    ['POSTGRESQL', 'POSTGRES', 'PGSQL', 'GREENPLUM', 'CLOUDBERRY', 'APACHECLOUDBERRY',
+     'OPENGAUSS', 'GAUSSDB', 'KINGBASE', 'KINGBASEES', 'KWDB', 'SUNDB', 'QUESTDB', 'TRINO',
      'COCKROACHDB', 'REDSHIFT', 'DUCKDB', 'ORACLE', 'DM', 'DAMENG', 'GBASE8S', 'INFORMIX',
      'OCEANBASEORACLE', 'XUGUDB', 'XUGU', 'DB2', 'H2', 'BIGQUERY'].includes(upper)
   ) {

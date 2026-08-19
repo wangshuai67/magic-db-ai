@@ -14,7 +14,7 @@
 // 否则日志失去定位价值。
 
 const SENSITIVE_KEYS =
-  'password|passwd|pwd|token|access[_-]?token|refresh[_-]?token|api[_-]?key|apikey|secret|authorization|auth|cookie|set-cookie|session[_-]?id'
+  'password|passwd|pwd|token|access[_-]?token|refresh[_-]?token|api[_-]?key|apikey|secret|authorization|auth|cookie|set-cookie|session[_-]?id|oauthaccesstoken|oauthrefreshtoken|oauthclientsecret|oauthpvtkey'
 
 // 单次脱敏处理的输入上限。超长输入直接截断——脱敏是同步操作，跑在主进程上，
 // 不能因为一条巨大的日志行（如整条大 SQL 或序列化后的结果集）阻塞事件循环。
@@ -41,7 +41,7 @@ function redact(text) {
 
   // 3) key=value / "key":"value"（值可能是 a=b 链，如 Cookie=JSESSIONID=x）
   out = out.replace(
-    new RegExp(`\\b(${SENSITIVE_KEYS})\\b(\\s*[:=]\\s*)("?)([^\\s",;}]+(?:=[^\\s",;}]+)*)`, 'gi'),
+    new RegExp(`\\b(${SENSITIVE_KEYS})\\b("?\\s*[:=]\\s*)("?)([^\\s",;}]+(?:=[^\\s",;}]+)*)`, 'gi'),
     (_m, key, sep, quote) => `${key}${sep}${quote}***`,
   )
 

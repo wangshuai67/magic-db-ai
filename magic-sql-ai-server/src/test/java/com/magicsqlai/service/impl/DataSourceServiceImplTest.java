@@ -135,12 +135,103 @@ class DataSourceServiceImplTest {
     }
 
     @Test
-    void shouldCreateKafkaWithoutJdbcDriverBinding() {
+    void shouldCreateAndConnectH2ThroughApplicationClasspathWithoutDriverCenterBinding() {
         DataSourceDTO dto = new DataSourceDTO();
-        dto.setName("ut-kafka-" + System.nanoTime());
-        dto.setDbType("Kafka");
+        dto.setName("ut-h2-classpath-" + System.nanoTime());
+        dto.setDbType("H2");
+        dto.setUrl("jdbc:h2:mem:ut-h2-" + System.nanoTime() + ";DB_CLOSE_DELAY=-1");
+        dto.setUsername("sa");
+        dto.setPassword("");
+
+        DataSourceVO created = dataSourceService.create(dto);
+        createdIds.add(created.getId());
+
+        assertNull(created.getDriverKey());
+        assertEquals("org.h2.Driver", created.getDriverClass());
+        assertTrue(dataSourceService.testConnection(created.getId()));
+        assertNull(dataSourceMapper.selectById(created.getId()).getDriverKey());
+    }
+
+    @Test
+    void shouldIgnoreLegacyExplicitH2DriverKeyButPreserveNonH2CustomSelection() {
+        assertNull(driverCenterService.resolveDriverKey("h2", "H2", "org.h2.Driver"));
+        assertEquals("mysql", driverCenterService.resolveDriverKey(
+                "mysql", "MYSQL", "com.mysql.cj.jdbc.Driver"));
+    }
+
+    @Test
+    void shouldClearLegacyAndPreviousBindingsWhenUpdatingToH2() {
+        DataSource legacy = new DataSource();
+        legacy.setName("ut-h2-legacy-update-" + System.nanoTime());
+        legacy.setDbType("H2");
+        legacy.setUrl("jdbc:h2:mem:legacy-update;DB_CLOSE_DELAY=-1");
+        legacy.setDriverClass("org.h2.Driver");
+        legacy.setDriverKey("h2");
+        legacy.setUsername("sa");
+        dataSourceMapper.insert(legacy);
+        createdIds.add(legacy.getId());
+
+        DataSourceDTO legacyUpdate = h2Dto(legacy.getName(), "legacy-update-2");
+        DataSourceVO legacyResult = dataSourceService.update(legacy.getId(), legacyUpdate);
+        assertNull(legacyResult.getDriverKey());
+        assertNull(dataSourceMapper.selectById(legacy.getId()).getDriverKey());
+
+        DataSourceVO mysql = dataSourceService.create(
+                buildMysqlDto("ut-mysql-to-h2-" + System.nanoTime()));
+        createdIds.add(mysql.getId());
+        DataSourceVO switched = dataSourceService.update(mysql.getId(),
+                h2Dto(mysql.getName(), "switched-from-mysql"));
+        assertNull(switched.getDriverKey());
+        assertNull(dataSourceMapper.selectById(mysql.getId()).getDriverKey());
+    }
+
+    @Test
+    void shouldPreserveExplicitH2CustomBindingOnUpdate() {
+        DriverDescriptor customDriver = new DriverDescriptor();
+        customDriver.setDriverKey("h2-custom");
+        customDriver.setName("Test H2 Custom");
+        customDriver.setDriverClass("org.h2.Driver");
+        customDriver.setCustom(1);
+        customDriver.setDisabled(0);
+        driverDescriptorMapper.insert(customDriver);
+
+        DataSource custom = new DataSource();
+        custom.setName("ut-h2-custom-update-" + System.nanoTime());
+        custom.setDbType("H2");
+        custom.setUrl("jdbc:h2:mem:custom-update;DB_CLOSE_DELAY=-1");
+        custom.setDriverClass("org.h2.Driver");
+        custom.setDriverKey("h2-custom");
+        custom.setUsername("sa");
+        dataSourceMapper.insert(custom);
+        createdIds.add(custom.getId());
+
+        DataSourceDTO update = h2Dto(custom.getName(), "custom-update-2");
+        update.setDriverKey("h2-custom");
+        DataSourceVO result = dataSourceService.update(custom.getId(), update);
+
+        try {
+            assertEquals("h2-custom", result.getDriverKey());
+            assertEquals("h2-custom", dataSourceMapper.selectById(custom.getId()).getDriverKey());
+        } finally {
+            driverDescriptorMapper.deleteById(customDriver.getId());
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "MONGODB_NATIVE,27017",
+            "Redis,6379",
+            "Kafka,9092"
+    })
+    void shouldCreateNativeRuntimeWithoutJdbcDriverBinding(String dbType, int port) {
+        DataSourceDTO dto = new DataSourceDTO();
+        dto.setName("ut-native-" + dbType.toLowerCase() + "-" + System.nanoTime());
+        dto.setDbType(dbType);
         dto.setHost("192.0.2.232");
-        dto.setPort(9092);
+        dto.setPort(port);
+        dto.setUrl("jdbc:should-be-cleared://host/db");
+        dto.setDriverClass("example.ShouldBeClearedDriver");
+        dto.setDriverKey("should-be-cleared");
         dto.setProperties("{\"bootstrapServers\":\"192.0.2.232:9092\",\"securityProtocol\":\"PLAINTEXT\"}");
 
         DataSourceVO created = dataSourceService.create(dto);
@@ -153,10 +244,33 @@ class DataSourceServiceImplTest {
 
         DataSource stored = dataSourceMapper.selectById(created.getId());
         assertNotNull(stored);
-        assertEquals("Kafka", stored.getDbType());
+        assertEquals(dbType, stored.getDbType());
         assertEquals("192.0.2.232", stored.getHost());
-        assertEquals(9092, stored.getPort());
-        assertTrue(stored.getProperties().contains("bootstrapServers"));
+        assertEquals(port, stored.getPort());
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "NEO4J,org.neo4j.jdbc.Neo4jDriver,jdbc:neo4j://graph-host:7687/neo4j,7687,neo4j",
+            "CASSANDRA,com.ing.data.cassandra.jdbc.CassandraDriver,jdbc:cassandra://cassandra-host:9042/keyspace,9042,keyspace"
+    })
+    void shouldKeepJdbcRoutingForNonRelationalJdbcTypes(String dbType, String driverClass,
+                                                         String expectedUrl, int port, String database) {
+        DataSourceDTO dto = new DataSourceDTO();
+        dto.setName("ut-jdbc-runtime-" + dbType.toLowerCase() + "-" + System.nanoTime());
+        dto.setDbType(dbType);
+        dto.setHost(dbType.equals("NEO4J") ? "graph-host" : "cassandra-host");
+        dto.setPort(port);
+        dto.setDatabaseName(database);
+        dto.setUsername("test");
+        dto.setPassword("pwd");
+
+        DataSourceVO created = dataSourceService.create(dto);
+        createdIds.add(created.getId());
+
+        assertEquals(expectedUrl, created.getUrl());
+        assertEquals(driverClass, created.getDriverClass());
+        assertEquals(dbType.toLowerCase(), created.getDriverKey());
     }
 
     @Test
@@ -485,6 +599,16 @@ class DataSourceServiceImplTest {
         dto.setDatabaseName("demo");
         dto.setUsername("root");
         dto.setPassword("pwd");
+        return dto;
+    }
+
+    private DataSourceDTO h2Dto(String name, String databaseName) {
+        DataSourceDTO dto = new DataSourceDTO();
+        dto.setName(name);
+        dto.setDbType("H2");
+        dto.setUrl("jdbc:h2:mem:" + databaseName + ";DB_CLOSE_DELAY=-1");
+        dto.setUsername("sa");
+        dto.setPassword("");
         return dto;
     }
 }

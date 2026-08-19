@@ -59,7 +59,24 @@ public class ResultQueryCompiler {
         List<Object> pageParameters = new ArrayList<>(filterParameters);
         String upperDb = normalizeDbType(dbType);
         String pageSql;
-        if (isOffsetFetchDialect(upperDb)) {
+        if ("QUESTDB".equals(upperDb)) {
+            // QuestDB LIMIT m,n returns (m,n], so n is the absolute upper bound.
+            pageSql = sortedSql + "\nLIMIT ?,?";
+            pageParameters.add(offset);
+            pageParameters.add((long) offset + limit);
+        } else if ("MANTICORE".equals(upperDb)) {
+            pageSql = sortedSql + "\nLIMIT ?, ?";
+            pageParameters.add(offset);
+            pageParameters.add(limit);
+        } else if ("SPARK".equals(upperDb)) {
+            pageSql = sortedSql + "\nLIMIT ? OFFSET ?";
+            pageParameters.add(limit);
+            pageParameters.add(offset);
+        } else if ("TRINO".equals(upperDb)) {
+            pageSql = sortedSql + "\nOFFSET ? ROWS LIMIT ?";
+            pageParameters.add(offset);
+            pageParameters.add(limit);
+        } else if (isOffsetFetchDialect(upperDb)) {
             String pageBase = sortedSql;
             if (upperDb.contains("SQLSERVER") && orderBy.isEmpty()) {
                 pageBase += "\nORDER BY (SELECT 0)";

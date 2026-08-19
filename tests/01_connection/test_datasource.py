@@ -82,7 +82,14 @@ def test_all():
         data = api_get("/api/db-types")
         types = data["data"]
         assert len(types) > 0, "数据库类型列表为空"
-        ok("数据库类型列表", f"{len(types)} 种")
+        names = {str(item.get("name", "")).upper() for item in types}
+        expected = {
+            "IOTDB", "CLOUDBERRY", "SELECTDB", "KWDB", "GOLDENDB", "TDSQL",
+            "POLARDB", "GREATSQL", "QUESTDB", "MANTICORE", "TRINO", "SPARK",
+        }
+        missing = sorted(expected - names)
+        assert not missing, f"数据库类型列表缺少 P0/P1 类型: {missing}"
+        ok("数据库类型列表", f"{len(types)} 种，P0/P1 12 类合同完整")
     except Exception as e:
         fail("数据库类型列表", e, mod)
 

@@ -307,16 +307,19 @@ Desktop development and packaging:
 
 ```bash
 cd magic-sql-ai-client
-npm run electron:dev          # desktop dev mode
-npm run electron:build        # build desktop installer (no bundled JRE)
-npm run electron:build:full   # build desktop installer (bundled JRE, larger)
+npm run electron:dev          # desktop development mode
+npm run jre:fetch             # prepare and validate the bundled JRE for this platform
+npm run electron:build        # package with an existing backend boot JAR
+npm run electron:build:full   # build the backend first, then package the app
 ```
 
-The assets packaging needs (icons and the NSIS installer script under `build/`, the JRE
-fetch and bundling toolchain under `scripts/`) are all included in this repository, so a
-fresh clone can complete the full desktop packaging workflow. `electron:build:full`
-downloads a platform JRE first (see `magic-sql-ai-client/scripts/jre-manifest.json`), so
-the first run needs network access.
+The packaging assets (icons and the NSIS installer script under `build/`, plus the JRE
+preparation and bundling toolchain under `scripts/`) are included in this repository.
+Both Electron build commands bundle the prepared JRE; `electron:build:full` additionally
+runs the backend Maven build first. Neither command implicitly runs `jre:fetch`, so prepare
+the target-platform JRE before the first package build. See
+[`docs/PACKAGING.md`](docs/PACKAGING.md) for prerequisites, validation commands, signing
+status, and cross-platform limits.
 
 **AI features need a model key** (pick one, or enter it under Settings → AI Providers):
 

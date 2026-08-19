@@ -3,6 +3,7 @@ import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 const splashHtml = readFileSync(resolve(process.cwd(), 'electron/splash.html'), 'utf8')
+const splashPreload = readFileSync(resolve(process.cwd(), 'electron/splash-preload.cjs'), 'utf8')
 const mainSource = readFileSync(resolve(process.cwd(), 'electron/main.cjs'), 'utf8')
 
 function emittedStages() {
@@ -54,13 +55,30 @@ describe('splash screen (traditional tech-style)', () => {
   })
 
   it('keeps the failure actions wired to the startupSplash bridge', () => {
-    for (const id of ['retry-startup', 'open-log', 'open-install', 'exit-app']) {
+    for (const id of ['retry-startup', 'reset-local-data', 'open-log', 'open-install', 'exit-app']) {
       expect(splashHtml).toContain(`id="${id}"`)
     }
-    for (const api of ['onState', 'retry', 'openLogDir', 'openInstallDir', 'exit']) {
+    for (const api of ['onState', 'retry', 'resetLocalData', 'openLogDir', 'openInstallDir', 'exit']) {
       expect(splashHtml).toContain(`startupSplash.${api}`)
     }
+    expect(splashPreload).toContain("resetLocalData: () => ipcRenderer.invoke('startup:resetLocalData')")
     expect(splashHtml).toContain('id="startup-error"')
+  })
+
+  it('shows reset only for the controlled error and disables every splash action during recovery', () => {
+    expect(splashHtml).toContain("state.errorCode === 'DATASOURCE_SECRET_MIGRATION_REQUIRED'")
+    expect(splashHtml).toContain("document.body.classList.toggle('datasource-secret-recovery', canResetLocalData)")
+    expect(splashHtml).toContain('#reset-local-data { display: none; }')
+    expect(splashHtml).toContain("const actionButtons = [...document.querySelectorAll('#startup-actions button')]")
+    expect(splashHtml).toContain('for (const button of actionButtons) button.disabled = disabled')
+
+    const clickStart = splashHtml.indexOf("resetLocalDataButton.addEventListener('click'")
+    const invoke = splashHtml.indexOf('await window.startupSplash.resetLocalData()', clickStart)
+    const disable = splashHtml.lastIndexOf('setRecoveryActionsDisabled(true)', invoke)
+    const enable = splashHtml.indexOf('setRecoveryActionsDisabled(false)', invoke)
+    expect(disable).toBeGreaterThan(clickStart)
+    expect(invoke).toBeGreaterThan(disable)
+    expect(enable).toBeGreaterThan(invoke)
   })
 
   it('creates a small centered non-resizable splash window with the app version', () => {

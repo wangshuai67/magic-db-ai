@@ -28,8 +28,14 @@ describe('isMySQLFamily', () => {
   it('returns true for MARIADB', () => expect(isMySQLFamily('MARIADB')).toBe(true))
   it('returns true for OCEANBASE', () => expect(isMySQLFamily('OCEANBASE')).toBe(true))
   it('returns true for TIDB', () => expect(isMySQLFamily('TIDB')).toBe(true))
-  it('returns true for DORIS', () => expect(isMySQLFamily('DORIS')).toBe(true))
+  it('returns false for DORIS until a dedicated DDL adapter exists', () => expect(isMySQLFamily('DORIS')).toBe(false))
   it('returns true for STARROCKS', () => expect(isMySQLFamily('STARROCKS')).toBe(true))
+  it.each(['GOLDENDB', 'TDSQL', 'POLARDB', 'GREATSQL'])('returns true for manifest MySQL peer %s', dbType => {
+    expect(isMySQLFamily(dbType)).toBe(true)
+  })
+  it('keeps protocol-compatible SELECTDB out of designer DDL family', () => {
+    expect(isMySQLFamily('SELECTDB')).toBe(false)
+  })
   it('returns false for POSTGRESQL', () => expect(isMySQLFamily('POSTGRESQL')).toBe(false))
   it('is case-insensitive', () => expect(isMySQLFamily('mysql')).toBe(true))
 })

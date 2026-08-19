@@ -122,12 +122,31 @@ const NO_SQL_ACTIONS: ActionMap = {
   query: {},
 }
 
-const MYSQL_ROUTINE_TYPES = new Set(['MYSQL', 'MARIADB', 'TIDB', 'OCEANBASE'])
-const MYSQL_VIEW_ONLY_TYPES = new Set(['DORIS', 'STARROCKS'])
-const PG_ROUTINE_TYPES = new Set(['POSTGRESQL', 'GREENPLUM', 'OPENGAUSS', 'GAUSSDB', 'KINGBASE', 'KINGBASEES'])
+const MYSQL_ROUTINE_TYPES = new Set([
+  'MYSQL', 'MARIADB', 'TIDB', 'OCEANBASE', 'GOLDENDB', 'TDSQL', 'POLARDB', 'GREATSQL',
+  'SINGLESTORE',
+])
+const MYSQL_VIEW_ONLY_TYPES = new Set(['STARROCKS'])
+const PG_ROUTINE_TYPES = new Set([
+  'POSTGRESQL', 'GREENPLUM', 'CLOUDBERRY', 'APACHECLOUDBERRY',
+  'OPENGAUSS', 'GAUSSDB', 'KINGBASE', 'KINGBASEES',
+  'YUGABYTEDB', 'ALLOYDB',
+])
 const PG_VIEW_ONLY_TYPES = new Set(['COCKROACHDB', 'REDSHIFT', 'SUNDB'])
 const ORACLE_ROUTINE_TYPES = new Set(['ORACLE', 'DM', 'OCEANBASEORACLE'])
-const SQLSERVER_TYPES = new Set(['SQLSERVER'])
+// Sybase ASE exposes the same sysobjects-backed routine surface as SQL Server.
+const SQLSERVER_TYPES = new Set(['SQLSERVER', 'SYBASE'])
+const P1_CONSERVATIVE_TYPES = new Set([
+  'DORIS', 'SELECTDB', 'KWDB', 'QUESTDB', 'TRINO', 'SPARK', 'APACHESPARK',
+  'SNOWFLAKE', 'SAPHANA', 'FIREBIRD',
+  'VERTICA', 'TERADATA', 'EXASOL', 'HIGHGO', 'VASTBASE',
+  // Protocol-compatible aliases with no live handshake yet — same conservative contract.
+  'TIMESCALEDB', 'EDB', 'NEON', 'SUPABASE', 'RISINGWAVE', 'MATERIALIZE', 'CRATEDB',
+  'AURORAPOSTGRESQL', 'PERCONA', 'MATRIXONE', 'GREPTIMEDB', 'AURORAMYSQL',
+  'AZURESQL', 'AZURESYNAPSE', 'BABELFISH', 'ORACLEAUTONOMOUS',
+  'SCYLLADB', 'KYUUBI', 'STARBURST', 'BYCONITY',
+])
+const P1_TABLE_ONLY_TYPES = new Set(['IOTDB', 'APACHEIOTDB', 'MANTICORE', 'MANTICORESEARCH'])
 const VIEW_ONLY_TYPES = new Set([
   'SQLITE',
   'DUCKDB',
@@ -145,7 +164,18 @@ const VIEW_ONLY_TYPES = new Set([
   'TDENGINE',
   'XUGUDB',
 ])
-const NO_SQL_TYPES = new Set(['MONGODB', 'MONGODBNATIVE', 'REDIS', 'KAFKA', 'NEO4J', 'ARANGODB'])
+const NO_SQL_TYPES = new Set(['MONGODB', 'MONGODBNATIVE', 'REDIS', 'KAFKA', 'NEO4J', 'ORIENTDB', 'ARANGODB'])
+
+const READ_ONLY_SQL_ACTIONS: ActionMap = {
+  table: { openData: true, openSql: true, generateSelect: true },
+  view: { openData: true, openSql: true, generateSelect: true },
+  function: {},
+  procedure: {},
+  package: {},
+  package_body: {},
+  trigger: {},
+  query: { create: true, openSql: true, rename: true, drop: true },
+}
 
 export function normalizeDbTypeName(dbType?: string): string {
   return String(dbType || '').trim().toUpperCase().replace(/[\s_-]+/g, '')
@@ -241,6 +271,15 @@ export function getDbObjectCapabilities(dbType?: string): DbObjectCapabilities {
 
   if (SQLSERVER_TYPES.has(type)) {
     return withoutObjectDdl(buildCapabilities({ functions: true, procedures: true, triggers: true }))
+  }
+
+  // P1 与缺少专用 DDL adapter 的数据库只开放已验证读取入口；写入 / 例程能力后续逐项放开。
+  if (P1_TABLE_ONLY_TYPES.has(type)) {
+    return buildCapabilities({ views: false }, READ_ONLY_SQL_ACTIONS)
+  }
+
+  if (P1_CONSERVATIVE_TYPES.has(type)) {
+    return buildCapabilities({}, READ_ONLY_SQL_ACTIONS)
   }
 
   if (MYSQL_VIEW_ONLY_TYPES.has(type) || PG_VIEW_ONLY_TYPES.has(type) || type === 'SQLITE' || type === 'DUCKDB') {

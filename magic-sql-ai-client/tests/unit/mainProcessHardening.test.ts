@@ -79,6 +79,53 @@ describe('main.cjs 后端启动加固', () => {
     expect(datasourceSecretSource).not.toContain('magic-sql-ai-electron-secret')
   })
 
+  it('emits the dedicated secret check after Java validation and before resolving the secret', () => {
+    const checkJre = source.indexOf("emitStartupState('check-jre'")
+    const checkSecret = source.indexOf("emitStartupState('check-datasource-secret'")
+    const resolveSecret = source.indexOf('resolveDataSourceSecret({', checkSecret)
+
+    expect(checkJre).toBeGreaterThan(0)
+    expect(checkSecret).toBeGreaterThan(checkJre)
+    expect(resolveSecret).toBeGreaterThan(checkSecret)
+  })
+
+  it('blocks retry and exit throughout splash recovery and revalidates pending failure before moving files', () => {
+    const exitStart = source.indexOf("ipcMain.handle('startup:exit'")
+    const retryStart = source.indexOf("ipcMain.handle('startup:retry'")
+    const resetStart = source.indexOf("ipcMain.handle('startup:resetLocalData'")
+    const exitBlock = source.slice(exitStart, retryStart)
+    const retryBlock = source.slice(retryStart, resetStart)
+    const confirmStart = source.indexOf('async function confirmAndRecoverDataSource(')
+    const confirmEnd = source.indexOf('// 展示可操作的后端启动失败对话框', confirmStart)
+    const confirmBlock = source.slice(confirmStart, confirmEnd)
+    const confirmation = confirmBlock.indexOf('await dialog.showMessageBox')
+    const pendingRecheck = confirmBlock.indexOf('requirePendingFailure && !hasPendingDataSourceRecovery()', confirmation)
+    const backup = confirmBlock.indexOf('backupAndResetDataSource({', pendingRecheck)
+
+    expect(exitBlock.indexOf('startupRecoveryInProgress')).toBeLessThan(exitBlock.indexOf("resolveStartupFailureAction('exit')"))
+    expect(retryBlock.indexOf('startupRecoveryInProgress')).toBeLessThan(retryBlock.indexOf("resolveStartupFailureAction('retry')"))
+    expect(confirmation).toBeGreaterThan(0)
+    expect(pendingRecheck).toBeGreaterThan(confirmation)
+    expect(backup).toBeGreaterThan(pendingRecheck)
+    expect(source).toContain('startupRecoveryInProgress = true')
+    expect(source).toContain('confirmAndRecoverDataSource({ requirePendingFailure: true })')
+  })
+
+  it('formats the migration failure without Java reinstall guidance and exposes native recovery', () => {
+    const formatStart = source.indexOf('function formatBackendStartError(error)')
+    const formatEnd = source.indexOf('function hasPendingDataSourceRecovery()', formatStart)
+    const formatBlock = source.slice(formatStart, formatEnd)
+    const migrationStart = formatBlock.indexOf("errorCode === 'DATASOURCE_SECRET_MIGRATION_REQUIRED'")
+    const migrationBlock = formatBlock.slice(migrationStart, formatBlock.indexOf('const isJavaMissing', migrationStart))
+
+    expect(migrationBlock).toContain('MAGIC_SQL_AI_DATASOURCE_SECRET')
+    expect(migrationBlock).toContain('备份并重置本地配置')
+    expect(migrationBlock).not.toContain('卸载旧版本')
+    expect(source).toContain("? '旧的本地配置需要恢复后才能继续启动'")
+    expect(source).toContain("? ['退出', '重试', '备份并重置本地配置', '打开日志目录', '打开安装目录']")
+    expect(source).toContain('const recovery = await confirmAndRecoverDataSource()')
+  })
+
   it('prefers authenticated graceful backend shutdown on quit', () => {
     expect(source).toContain('/api/system/shutdown')
     expect(source).toContain('X-Magic-Startup-Token')

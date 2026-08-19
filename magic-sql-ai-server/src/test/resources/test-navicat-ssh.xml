@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Connections Ver="12">
+  <Connection ConnectionName="测试-SSH-连接" ConnType="MYSQL" Host="db.internal.example" Port="3306" Database="app" UserName="db_user" Password="" CustomUrl="" SSH="true" SSH_Host="bastion.example" SSH_Port="22" SSH_UserName="ssh_user" SSH_AuthenMethod="PASSWORD" SSH_Password="6DC6CC20625EA6F69BA418A1B6F37D32"/>
+</Connections>

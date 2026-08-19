@@ -2,8 +2,19 @@ package com.magicsqlai.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.magicsqlai.common.BusinessException;
 import com.magicsqlai.config.DriverDownloadTaskSchemaInitializer;
+import com.magicsqlai.driver.DriverKeyPolicy;
+import com.magicsqlai.driver.registry.ArtifactSet;
+import com.magicsqlai.driver.registry.DriverRegistryChangedException;
+import com.magicsqlai.driver.registry.DriverRegistryService;
+import com.magicsqlai.driver.registry.RegistryDriver;
+import com.magicsqlai.driver.resolver.DriverTelemetrySanitizer;
+import com.magicsqlai.dto.DriverDownloadTelemetry;
+import com.magicsqlai.driver.registry.LockedArtifact;
 import com.magicsqlai.entity.DriverDescriptor;
 import com.magicsqlai.entity.DriverDownloadTask;
 import com.magicsqlai.entity.DriverLibrary;
@@ -19,11 +30,20 @@ import jakarta.annotation.PreDestroy;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.annotation.Lazy;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.time.Duration;
 import java.time.LocalDateTime;
+import java.util.Comparator;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CancellationException;
@@ -52,6 +72,8 @@ public class DriverDownloadTaskServiceImpl implements DriverDownloadTaskService 
     private final DriverDescriptorMapper descriptorMapper;
     private final DriverLibraryMapper libraryMapper;
     private final DriverRuntimeService driverRuntimeService;
+    private final DriverRegistryService driverRegistryService;
+    private final ObjectMapper objectMapper;
 
     private final Map<String, RunningTask> runningTasks = new ConcurrentHashMap<>();
     private final Map<String, String> activeTaskIds = new ConcurrentHashMap<>();
@@ -73,11 +95,15 @@ public class DriverDownloadTaskServiceImpl implements DriverDownloadTaskService 
         interrupted.setCurrentStep("INTERRUPTED");
         interrupted.setMessage("服务重启，驱动下载任务已中断，可重新发起下载");
         interrupted.setErrorMessage("服务重启导致任务中断");
+        interrupted.setVerificationStatus("NOT_COMPLETED");
+        interrupted.setFailureCode("INTERRUPTED");
+        interrupted.setRecoverable(1);
         interrupted.setCancelable(0);
         interrupted.setFinishTime(now);
         interrupted.setUpdateTime(now);
         taskMapper.update(interrupted, new LambdaUpdateWrapper<DriverDownloadTask>()
-                .in(DriverDownloadTask::getStatus, ACTIVE_STATUSES));
+                .in(DriverDownloadTask::getStatus, ACTIVE_STATUSES)
+                .set(DriverDownloadTask::getActiveInstallKey, null));
     }
 
     @PreDestroy
@@ -88,11 +114,27 @@ public class DriverDownloadTaskServiceImpl implements DriverDownloadTaskService 
     @Override
     public DriverDownloadTaskVO createTask(String driverKey, int libraryIndex) {
         DriverDescriptor descriptor = requiredDriver(driverKey);
+        requireCuratedDownload(descriptor);
         DriverLibrary library = requiredLibrary(descriptor.getId(), libraryIndex);
-        String targetKey = targetKey(descriptor, library, libraryIndex);
+        return createTask(descriptor, library, libraryIndex, stableMetadata(descriptor, library), null);
+    }
 
+    private void requireCuratedDownload(DriverDescriptor descriptor) {
+        RegistryDriver registryDriver = driverRegistryService.findDriver(descriptor.getDriverKey()).orElse(null);
+        if (registryDriver != null && "MANUAL_ONLY".equals(registryDriver.distribution())) {
+            throw new BusinessException(400,
+                    descriptor.getName() + " 暂无可用的一键下载包，请上传本地 JAR");
+        }
+        if (registryDriver == null || !registryDriver.isCurated()) {
+            throw new BusinessException(400,
+                    descriptor.getName() + " 驱动没有可审核的一键下载包，请手动上传 JAR");
+        }
+    }
+
+    private DriverDownloadTaskVO createTask(DriverDescriptor descriptor, DriverLibrary library, int libraryIndex,
+                                            StableMetadata metadata, String retryOfTaskId) {
         synchronized (activeTaskIds) {
-            DriverDownloadTaskVO existing = activeTask(targetKey);
+            DriverDownloadTaskVO existing = activeTask(metadata.installKey());
             if (existing != null) {
                 return existing;
             }
@@ -111,21 +153,39 @@ public class DriverDownloadTaskServiceImpl implements DriverDownloadTaskService 
             record.setCompletedUnits(0L);
             record.setTotalUnits(null);
             record.setMessage("任务已创建，等待下载线程");
+            record.setRegistryRevision(metadata.registryRevision());
+            record.setRootCoordinates(metadata.rootCoordinates());
+            record.setArtifactSetId(metadata.artifactSetId());
+            record.setInstallKey(metadata.installKey());
+            record.setArtifactFingerprint(metadata.artifactFingerprint());
+            record.setActiveInstallKey(metadata.installKey());
+            record.setExpectedSha256(metadata.expectedSha256());
+            record.setVerificationStatus("PENDING");
+            record.setRecoverable(0);
+            record.setRetryOfTaskId(retryOfTaskId);
             record.setCancelable(1);
             record.setCancelRequested(0);
             record.setCreateTime(now);
             record.setUpdateTime(now);
-            taskMapper.insert(record);
+            try {
+                taskMapper.insert(record);
+            } catch (DataIntegrityViolationException e) {
+                DriverDownloadTaskVO concurrent = activeTask(metadata.installKey());
+                if (concurrent != null) {
+                    return concurrent;
+                }
+                throw e;
+            }
 
-            RunningTask running = new RunningTask(record, descriptor, library, targetKey);
+            RunningTask running = new RunningTask(record, descriptor, library, metadata.installKey());
             runningTasks.put(record.getTaskId(), running);
-            activeTaskIds.put(targetKey, record.getTaskId());
+            activeTaskIds.put(metadata.installKey(), record.getTaskId());
             try {
                 Future<?> future = executor.submit(() -> runTask(running));
                 running.future = future;
             } catch (RuntimeException e) {
                 runningTasks.remove(record.getTaskId());
-                activeTaskIds.remove(targetKey, record.getTaskId());
+                activeTaskIds.remove(metadata.installKey(), record.getTaskId());
                 fail(record, "PENDING", "驱动下载队列已满，请稍后重试", e);
             }
             return toVO(record);
@@ -134,13 +194,14 @@ public class DriverDownloadTaskServiceImpl implements DriverDownloadTaskService 
 
     @Override
     public DriverDownloadTaskVO getTask(String taskId) {
-        return toVO(requiredTask(taskId));
+        return toVO(requiredManageableTask(taskId));
     }
 
     @Override
     public List<DriverDownloadTaskVO> listTasks(String driverKey, int limit) {
         int safeLimit = Math.max(1, Math.min(limit, MAX_LIST_LIMIT));
         LambdaQueryWrapper<DriverDownloadTask> wrapper = new LambdaQueryWrapper<>();
+        wrapper.apply("LOWER(TRIM(driver_key)) <> 'h2'");
         if (driverKey != null && !driverKey.isBlank()) {
             wrapper.eq(DriverDownloadTask::getDriverKey, driverKey);
         }
@@ -150,8 +211,38 @@ public class DriverDownloadTaskServiceImpl implements DriverDownloadTaskService 
     }
 
     @Override
+    public DriverDownloadTaskVO retryTask(String taskId) {
+        DriverDownloadTask previous = requiredTask(taskId);
+        if (DriverKeyPolicy.isApplicationClasspathOnly(previous.getDriverKey())) {
+            throw new BusinessException(400,
+                    "H2 由应用 classpath 提供，不能重试驱动下载任务");
+        }
+        if (!TERMINAL_STATUSES.contains(previous.getStatus())) {
+            throw new BusinessException("仅终态驱动下载任务可以重试");
+        }
+        if (!truthy(previous.getRecoverable())) {
+            throw new BusinessException("该驱动下载任务不可重试");
+        }
+        DriverDescriptor descriptor = requiredDriver(previous.getDriverKey());
+        requireCuratedDownload(descriptor);
+        int libraryIndex = previous.getLibraryIndex() == null ? -1 : previous.getLibraryIndex();
+        DriverLibrary library = requiredRetryLibrary(descriptor.getId(), previous, libraryIndex);
+        StableMetadata current;
+        try {
+            current = stableMetadata(descriptor, library);
+        } catch (BusinessException e) {
+            throw new DriverRegistryChangedException();
+        }
+        StableMetadata previousMetadata = metadataFrom(previous);
+        if (previousMetadata == null || !previousMetadata.equals(current)) {
+            throw new DriverRegistryChangedException();
+        }
+        return createTask(descriptor, library, libraryIndex, current, previous.getTaskId());
+    }
+
+    @Override
     public DriverDownloadTaskVO cancelTask(String taskId) {
-        DriverDownloadTask record = requiredTask(taskId);
+        DriverDownloadTask record = requiredManageableTask(taskId);
         if (TERMINAL_STATUSES.contains(record.getStatus())) {
             return toVO(record);
         }
@@ -240,6 +331,13 @@ public class DriverDownloadTaskServiceImpl implements DriverDownloadTaskService 
                         running.warnings.add(safeMessage(message));
                     }
                 }
+
+                @Override
+                public void onTelemetry(DriverDownloadTelemetry telemetry) {
+                    if (telemetry != null) {
+                        updateTelemetry(record, telemetry);
+                    }
+                }
             };
 
             DriverLibrary installed = driverRuntimeService.installLibraryForTask(
@@ -265,14 +363,20 @@ public class DriverDownloadTaskServiceImpl implements DriverDownloadTaskService 
                 : Math.max(record.getCompletedUnits() == null ? 0L : record.getCompletedUnits(), completedUnits);
         LocalDateTime now = LocalDateTime.now();
         LocalDateTime startTime = record.getStartTime() == null ? now : record.getStartTime();
+        long elapsedMillis = Math.max(1L, Duration.between(startTime, now).toMillis());
+        Long speedBytesPerSecond = nextCompletedUnits > 0
+                ? Math.max(0L, (nextCompletedUnits * 1000L) / elapsedMillis)
+                : null;
+        String safeStageMessage = safeMessage(message);
         DriverDownloadTask update = new DriverDownloadTask();
         update.setStatus(status);
         update.setCurrentStep(step);
-        update.setMessage(message);
+        update.setMessage(safeStageMessage);
         update.setCancelable(cancelable ? 1 : 0);
         update.setCompletedUnits(nextCompletedUnits);
         update.setTotalUnits(totalUnits);
         update.setProgress(calculateProgress(nextCompletedUnits, totalUnits));
+        update.setSpeedBytesPerSecond(speedBytesPerSecond);
         update.setStartTime(startTime);
         update.setUpdateTime(now);
         int updated = taskMapper.update(update, new LambdaUpdateWrapper<DriverDownloadTask>()
@@ -289,12 +393,83 @@ public class DriverDownloadTaskServiceImpl implements DriverDownloadTaskService 
 
         record.setStatus(status);
         record.setCurrentStep(step);
-        record.setMessage(message);
+        record.setMessage(safeStageMessage);
         record.setCancelable(cancelable ? 1 : 0);
         record.setCompletedUnits(nextCompletedUnits);
         record.setTotalUnits(totalUnits);
         record.setProgress(update.getProgress());
+        record.setSpeedBytesPerSecond(speedBytesPerSecond);
         record.setStartTime(startTime);
+        record.setUpdateTime(now);
+    }
+
+    private void updateTelemetry(DriverDownloadTask record, DriverDownloadTelemetry telemetry) {
+        List<DriverDownloadTelemetry.RepositoryAttempt> safeAttempts = telemetry.repositoryAttempts().stream()
+                .map(attempt -> new DriverDownloadTelemetry.RepositoryAttempt(
+                        safeMessage(attempt.repositoryId()),
+                        DriverTelemetrySanitizer.safeOrigin(attempt.origin()),
+                        safeMessage(attempt.category()),
+                        attempt.transferredBytes(),
+                        attempt.success(),
+                        DriverTelemetrySanitizer.safeMessage(attempt.message())))
+                .toList();
+        Long completedUnits = telemetry.transferredBytes() == null
+                ? record.getCompletedUnits()
+                : Math.max(record.getCompletedUnits() == null ? 0L : record.getCompletedUnits(),
+                        telemetry.transferredBytes());
+        Long totalUnits = telemetry.expectedBytes() == null ? record.getTotalUnits() : telemetry.expectedBytes();
+        LocalDateTime now = LocalDateTime.now();
+        LocalDateTime startTime = record.getStartTime() == null ? now : record.getStartTime();
+        long elapsedMillis = Math.max(1L, Duration.between(startTime, now).toMillis());
+        // Do NOT collapse this into a ternary: mixing a primitive long branch with a Long branch
+        // makes the conditional's type long, so the Long branch gets unboxed and a null recorded
+        // speed throws NPE. That killed every curated download at the first RESOLVING update,
+        // before any speed had been recorded.
+        Long speed = record.getSpeedBytesPerSecond();
+        if (telemetry.transferredBytes() != null && completedUnits != null && completedUnits > 0) {
+            speed = Math.max(0L, (completedUnits * 1000L) / elapsedMillis);
+        }
+        String expectedSha256 = telemetry.expectedSha256() == null
+                ? null : writeExpectedSha256(telemetry.expectedSha256());
+        String actualSha256 = telemetry.actualSha256() == null
+                ? null : writeJson(telemetry.actualSha256());
+        String history = safeAttempts.isEmpty() ? null : writeJson(safeAttempts);
+        String actualSource = DriverTelemetrySanitizer.safeOrigin(telemetry.actualSource());
+        String verification = telemetry.verification() == null ? null : telemetry.verification().name();
+        String telemetryMessage = DriverTelemetrySanitizer.safeMessage(telemetry.message());
+
+        DriverDownloadTask update = new DriverDownloadTask();
+        update.setCompletedUnits(completedUnits);
+        update.setTotalUnits(totalUnits);
+        update.setProgress(calculateProgress(completedUnits, totalUnits));
+        update.setSpeedBytesPerSecond(speed);
+        update.setSourceAttemptHistory(history);
+        update.setActualSource(actualSource);
+        update.setExpectedSha256(expectedSha256);
+        update.setActualSha256(actualSha256);
+        update.setVerificationStatus(verification);
+        if (telemetryMessage != null && !telemetryMessage.isBlank()) {
+            update.setMessage(telemetryMessage);
+        }
+        update.setUpdateTime(now);
+        int updated = taskMapper.update(update, new LambdaUpdateWrapper<DriverDownloadTask>()
+                .eq(DriverDownloadTask::getTaskId, record.getTaskId())
+                .in(DriverDownloadTask::getStatus, CANCELABLE_STATUSES)
+                .eq(DriverDownloadTask::getCancelRequested, 0));
+        if (updated == 0) {
+            return;
+        }
+
+        record.setCompletedUnits(completedUnits);
+        record.setTotalUnits(totalUnits);
+        record.setProgress(update.getProgress());
+        record.setSpeedBytesPerSecond(speed);
+        if (history != null) record.setSourceAttemptHistory(history);
+        if (actualSource != null) record.setActualSource(actualSource);
+        if (expectedSha256 != null) record.setExpectedSha256(expectedSha256);
+        if (actualSha256 != null) record.setActualSha256(actualSha256);
+        if (verification != null) record.setVerificationStatus(verification);
+        if (update.getMessage() != null) record.setMessage(update.getMessage());
         record.setUpdateTime(now);
     }
 
@@ -315,13 +490,16 @@ public class DriverDownloadTaskServiceImpl implements DriverDownloadTaskService 
         completed.setMessage(completedMessage);
         completed.setErrorMessage(errorMessage);
         completed.setResultReference(resultReference);
+        completed.setVerificationStatus("PASSED");
+        completed.setRecoverable(0);
         completed.setCancelable(0);
         completed.setFinishTime(now);
         completed.setUpdateTime(now);
         int updated = taskMapper.update(completed, new LambdaUpdateWrapper<DriverDownloadTask>()
                 .eq(DriverDownloadTask::getTaskId, record.getTaskId())
                 .eq(DriverDownloadTask::getStatus, "RUNNING")
-                .eq(DriverDownloadTask::getCancelRequested, 0));
+                .eq(DriverDownloadTask::getCancelRequested, 0)
+                .set(DriverDownloadTask::getActiveInstallKey, null));
         if (updated == 0) {
             DriverDownloadTask current = requiredTask(record.getTaskId());
             if (isCancellationState(current)) {
@@ -339,6 +517,9 @@ public class DriverDownloadTaskServiceImpl implements DriverDownloadTaskService 
         record.setMessage(completedMessage);
         record.setErrorMessage(errorMessage);
         record.setResultReference(resultReference);
+        record.setVerificationStatus("PASSED");
+        record.setRecoverable(0);
+        record.setActiveInstallKey(null);
         record.setCancelable(0);
         record.setFinishTime(now);
         record.setUpdateTime(now);
@@ -357,13 +538,17 @@ public class DriverDownloadTaskServiceImpl implements DriverDownloadTaskService 
         canceled.setStatus("CANCELED");
         canceled.setCurrentStep("CANCELED");
         canceled.setMessage(message);
+        canceled.setVerificationStatus("NOT_COMPLETED");
+        canceled.setFailureCode("USER_CANCELED");
+        canceled.setRecoverable(1);
         canceled.setCancelable(0);
         canceled.setCancelRequested(1);
         canceled.setFinishTime(now);
         canceled.setUpdateTime(now);
         int updated = taskMapper.update(canceled, new LambdaUpdateWrapper<DriverDownloadTask>()
                 .eq(DriverDownloadTask::getTaskId, record.getTaskId())
-                .in(DriverDownloadTask::getStatus, ACTIVE_STATUSES));
+                .in(DriverDownloadTask::getStatus, ACTIVE_STATUSES)
+                .set(DriverDownloadTask::getActiveInstallKey, null));
         if (updated == 0) {
             return;
         }
@@ -371,6 +556,10 @@ public class DriverDownloadTaskServiceImpl implements DriverDownloadTaskService 
         record.setStatus("CANCELED");
         record.setCurrentStep("CANCELED");
         record.setMessage(message);
+        record.setVerificationStatus("NOT_COMPLETED");
+        record.setFailureCode("USER_CANCELED");
+        record.setRecoverable(1);
+        record.setActiveInstallKey(null);
         record.setCancelable(0);
         record.setCancelRequested(1);
         record.setFinishTime(now);
@@ -381,18 +570,23 @@ public class DriverDownloadTaskServiceImpl implements DriverDownloadTaskService 
         LocalDateTime now = LocalDateTime.now();
         String normalizedStep = failedStep == null || failedStep.isBlank() ? "FAILED" : failedStep;
         String errorMessage = safeMessage(rootMessage(error));
+        FailureDetails details = classifyFailure(normalizedStep);
         DriverDownloadTask failed = new DriverDownloadTask();
         failed.setStatus("FAILED");
         failed.setCurrentStep(normalizedStep);
         failed.setMessage(message);
         failed.setErrorMessage(errorMessage);
+        failed.setVerificationStatus(details.verificationStatus());
+        failed.setFailureCode(details.code());
+        failed.setRecoverable(details.recoverable() ? 1 : 0);
         failed.setCancelable(0);
         failed.setFinishTime(now);
         failed.setUpdateTime(now);
         int updated = taskMapper.update(failed, new LambdaUpdateWrapper<DriverDownloadTask>()
                 .eq(DriverDownloadTask::getTaskId, record.getTaskId())
                 .in(DriverDownloadTask::getStatus, CANCELABLE_STATUSES)
-                .eq(DriverDownloadTask::getCancelRequested, 0));
+                .eq(DriverDownloadTask::getCancelRequested, 0)
+                .set(DriverDownloadTask::getActiveInstallKey, null));
         if (updated == 0) {
             DriverDownloadTask current = taskMapper.selectById(record.getTaskId());
             if (current != null && isCancellationState(current)) {
@@ -405,6 +599,10 @@ public class DriverDownloadTaskServiceImpl implements DriverDownloadTaskService 
         record.setCurrentStep(normalizedStep);
         record.setMessage(message);
         record.setErrorMessage(errorMessage);
+        record.setVerificationStatus(details.verificationStatus());
+        record.setFailureCode(details.code());
+        record.setRecoverable(details.recoverable() ? 1 : 0);
+        record.setActiveInstallKey(null);
         record.setCancelable(0);
         record.setFinishTime(now);
         record.setUpdateTime(now);
@@ -437,18 +635,97 @@ public class DriverDownloadTaskServiceImpl implements DriverDownloadTaskService 
         };
     }
 
-    private DriverDownloadTaskVO activeTask(String targetKey) {
-        String taskId = activeTaskIds.get(targetKey);
-        if (taskId == null) {
+    private FailureDetails classifyFailure(String step) {
+        return switch (step) {
+            case "PENDING" -> new FailureDetails("QUEUE_REJECTED", true, "NOT_COMPLETED");
+            case "RESOLVING" -> new FailureDetails("DEPENDENCY_RESOLUTION_FAILED", true, "NOT_COMPLETED");
+            case "DOWNLOADING" -> new FailureDetails("DOWNLOAD_FAILED", true, "NOT_COMPLETED");
+            case "VERIFYING" -> new FailureDetails("VERIFICATION_FAILED", true, "FAILED");
+            case "REGISTERING" -> new FailureDetails("REGISTRATION_FAILED", false, "PASSED");
+            default -> new FailureDetails("TASK_EXECUTION_FAILED", true, "NOT_COMPLETED");
+        };
+    }
+
+    private StableMetadata stableMetadata(DriverDescriptor descriptor, DriverLibrary library) {
+        String coordinates = library.getMavenCoords();
+        if (coordinates == null || coordinates.isBlank()) {
+            throw new BusinessException("驱动库缺少可锁定的 Maven 坐标");
+        }
+        DriverRegistryService.CuratedSelection selection = driverRegistryService
+                .findCurated(descriptor.getDriverKey(), coordinates.trim())
+                .orElseThrow(() -> new BusinessException("驱动库不在审核 registry 中，无法创建持久化下载任务"));
+        ArtifactSet artifactSet = selection.artifactSet();
+        List<LockedArtifact> artifacts = artifactSet.artifacts().stream()
+                .sorted(Comparator.comparing(artifact -> artifact.gavec().normalizedKey()))
+                .toList();
+        StringBuilder lock = new StringBuilder();
+        Map<String, String> expectedSha256 = new LinkedHashMap<>();
+        for (LockedArtifact artifact : artifacts) {
+            String canonicalKey = artifact.gavec().canonical();
+            lock.append(canonicalKey).append('\u001f')
+                    .append(artifact.size()).append('\u001f')
+                    .append(artifact.sha256()).append('\u001f')
+                    .append(artifact.canonicalSource()).append('\n');
+            expectedSha256.put(canonicalKey, artifact.sha256());
+        }
+        int revision = driverRegistryService.registry().revision();
+        String fingerprint = sha256(lock.toString());
+        String installKey = sha256(selection.driver().id() + "\n"
+                + artifactSet.id() + "\n" + fingerprint);
+        return new StableMetadata(revision, artifactSet.root().normalizedKey(), artifactSet.id(), installKey, fingerprint,
+                writeExpectedSha256(expectedSha256));
+    }
+
+    private StableMetadata metadataFrom(DriverDownloadTask task) {
+        if (task.getRegistryRevision() == null || task.getRootCoordinates() == null
+                || task.getArtifactSetId() == null || task.getInstallKey() == null
+                || task.getArtifactFingerprint() == null || task.getExpectedSha256() == null) {
             return null;
         }
-        DriverDownloadTask task = taskMapper.selectById(taskId);
-        if (task != null && ACTIVE_STATUSES.contains(task.getStatus())) {
-            return toVO(task);
+        return new StableMetadata(task.getRegistryRevision(), task.getRootCoordinates(), task.getArtifactSetId(),
+                task.getInstallKey(), task.getArtifactFingerprint(), task.getExpectedSha256());
+    }
+
+    private String sha256(String value) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                    .digest(value.getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("JVM 缺少 SHA-256", e);
         }
-        activeTaskIds.remove(targetKey, taskId);
-        runningTasks.remove(taskId);
-        return null;
+    }
+
+    private String writeExpectedSha256(Map<String, String> expectedSha256) {
+        return writeJson(new TreeMap<>(expectedSha256));
+    }
+
+    private String writeJson(Object value) {
+        try {
+            return objectMapper.writeValueAsString(value);
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException("驱动下载任务元数据序列化失败", e);
+        }
+    }
+
+    private DriverDownloadTaskVO activeTask(String installKey) {
+        String taskId = activeTaskIds.get(installKey);
+        if (taskId != null) {
+            DriverDownloadTask task = taskMapper.selectById(taskId);
+            if (task != null && ACTIVE_STATUSES.contains(task.getStatus())) {
+                return toVO(task);
+            }
+            activeTaskIds.remove(installKey, taskId);
+            runningTasks.remove(taskId);
+        }
+        DriverDownloadTask persisted = taskMapper.selectOne(new LambdaQueryWrapper<DriverDownloadTask>()
+                .eq(DriverDownloadTask::getActiveInstallKey, installKey)
+                .in(DriverDownloadTask::getStatus, ACTIVE_STATUSES)
+                .last("LIMIT 1"));
+        if (persisted == null) {
+            return null;
+        }
+        activeTaskIds.putIfAbsent(installKey, persisted.getTaskId());
+        return toVO(persisted);
     }
 
     private void cleanup(RunningTask running) {
@@ -457,6 +734,9 @@ public class DriverDownloadTaskServiceImpl implements DriverDownloadTaskService 
     }
 
     private DriverDescriptor requiredDriver(String driverKey) {
+        if (DriverKeyPolicy.isApplicationClasspathOnly(driverKey)) {
+            throw new BusinessException(400, "H2 由应用 classpath 提供，不能创建驱动下载任务");
+        }
         DriverDescriptor descriptor = descriptorMapper.selectOne(new LambdaQueryWrapper<DriverDescriptor>()
                 .eq(DriverDescriptor::getDriverKey, driverKey)
                 .last("LIMIT 1"));
@@ -464,6 +744,19 @@ public class DriverDownloadTaskServiceImpl implements DriverDownloadTaskService 
             throw new BusinessException("驱动不存在或已停用: " + driverKey);
         }
         return descriptor;
+    }
+
+    private DriverLibrary requiredRetryLibrary(Long driverId, DriverDownloadTask previous, int libraryIndex) {
+        if (previous.getLibraryId() == null) {
+            return requiredLibrary(driverId, libraryIndex);
+        }
+        return libraryMapper.selectList(new LambdaQueryWrapper<DriverLibrary>()
+                        .eq(DriverLibrary::getDriverId, driverId)
+                        .orderByAsc(DriverLibrary::getSortOrder)
+                        .orderByAsc(DriverLibrary::getId)).stream()
+                .filter(library -> previous.getLibraryId().equals(library.getId()))
+                .findFirst()
+                .orElseThrow(() -> new BusinessException("原驱动库已不存在，无法重试: " + previous.getLibraryId()));
     }
 
     private DriverLibrary requiredLibrary(Long driverId, int libraryIndex) {
@@ -485,8 +778,12 @@ public class DriverDownloadTaskServiceImpl implements DriverDownloadTaskService 
         return task;
     }
 
-    private String targetKey(DriverDescriptor descriptor, DriverLibrary library, int libraryIndex) {
-        return descriptor.getDriverKey() + ":" + (library.getId() == null ? "index-" + libraryIndex : library.getId());
+    private DriverDownloadTask requiredManageableTask(String taskId) {
+        DriverDownloadTask task = requiredTask(taskId);
+        if (DriverKeyPolicy.isApplicationClasspathOnly(task.getDriverKey())) {
+            throw new BusinessException(404, "驱动下载任务不存在: " + taskId);
+        }
+        return task;
     }
 
     private DriverDownloadTaskVO toVO(DriverDownloadTask task) {
@@ -507,12 +804,50 @@ public class DriverDownloadTaskServiceImpl implements DriverDownloadTaskService 
                 .message(task.getMessage())
                 .errorMessage(task.getErrorMessage())
                 .resultReference(task.getResultReference())
+                .registryRevision(task.getRegistryRevision())
+                .artifactSetId(task.getArtifactSetId())
+                .installKey(task.getInstallKey())
+                .artifactFingerprint(task.getArtifactFingerprint())
+                .activeInstallKey(task.getActiveInstallKey())
+                .sourceAttemptHistory(readHistory(task.getSourceAttemptHistory()))
+                .actualSource(task.getActualSource())
+                .verificationStatus(task.getVerificationStatus())
+                .expectedSha256(readStringMap(task.getExpectedSha256()))
+                .actualSha256(readStringMap(task.getActualSha256()))
+                .failureCode(task.getFailureCode())
+                .speedBytesPerSecond(task.getSpeedBytesPerSecond())
+                .recoverable(truthy(task.getRecoverable()))
+                .retryOfTaskId(task.getRetryOfTaskId())
                 .cancelable(truthy(task.getCancelable()))
                 .createTime(task.getCreateTime())
                 .startTime(task.getStartTime())
                 .finishTime(task.getFinishTime())
                 .updateTime(task.getUpdateTime())
                 .build();
+    }
+
+    private Map<String, String> readStringMap(String json) {
+        if (json == null || json.isBlank()) {
+            return null;
+        }
+        try {
+            return objectMapper.readValue(json, new TypeReference<Map<String, String>>() { });
+        } catch (JsonProcessingException e) {
+            log.warn("[driver-download-task] invalid sha256 metadata JSON");
+            return null;
+        }
+    }
+
+    private List<Map<String, Object>> readHistory(String json) {
+        if (json == null || json.isBlank()) {
+            return null;
+        }
+        try {
+            return objectMapper.readValue(json, new TypeReference<List<Map<String, Object>>>() { });
+        } catch (JsonProcessingException e) {
+            log.warn("[driver-download-task] invalid source attempt history JSON");
+            return null;
+        }
     }
 
     private boolean truthy(Integer value) {
@@ -532,9 +867,15 @@ public class DriverDownloadTaskServiceImpl implements DriverDownloadTaskService 
         if (message == null) {
             return null;
         }
-        return message
-                .replaceAll("(?i)(password|passwd|token|secret|api[-_]?key)=([^&\\s]+)", "$1=***")
-                .replaceAll("(?i)://([^/@\\s:]+):([^/@\\s]+)@", "://***:***@");
+        return DriverTelemetrySanitizer.safeMessage(message)
+                .replaceAll("(?i)(secret)=([^&\\s]+)", "$1=***");
+    }
+
+    private record StableMetadata(int registryRevision, String rootCoordinates, String artifactSetId,
+                                  String installKey, String artifactFingerprint, String expectedSha256) {
+    }
+
+    private record FailureDetails(String code, boolean recoverable, String verificationStatus) {
     }
 
     private static final class RunningTask {

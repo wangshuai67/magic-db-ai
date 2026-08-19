@@ -170,11 +170,17 @@ fi
 
 # ------------------------------------------------------------------ 4. Python
 BACKEND_PID=""
+BACKEND_RUNTIME_ROOT=""
 cleanup() {
     # 只杀这个脚本自己起的进程，不碰恰好占着 18080 的别人。
     if [[ -n "$BACKEND_PID" ]] && kill -0 "$BACKEND_PID" 2>/dev/null; then
         kill "$BACKEND_PID" 2>/dev/null || true
         wait "$BACKEND_PID" 2>/dev/null || true
+    fi
+    # 只清理由本脚本 mktemp 创建的隔离目录，绝不触碰用户或仓库数据。
+    local temp_base="${TMPDIR:-/tmp}"
+    if [[ -n "$BACKEND_RUNTIME_ROOT" && "$BACKEND_RUNTIME_ROOT" == "$temp_base"/magicdb-test-backend.* ]]; then
+        rm -rf "$BACKEND_RUNTIME_ROOT"
     fi
 }
 trap cleanup EXIT INT TERM
@@ -219,6 +225,30 @@ run_python_layer() {
         log "Reusing backend already listening on 18080"
     else
         echo "[4/4] Starting backend for Python API tests..."
+        # 与正式启动脚本保持同一约束：数据源密码加密密钥必须存在。
+        # 测试进程只需要会话级临时值，不写入仓库或日志，也不覆盖调用方显式传入的密钥。
+        if [[ -z "${MAGIC_SQL_AI_DATASOURCE_SECRET-}" ]]; then
+            if have openssl; then
+                MAGIC_SQL_AI_DATASOURCE_SECRET="$(openssl rand -base64 32)"
+            else
+                MAGIC_SQL_AI_DATASOURCE_SECRET="$(head -c 32 /dev/urandom | base64 | tr -d '\r\n')"
+            fi
+            export MAGIC_SQL_AI_DATASOURCE_SECRET
+        fi
+        BACKEND_RUNTIME_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/magicdb-test-backend.XXXXXX")"
+        MAGIC_SQL_AI_DATA_DIR="$BACKEND_RUNTIME_ROOT/data"; export MAGIC_SQL_AI_DATA_DIR
+        MAGIC_SQL_AI_LOG_DIR="$BACKEND_RUNTIME_ROOT/logs"; export MAGIC_SQL_AI_LOG_DIR
+        MAGIC_SQL_AI_BACKUP_DIR="$BACKEND_RUNTIME_ROOT/backups"; export MAGIC_SQL_AI_BACKUP_DIR
+        MAGIC_SQL_AI_EXPORT_DIR="$BACKEND_RUNTIME_ROOT/exports"; export MAGIC_SQL_AI_EXPORT_DIR
+        MAGIC_SQL_AI_DRIVER_DIR="$BACKEND_RUNTIME_ROOT/drivers"; export MAGIC_SQL_AI_DRIVER_DIR
+        mkdir -p "$MAGIC_SQL_AI_DATA_DIR" "$MAGIC_SQL_AI_LOG_DIR" "$MAGIC_SQL_AI_BACKUP_DIR" \
+            "$MAGIC_SQL_AI_EXPORT_DIR" "$MAGIC_SQL_AI_DRIVER_DIR"
+        # Python 回归依赖仓库内的基线 H2 测试夹具（本地账号、SQLite 数据源等）。
+        # 复制到隔离目录后启动，既保留完整测试覆盖，又不会修改 tracked 数据库文件。
+        local baseline_db="${MAGIC_SQL_AI_TEST_BASELINE_DB:-$ROOT/data/magic-sql-ai.mv.db}"
+        if [[ -f "$baseline_db" ]]; then
+            cp "$baseline_db" "$MAGIC_SQL_AI_DATA_DIR/magic-sql-ai.mv.db"
+        fi
         java -jar "$jar" >"$ROOT/test-backend.log" 2>&1 &
         BACKEND_PID=$!
         log "Backend process started : PID=$BACKEND_PID"

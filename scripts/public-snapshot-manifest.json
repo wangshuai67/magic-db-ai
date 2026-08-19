@@ -136,6 +136,7 @@
       "tests/13_ai_assistant/results"
     ],
     "exactPaths": [
+      "scripts/import-public-contributions.ps1",
       "magic-sql-ai-client/scripts/capture-manual-screenshots.mjs",
       "magic-sql-ai-client/scripts/dump-ai-matrix.ts",
       "magic-sql-ai-client/scripts/verify-helper-parity.mjs",
@@ -376,7 +377,8 @@
     "maxTextFileBytes": 2097152,
     "internalTermExemptPaths": [
       "scripts/public-snapshot-manifest.json",
-      "scripts/verify-public-snapshot.mjs"
+      "scripts/verify-public-snapshot.mjs",
+      "magic-sql-ai-server/src/main/resources/driver-registry/driver-registry-v1.json"
     ],
     "reviewedExampleWindowsPaths": [
       {

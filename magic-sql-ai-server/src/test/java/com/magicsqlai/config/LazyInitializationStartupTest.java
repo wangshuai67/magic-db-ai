@@ -16,7 +16,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * 验证桌面端全局懒加载策略：
  *  1. 全局 spring.main.lazy-initialization=true 生效（普通 Bean 懒加载）；
- *  2. 3 个启动关键 Bean 通过 @Lazy(false) 保持饿汉初始化，启动即完成实例化。
+ *  2. 启动关键 Bean 通过 @Lazy(false) 保持饿汉初始化，启动即完成实例化。
  *
  * 通过 spring.main.lazy-initialization=true 直接开启，无需依赖 electron profile。
  */
@@ -47,6 +47,8 @@ class LazyInitializationStartupTest {
                 SqlSafetySettingsServiceImpl.class,
                 DataExportServiceImpl.class,
                 CacheConfig.DynamicDataSourceCacheBridge.class,
+                com.magicsqlai.driver.registry.DriverRegistryService.class,
+                DriverCatalogReconciler.class,
         }) {
             String name = beanNameOf(type);
             // @Lazy(false) 应反映为 BeanDefinition.isLazyInit()==false

@@ -295,7 +295,7 @@ export default {
       rowLimit: 'Result Row Limit',
       rowLimitDesc: 'Maximum rows loaded into the result grid at once; extra rows are truncated with a notice. This limits what is displayed, not what may run.',
       autoTotalRows: 'Auto-count Total Rows',
-      autoTotalRowsDesc: 'Off by default. The first page shows up without waiting for a row count; while the total is unknown you can count on demand from the result bar. COUNT(*) is often far slower than fetching one page on large tables, so enabling this adds that wait to every query. Results shorter than one page always report an exact total regardless of this setting.',
+      autoTotalRowsDesc: 'On by default. The first page shows up without waiting for a row count; the total is then counted in a background COUNT(*) and shown in the result bar once done. COUNT(*) is often far slower than fetching one page on large tables, but it never blocks the first page — turn this off if you want to skip that extra query. Results shorter than one page always report an exact total regardless of this setting.',
       countTotal: 'Count total',
       countingTotal: 'Counting total…',
       countRetry: 'Count failed, click to retry',

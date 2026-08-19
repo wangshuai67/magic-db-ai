@@ -359,7 +359,7 @@ class MetadataServiceImplTest {
         DataSource dataSource = new DataSource();
         dataSource.setName("sqlite-partial-cross-db");
         dataSource.setDbType("SQLITE");
-        dataSource.setDatabaseName(dbFile.toAbsolutePath().toString());
+        dataSource.setDatabaseName(dbFile.getFileName().toString());
         dataSource.setUrl(url);
         dataSource.setDriverClass("org.sqlite.JDBC");
         dataSource.setDeleted(0);
@@ -441,7 +441,7 @@ class MetadataServiceImplTest {
         DataSource dataSource = new DataSource();
         dataSource.setName("sqlite-insert-select-ctx");
         dataSource.setDbType("SQLITE");
-        dataSource.setDatabaseName(dbFile.toAbsolutePath().toString());
+        dataSource.setDatabaseName(dbFile.getFileName().toString());
         dataSource.setUrl(url);
         dataSource.setDriverClass("org.sqlite.JDBC");
         dataSource.setDeleted(0);

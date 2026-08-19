@@ -1,5 +1,5 @@
 """SQL 解释（同步 + SSE 流式）"""
-from tests.utils import api_post, ok, fail, skip, run_module, get_module_name
+from tests.utils import api_post, api_post_ai, ok, fail, skip, run_module, get_module_name
 
 
 def test_all():
@@ -7,7 +7,7 @@ def test_all():
 
     # 1. 同步 SQL 解释（需要配置 AI API Key）
     try:
-        data = api_post("/api/ai/explain-sql", {
+        data = api_post_ai("/api/ai/explain-sql", {
             "sql": "SELECT * FROM users WHERE age > 18 ORDER BY name",
         }, timeout=60)
         ok("SQL 解释 同步", "返回成功")

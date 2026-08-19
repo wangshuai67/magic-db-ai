@@ -8,7 +8,9 @@ import com.magicsqlai.kafka.vo.*;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.util.List;
 
@@ -86,5 +88,18 @@ public class KafkaController {
     public Result<Void> updateOffset(@Valid @RequestBody KafkaUpdateOffsetRequest req) {
         kafkaService.updateOffset(req);
         return Result.success();
+    }
+
+    /**
+     * 实时消费 SSE 端点（GET + query 参数，供前端原生 EventSource 使用）。
+     * from 参数：latest / earliest / timestamp:&lt;ms&gt;
+     */
+    @GetMapping(value = "/consume", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    public SseEmitter consume(@RequestParam Long dataSourceId,
+                              @RequestParam String topicName,
+                              @RequestParam(defaultValue = "latest") String from,
+                              @RequestParam(required = false) Integer partition,
+                              @RequestParam(defaultValue = "500") Integer limit) {
+        return kafkaService.streamConsume(dataSourceId, topicName, from, partition, limit);
     }
 }

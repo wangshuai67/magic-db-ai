@@ -257,6 +257,14 @@ vi.mock('../../stores/workbench', () => ({
   useWorkbenchStore: () => workbenchStore
 }))
 
+vi.mock('../../stores/databaseCapabilities', () => ({
+  useDatabaseCapabilitiesStore: () => ({
+    hasSnapshot: false,
+    supports: vi.fn(() => true),
+    unsupportedReason: vi.fn(() => null)
+  })
+}))
+
 vi.mock('../../stores/tabs', () => ({
   useTabStore: () => ({
     get tabs() { return workbenchTabs.value },
@@ -1280,7 +1288,9 @@ describe('发送路由（宿主 WorkbenchView）', () => {
     expect(hoisted.updateTabResultMock).toHaveBeenCalledWith(
       'tab-ai',
       expect.objectContaining({ kind: 'grid', rows: [{ id: 1 }] }),
-      undefined
+      undefined,
+      undefined,
+      'result-run-1'
     )
     expect(hoisted.updateTabResultMock).not.toHaveBeenCalledWith(
       'tab-b',

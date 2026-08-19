@@ -5,10 +5,16 @@
         <h2>Kafka Cluster</h2>
         <p>{{ connectionName }} · {{ loadedAt || 'not loaded' }}</p>
       </div>
-      <el-button size="small" @click="load">
-        <el-icon><Refresh /></el-icon>
-        Refresh
-      </el-button>
+      <div class="header-actions">
+        <el-radio-group v-model="viewMode" size="small">
+          <el-radio-button value="table">{{ translateOr('kafka.viewTable', 'Table') }}</el-radio-button>
+          <el-radio-button value="graph">{{ translateOr('kafka.viewGraph', 'Topology') }}</el-radio-button>
+        </el-radio-group>
+        <el-button size="small" @click="load">
+          <el-icon><Refresh /></el-icon>
+          Refresh
+        </el-button>
+      </div>
     </header>
 
     <div v-if="status === 'loading'" class="kafka-state">
@@ -31,7 +37,7 @@
         </div>
       </section>
 
-      <el-table :data="nodes" size="small" border class="kafka-table">
+      <el-table v-if="viewMode === 'table'" :data="nodes" size="small" border class="kafka-table">
         <el-table-column prop="id" label="ID" width="90" />
         <el-table-column prop="host" label="Host" min-width="180" show-overflow-tooltip />
         <el-table-column prop="port" label="Port" width="100" />
@@ -43,6 +49,8 @@
           </template>
         </el-table-column>
       </el-table>
+
+      <KafkaBrokerGraph v-else :brokers="nodes" />
     </template>
   </div>
 </template>
@@ -53,6 +61,8 @@ import { Loading, Refresh, WarningFilled } from '@element-plus/icons-vue'
 import { kafkaCluster, type KafkaClusterNode } from './api'
 import { useDataSourceStore } from '../../stores/datasource'
 import { useTabStore } from '../../stores/tabs'
+import { translateOr } from '../../utils/i18nText'
+import KafkaBrokerGraph from './KafkaBrokerGraph.vue'
 
 const props = defineProps<{ tabId: string }>()
 
@@ -62,6 +72,7 @@ const tab = computed(() => tabStore.tabs.find(t => t.id === props.tabId))
 const connectionId = computed(() => Number(tab.value?.connectionId || 0))
 const connectionName = computed(() => dsStore.dataSourceList.find(ds => Number(ds.id) === connectionId.value)?.name || 'Kafka')
 
+const viewMode = ref<'table' | 'graph'>('table')
 const status = ref<'loading' | 'loaded' | 'error'>('loading')
 const errorMsg = ref('')
 const loadedAt = ref('')
@@ -116,6 +127,12 @@ watch(connectionId, load)
   margin: 4px 0 0;
   color: var(--text-muted);
   font-size: 12px;
+}
+
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
 }
 
 .kafka-state {

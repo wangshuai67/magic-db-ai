@@ -196,6 +196,14 @@ vi.mock('../../stores/workbench', () => ({
   }),
 }))
 
+vi.mock('../../stores/databaseCapabilities', () => ({
+  useDatabaseCapabilitiesStore: () => ({
+    hasSnapshot: false,
+    supports: vi.fn(() => true),
+    unsupportedReason: vi.fn(() => null),
+  }),
+}))
+
 vi.mock('../../stores/tabs', () => ({
   useTabStore: () => ({
     tabs: [activeTab], activeTabId: activeTab.id, activeTab, hasDirtyTabs: false,

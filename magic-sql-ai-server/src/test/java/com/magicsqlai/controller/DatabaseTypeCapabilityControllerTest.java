@@ -1,11 +1,14 @@
 package com.magicsqlai.controller;
 
+import com.magicsqlai.enums.DbTypeEnum;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
-import static org.hamcrest.Matchers.hasItem;
+import java.util.Arrays;
+
+import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -20,15 +23,16 @@ class DatabaseTypeCapabilityControllerTest {
     }
 
     @Test
-    void returnsAllThirtyEightCapabilityEntries() throws Exception {
+    void returnsCapabilityEntryForEverySupportedType() throws Exception {
+        String[] expectedTypes = Arrays.stream(DbTypeEnum.values())
+                .map(Enum::name)
+                .toArray(String[]::new);
+
         mockMvc.perform(get("/api/db-types/capabilities"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200))
-                .andExpect(jsonPath("$.data.length()").value(38))
-                .andExpect(jsonPath("$.data[*].databaseType", hasItem("MYSQL")))
-                .andExpect(jsonPath("$.data[*].databaseType", hasItem("POSTGRESQL")))
-                .andExpect(jsonPath("$.data[*].databaseType", hasItem("MONGODB_NATIVE")))
-                .andExpect(jsonPath("$.data[*].databaseType", hasItem("REDIS")));
+                .andExpect(jsonPath("$.data.length()").value(expectedTypes.length))
+                .andExpect(jsonPath("$.data[*].databaseType", containsInAnyOrder(expectedTypes)));
     }
 
     @Test

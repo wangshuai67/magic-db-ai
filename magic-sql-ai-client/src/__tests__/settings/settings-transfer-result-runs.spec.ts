@@ -1,6 +1,6 @@
 /**
  * 设置导入 / 导出 / 恢复默认对阶段 2-3 新增字段的覆盖：
- *   - ui.autoCalculateTotalRows（阶段 2：COUNT 解耦，默认关闭，首屏性能优先）
+ *   - ui.autoCalculateTotalRows（阶段 2：COUNT 解耦；默认开启，统计在后台独立请求里跑，不阻塞首屏）
  *   - ui.maxResultRuns（阶段 3：结果运行标签上限，默认 5，范围 1-50）
  *
  * 这两个字段完整经过 settingsSchema → stores/ui → useSettingsTransfer → SettingsView，
@@ -42,9 +42,9 @@ describe('设置导入导出 - 总数统计与结果运行标签字段', () => {
     setActivePinia(createPinia())
   })
 
-  it('默认值：自动统计关闭（首屏性能优先），结果标签上限 5', () => {
+  it('默认值：自动统计开启（后台统计不阻塞首屏），结果标签上限 5', () => {
     // 这两个默认值是阶段 2/3 的产品决策，被无意改动时这里先红
-    expect(DEFAULT_SETTINGS.autoCalculateTotalRows).toBe(false)
+    expect(DEFAULT_SETTINGS.autoCalculateTotalRows).toBe(true)
     expect(DEFAULT_SETTINGS.maxResultRuns).toBe(DEFAULT_MAX_RESULT_RUNS)
     expect(MAX_RESULT_RUNS_MIN).toBe(1)
     expect(MAX_RESULT_RUNS_MAX).toBe(50)

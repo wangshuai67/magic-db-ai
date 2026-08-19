@@ -24,6 +24,11 @@
       :show-table-list-tab="false"
       :data-only="true"
       :search="search"
+      :query-mode="queryMode"
+      :database-filters="databaseFilters"
+      :database-sorts="databaseSorts"
+      :query-preview-sql="databasePreviewSql"
+      :query-capability-reason="databaseQueryReason"
       :displayed-row-total="displayedRowTotal"
       :raw-row-total="rawRowTotal"
       :total-label-state="totalLabelState"
@@ -39,13 +44,17 @@
       :table-rows="[]"
       :explain-text="''"
       :fetching-page="fetchingPage"
-      :db-type="dbType"
+      :db-type="resultDbType"
+      :read-only="isReadOnlyResultDb"
       :data-source-id="connectionId || undefined"
-      :database-name="database || undefined"
-      :schema-name="schemaName || undefined"
+      :database-name="resultDatabase || undefined"
+      :schema-name="resultSchema || undefined"
       :data-view-mode="dataViewMode"
       :result-ai-question-handler="handleAiQuestion"
       @update:search="search = $event"
+      @update:queryMode="onQueryModeChange"
+      @apply-database-query="onApplyDatabaseQuery"
+      @clear-database-query="onClearDatabaseQuery"
       @update:page="onPageChange"
       @update:pageSize="onPageSizeChange"
       @count-total="() => totalCount.start({ manual: true })"
@@ -110,26 +119,34 @@ import OutputPanel from '../OutputPanel.vue'
 import CellValueViewer from '../CellValueViewer.vue'
 import { useTabStore } from '../../../stores/tabs'
 import { useDataSourceStore } from '../../../stores/datasource'
+import { useDatabaseCapabilitiesStore } from '../../../stores/databaseCapabilities'
 import { useResultExport } from '../../../utils/resultExport'
 import { formatResultGridClipboard, formatResultGridHeaders } from '../../../features/export/resultGridAdapter'
 import { runSqlForTab } from '../../../utils/workbench/sqlRunner'
-import { resolvePageTotal, type TotalLabelState } from '../../../utils/workbench/resultTotal'
+import { isTotalKnown, resolvePageTotal, type TotalLabelState } from '../../../utils/workbench/resultTotal'
 import { useResultTotalCount } from '../../../composables/useResultTotalCount'
 import { useUiStore } from '../../../stores/ui'
-import { executeSelect, executeSql } from '../../../api/sql'
+import { executeSelect, executeSql, queryResultPage } from '../../../api/sql'
 import { analyzeResult, executeWithSnapshot, type ColumnStats } from '../../../api/ai'
 import { getTableDetail } from '../../../api/metadata'
 import { inferDbTypeFromUrl } from '../../../utils/ddlGenerator'
-import { generateUpdateSqlsFromChanges, generateInsertSql, generateDeleteSql, injectVirtualPk, quoteTableRef } from '../../../utils/dmlGenerator'
+import { generateUpdateSqlsFromChanges, generateInsertSql, generateDeleteSql, injectVirtualPk } from '../../../utils/dmlGenerator'
 import type { CellChange, RowData } from '../../../utils/dmlGenerator'
-import type { WorkbenchBrowserResult } from '../../../types/workbench'
+import type { WorkbenchBrowserResult, ResultQueryMode, ResultDatabaseFilter, ResultDatabaseSort } from '../../../types/workbench'
 import type { AiContextSnapshot } from '../../../types/ai-context'
 import { resultAiResponseText } from '../../../utils/resultAiRequest'
+import {
+  buildSelect,
+  freezeWorkbenchResultContext,
+  getWorkbenchResultContext,
+  isWorkbenchResultReadOnlyDbType,
+} from '../../../utils/workbenchHelpers'
 
 const props = defineProps<{ tabId: string }>()
 
 const tabStore = useTabStore()
 const dsStore = useDataSourceStore()
+const databaseCapabilities = useDatabaseCapabilitiesStore()
 const ui = useUiStore()
 
 const outputPanelRef = ref<{
@@ -151,6 +168,12 @@ const search = ref('')
 const page = ref(1)
 const pageSize = ref(100)
 const sort = ref<{ prop: string; order: 'ascending' | 'descending' } | null>(null)
+// 数据库筛选/排序模式：条件走后端分层查询（参数绑定），翻页也从 baseSql 重新组装。
+const queryMode = ref<ResultQueryMode>('current-page')
+const databaseFilters = ref<ResultDatabaseFilter[]>([])
+const databaseSorts = ref<ResultDatabaseSort[]>([])
+const databasePreviewSql = ref<string | undefined>(undefined)
+const databaseQueryReason = ref<string | undefined>(undefined)
 
 const lastExecution = ref<{
   success: boolean
@@ -181,8 +204,26 @@ const dbType = computed(() => {
   if (inferred) return inferred
   return 'MYSQL'
 })
+function isResultDbTypeReadOnly(value?: string): boolean {
+  return isWorkbenchResultReadOnlyDbType(value, {
+    hasSnapshot: databaseCapabilities.hasSnapshot,
+    tableDataEditSupported: databaseCapabilities.supports(value, 'tableDataEdit'),
+  })
+}
+const resultContext = computed(() => getWorkbenchResultContext(resultState.value, {
+  dbType: dbType.value,
+  database: database.value,
+  schema: schemaName.value || undefined,
+  readOnly: isResultDbTypeReadOnly(dbType.value)
+}))
+const resultDbType = computed(() => resultContext.value.dbType || dbType.value)
+const resultDatabase = computed(() => resultContext.value.database ?? database.value)
+const resultSchema = computed(() => resultContext.value.schema ?? schemaName.value)
+const isReadOnlyResultDb = computed(() => (
+  resultContext.value.readOnly || isResultDbTypeReadOnly(resultDbType.value)
+))
 /** 拼 SQL 用的 schema：为空时传 undefined，让生成器保持不限定 */
-const schemaRef = computed(() => schemaName.value || undefined)
+const schemaRef = computed(() => resultSchema.value || undefined)
 
 // --- Filtered / paged data ---
 const filteredRows = computed(() => {
@@ -238,7 +279,8 @@ const rawRowTotal = computed(() => resultState.value.totalRows ?? resultState.va
  * 页脚总数文案与分页器 total 的共同输入。
  *
  * `loadedRows` 要算上前面几页：服务端分页时 rows 只有当前页，只报当前页行数的话
- * 翻到第 3 页反而显示"已加载 100 条"，分页器也会把总数算小。
+ * 翻到第 3 页反而显示"已加载 100 条"，分页器也会把总数算小。更进一步用高水位
+ * （历次翻页的最大值）兜底：从第 13 页跳回第 1 页时页码不应回缩。
  */
 const totalLabelState = computed<TotalLabelState>(() => {
   const pageRows = resultState.value.rows?.length ?? 0
@@ -246,7 +288,7 @@ const totalLabelState = computed<TotalLabelState>(() => {
     totalRows: resultState.value.totalRows,
     totalState: resultState.value.totalState ?? 'exact',
     loadedRows: resultState.value.serverPaginated
-      ? (page.value - 1) * pageSize.value + pageRows
+      ? Math.max(resultState.value.loadedHighWater ?? 0, (page.value - 1) * pageSize.value + pageRows)
       : filteredRows.value.length,
     countFailed: resultState.value.countFailed
   }
@@ -263,12 +305,25 @@ const totalCount = useResultTotalCount({
   buildRequest: () => {
     const dsId = Number(connectionId.value || 0)
     if (!dsId || !resultState.value.serverPaginated || !resultState.value.paginationSql) return null
-    return {
+    const base = {
       dataSourceId: dsId,
       databaseName: database.value || undefined,
-      schemaName: schemaName.value || undefined,
-      sql: resultState.value.paginationSql
+      schemaName: schemaName.value || undefined
     }
+    // 数据库筛选模式下统计必须带上筛选/排序条件，否则总数是未过滤的全表行数。
+    if (queryMode.value === 'database') {
+      return {
+        ...base,
+        resultQuery: {
+          ...base,
+          baseSql: resultState.value.paginationSql,
+          columns: (resultState.value.columns || []).map(c => c.prop),
+          filters: databaseFilters.value.map(({ id: _id, ...rule }) => rule),
+          sorts: databaseSorts.value
+        }
+      }
+    }
+    return { ...base, sql: resultState.value.paginationSql }
   },
   currentTotalState: () => resultState.value.totalState ?? 'exact',
   applyTotal: patch => { resultState.value = { ...resultState.value, ...patch } },
@@ -403,7 +458,7 @@ function openCellViewerFromContext(initialMode: CellValueViewMode) {
     rowIndex: resultState.value.rows.indexOf(row),
     initialMode: initialMode === 'formatted' && canFormat ? 'formatted' : 'raw',
     title: '查看单元格内容',
-    editable: true,
+    editable: !isReadOnlyResultDb.value,
     row
   }
 }
@@ -418,7 +473,7 @@ function openCellViewerFromPayload(cell: CtxCellPayload, initialMode: CellValueV
     rowIndex: cell.rowIndex,
     initialMode: initialMode === 'formatted' && canFormat ? 'formatted' : 'raw',
     title: '查看单元格内容',
-    editable: true,
+    editable: !isReadOnlyResultDb.value,
     row: cell.row
   }
 }
@@ -430,7 +485,7 @@ function onCellDoubleClick(cell: CtxCellPayload) {
 function saveCellViewerEdit(value: string) {
   const row = cellViewer.value.row
   const colProp = cellViewer.value.columnProp
-  if (!row || !colProp) {
+  if (!row || !colProp || isReadOnlyResultDb.value) {
     ElMessage.info('当前单元格不可编辑')
     return
   }
@@ -470,9 +525,23 @@ function openRowJsonViewerFromContext() {
   }
 }
 
+const READ_ONLY_CONTEXT_ACTIONS = new Set([
+  'copy-insert', 'copy-update', 'set-null', 'delete-row', 'duplicate-row', 'export-insert'
+])
+
+function filterReadOnlyContextItems(items: CtxMenuItem[]): CtxMenuItem[] {
+  const filtered = isReadOnlyResultDb.value
+    ? items.filter(item => item.divider || !READ_ONLY_CONTEXT_ACTIONS.has(item.action || ''))
+    : items
+  return filtered.filter((item, index, all) => {
+    if (!item.divider) return true
+    return index > 0 && index < all.length - 1 && !all[index - 1].divider && !all[index + 1].divider
+  })
+}
+
 const ctxMenuItems = computed<CtxMenuItem[]>(() => {
   if (ctxMenu.value.kind === 'header') {
-    return [
+    return filterReadOnlyContextItems([
       { label: '复制列名', action: 'copy-col-name' },
       { label: '复制表头 (TSV)', action: 'copy-headers' },
       { divider: true, label: '' },
@@ -482,10 +551,10 @@ const ctxMenuItems = computed<CtxMenuItem[]>(() => {
       { label: '导出已加载数据 → JSON', action: 'export-json' },
       { label: '导出已加载数据 → Excel (.xls)', action: 'export-xls' },
       { label: '导出已加载数据 → INSERT SQL', action: 'export-insert' },
-    ]
+    ])
   }
   const canFormat = canFormatCellValue(currentCellValue())
-  return [
+  return filterReadOnlyContextItems([
     { label: '查看完整内容', action: 'view-cell' },
     { label: '格式化查看', action: 'view-cell-formatted', disabled: !canFormat },
     { label: 'JSON 格式查看当前行', action: 'view-row-json' },
@@ -513,7 +582,7 @@ const ctxMenuItems = computed<CtxMenuItem[]>(() => {
     { label: '导出已加载数据 → JSON', action: 'export-json' },
     { label: '导出已加载数据 → Excel (.xls)', action: 'export-xls' },
     { label: '导出已加载数据 → INSERT SQL', action: 'export-insert' },
-  ]
+  ])
 })
 
 function copyText(t: string) {
@@ -526,6 +595,10 @@ function copyText(t: string) {
 function runCtxMenu(item: CtxMenuItem) {
   closeCtxMenu()
   if (!item.action) return
+  if (isReadOnlyResultDb.value && READ_ONLY_CONTEXT_ACTIONS.has(item.action)) {
+    ElMessage.info('当前数据库结果仅支持只读浏览')
+    return
+  }
 
   const row = ctxMenu.value.cellRow
   const col = ctxMenu.value.cellCol || ctxMenu.value.headerCol
@@ -701,10 +774,8 @@ function openResultAiSql(sql: string, context?: Readonly<AiContextSnapshot>) {
 // --- SQL execution ---
 function buildSelectSql(): string {
   if (!tableName.value) return ''
-  // 已知 schema 就显式限定：SQLServer 后端只切库不切 schema，
-  // 未限定的表名只能命中登录账号默认 schema，非默认 schema 的表会报 Invalid object name。
-  // 始终加引号，避免关键字冲突（如 order、select 等）
-  return `SELECT *\nFROM ${quoteTableRef(tableName.value, dbType.value, schemaName.value || undefined)}`
+  return buildSelect(tableName.value, resultDbType.value, resultDatabase.value || undefined, resultSchema.value || undefined)
+    .replace(/;$/, '')
 }
 
 async function loadData() {
@@ -728,19 +799,27 @@ async function loadData() {
   try {
     const outcome = await runSqlForTab({
       dataSourceId: dsId,
-      databaseName: database.value || undefined,
-      schemaName: schemaName.value || undefined,
+      databaseName: resultDatabase.value || undefined,
+      schemaName: resultSchema.value || undefined,
       sql,
       pageSize: pageSize.value,
       mode: 'all',
-      dbType: connObj.value.dbType
+      dbType: resultDbType.value
     })
     running.value = false
-    resultState.value = {
+    const loadedRows = injectVirtualPk((outcome.result.rows || []) as RowData[]) as Record<string, unknown>[]
+    resultState.value = freezeWorkbenchResultContext({
       ...outcome.result,
-      rows: injectVirtualPk((outcome.result.rows || []) as RowData[]) as Record<string, unknown>[],
+      rows: loadedRows,
+      loadedHighWater: outcome.result.serverPaginated ? loadedRows.length : undefined,
       tableName: outcome.result.tableName || tableName.value
-    }
+    }, {
+      dbType: resultDbType.value,
+      database: resultDatabase.value,
+      schema: resultSchema.value || undefined,
+      tableName: outcome.result.tableName || tableName.value,
+      readOnly: outcome.result.readOnly || isResultDbTypeReadOnly(resultDbType.value)
+    })
     if (outcome.ok) {
       await ensurePrimaryKeyInfo()
     }
@@ -754,6 +833,12 @@ async function loadData() {
     page.value = 1
     sort.value = null
     search.value = ''
+    // 重新加载整表后旧筛选条件全部作废，回到当前页模式。
+    queryMode.value = 'current-page'
+    databaseFilters.value = []
+    databaseSorts.value = []
+    databasePreviewSql.value = undefined
+    databaseQueryReason.value = undefined
     status.value = outcome.ok ? 'loaded' : 'error'
     if (!outcome.ok) {
       errorMsg.value = outcome.error || '执行失败'
@@ -784,24 +869,30 @@ async function fetchPage(p: number, ps: number) {
     if (res.success && String(res.sqlType || '').toUpperCase() === 'QUERY') {
       const cols = (res.columns || []).map(c => ({ prop: String(c), label: String(c), minWidth: 120 }))
       const data = injectVirtualPk((res.data || []) as RowData[]) as Record<string, unknown>[]
-      // 翻页前若已经拿到精确总数就沿用，不要因为这一页没带总数而退回"未知"。
-      const prevKnown = resultState.value.totalState === 'exact' || resultState.value.totalState === 'estimated'
+      // 翻页前已拿到精确总数或正在统计（同一查询，翻页不改变总数）就沿用，
+      // 不要因为这一页没带总数而退回"未知"、更不要把在飞的 COUNT 冲掉。
+      const prevState = resultState.value.totalState
+      const prevKeepable = prevState === 'exact' || prevState === 'estimated' || prevState === 'calculating'
       const pageTotal = resolvePageTotal(res, data.length)
-      const keepPrev = prevKnown && pageTotal.totalState === 'unknown'
+      const keepPrev = prevKeepable && pageTotal.totalState === 'unknown'
       resultState.value = {
         ...resultState.value,
         columns: cols,
         rows: data,
         totalRows: keepPrev ? resultState.value.totalRows : pageTotal.totalRows,
-        totalState: keepPrev ? resultState.value.totalState : pageTotal.totalState,
-        countFailed: false,
-        countExecutionId: undefined,
+        totalState: keepPrev ? prevState : pageTotal.totalState,
+        countFailed: keepPrev ? resultState.value.countFailed : false,
+        countExecutionId: keepPrev ? resultState.value.countExecutionId : undefined,
+        loadedHighWater: Math.max(resultState.value.loadedHighWater ?? 0, (p - 1) * ps + data.length),
         serverPaginated: true,
         paginationSql: resultState.value.paginationSql
       }
-      // 上一页的统计已经不作数，先丢弃再按新状态决定是否重新统计。
-      totalCount.discard()
-      void totalCount.start()
+      // 同一查询翻页不改变总数：在飞的统计让它跑完，不丢弃不重启；
+      // 只有总数确实未知且没有在飞的统计时才补一次 COUNT。
+      if (!keepPrev) totalCount.discard()
+      if (resultState.value.totalState === 'unknown' && !totalCount.isRunning()) {
+        void totalCount.start()
+      }
     }
   } catch (e: any) {
     ElMessage.error('翻页查询失败: ' + (e?.message || '未知错误'))
@@ -810,19 +901,169 @@ async function fetchPage(p: number, ps: number) {
   }
 }
 
+/** 数据库筛选/排序：条件变更或翻页时走后端分层查询（值用参数绑定），从 baseSql 重新组装。 */
+async function fetchDatabasePage(filters: ResultDatabaseFilter[], sorts: ResultDatabaseSort[], offset: number, limit: number) {
+  const dsId = Number(connectionId.value || 0)
+  const baseSql = resultState.value.paginationSql
+  if (!dsId || !resultState.value.serverPaginated || !baseSql) return
+  fetchingPage.value = true
+  try {
+    const response = await queryResultPage({
+      dataSourceId: dsId,
+      databaseName: database.value || undefined,
+      schemaName: schemaName.value || undefined,
+      baseSql,
+      columns: (resultState.value.columns || []).map(c => c.prop),
+      filters: filters.map(({ id: _id, ...rule }) => rule),
+      sorts,
+      offset,
+      limit
+    })
+    if (!response.supported) {
+      databaseQueryReason.value = response.reason
+      ElMessage.warning(response.reason || '当前查询暂不支持数据库筛选/排序')
+      return
+    }
+    const res = response.result
+    if (!res || !res.success || String(res.sqlType || '').toUpperCase() !== 'QUERY') {
+      throw new Error(res?.message || '数据库筛选查询失败')
+    }
+    const cols = (res.columns || []).map(c => ({ prop: String(c), label: String(c), minWidth: 120 }))
+    const data = injectVirtualPk((res.data || []) as RowData[]) as Record<string, unknown>[]
+    // 同一组条件下翻页：已有精确总数或正在统计（同条件翻页不改变总数）就沿用，
+    // 不因这一页没带总数而退回"未知"、不把在飞的 COUNT 冲掉。
+    const sameRules = queryMode.value === 'database'
+      && JSON.stringify(databaseFilters.value) === JSON.stringify(filters)
+      && JSON.stringify(databaseSorts.value) === JSON.stringify(sorts)
+    const prevState = resultState.value.totalState
+    const prevKeepable = sameRules
+      && (prevState === 'exact' || prevState === 'estimated' || prevState === 'calculating')
+    const pageTotal = resolvePageTotal(res, data.length)
+    const keepPrev = prevKeepable && pageTotal.totalState === 'unknown'
+    resultState.value = {
+      ...resultState.value,
+      columns: cols,
+      rows: data,
+      totalRows: keepPrev ? resultState.value.totalRows : pageTotal.totalRows,
+      totalState: keepPrev ? prevState : pageTotal.totalState,
+      countFailed: keepPrev ? resultState.value.countFailed : false,
+      countExecutionId: keepPrev ? resultState.value.countExecutionId : undefined,
+      loadedHighWater: sameRules
+        ? Math.max(resultState.value.loadedHighWater ?? 0, offset + data.length)
+        : offset + data.length,
+      serverPaginated: true,
+      paginationSql: baseSql
+    }
+    databasePreviewSql.value = response.previewSql
+    databaseQueryReason.value = undefined
+    // 条件变了旧统计作废；同条件翻页时让在飞的统计跑完，只在总数确实未知且没有
+    // 在飞的统计时才补一次 COUNT。
+    if (!keepPrev) totalCount.discard()
+    if (resultState.value.totalState === 'unknown' && !totalCount.isRunning()) {
+      void totalCount.start()
+    }
+  } catch (e: any) {
+    ElMessage.error('数据库筛选查询失败: ' + (e?.message || '未知错误'))
+  } finally {
+    fetchingPage.value = false
+  }
+}
+
 // --- Event handlers ---
+function onQueryModeChange(mode: ResultQueryMode) {
+  if (queryMode.value === mode) return
+  queryMode.value = mode
+  search.value = ''
+  sort.value = null
+  if (mode === 'current-page') {
+    databasePreviewSql.value = undefined
+    databaseQueryReason.value = undefined
+  }
+}
+
+function onApplyDatabaseQuery(payload: { filters: ResultDatabaseFilter[]; sorts: ResultDatabaseSort[] }) {
+  databaseFilters.value = payload.filters
+  databaseSorts.value = payload.sorts
+  page.value = 1
+  search.value = ''
+  sort.value = null
+  // 筛选条件变了，旧总数（无论已精确还是在飞统计）都属于旧条件，全部作废；
+  // 否则「全表 100 行」的旧总数会被沿用到「筛选后 3 行」的新结果上。
+  if (resultState.value.serverPaginated) {
+    totalCount.discard()
+    resultState.value = {
+      ...resultState.value,
+      totalRows: undefined,
+      totalState: 'unknown',
+      countFailed: false,
+      countExecutionId: undefined,
+      loadedHighWater: 0
+    }
+  }
+  void fetchDatabasePage(payload.filters, payload.sorts, 0, pageSize.value)
+}
+
+/** 清空数据库筛选：回到当前页模式并按原始 baseSql 重新取第 1 页。 */
+function onClearDatabaseQuery() {
+  databaseFilters.value = []
+  databaseSorts.value = []
+  databasePreviewSql.value = undefined
+  databaseQueryReason.value = undefined
+  queryMode.value = 'current-page'
+  page.value = 1
+  search.value = ''
+  sort.value = null
+  if (resultState.value.serverPaginated) {
+    // 条件从「带筛选」回到「全表」，旧总数属于旧条件，作废重取重统。
+    totalCount.discard()
+    resultState.value = {
+      ...resultState.value,
+      totalRows: undefined,
+      totalState: 'unknown',
+      countFailed: false,
+      countExecutionId: undefined,
+      loadedHighWater: 0
+    }
+    fetchPage(1, pageSize.value)
+  }
+}
+
 function onPageChange(v: number) {
   page.value = v
-  if (resultState.value.serverPaginated) fetchPage(v, pageSize.value)
+  if (!resultState.value.serverPaginated) return
+  if (queryMode.value === 'database') {
+    void fetchDatabasePage(databaseFilters.value, databaseSorts.value, (v - 1) * pageSize.value, pageSize.value)
+    return
+  }
+  fetchPage(v, pageSize.value)
 }
 
 function onPageSizeChange(v: number) {
   pageSize.value = v
   page.value = 1
-  if (resultState.value.serverPaginated) fetchPage(1, v)
+  if (!resultState.value.serverPaginated) return
+  if (queryMode.value === 'database') {
+    void fetchDatabasePage(databaseFilters.value, databaseSorts.value, 0, v)
+    return
+  }
+  fetchPage(1, v)
 }
 
+/**
+ * 精确总数到位（统计完成，或点到幻影页后由不满页推导出总数）时，
+ * 当前页可能已超出真实页数 —— 自动回收跳到最后一页并补取数，
+ * 不让用户停在「页码越界的空页」上。
+ */
+watch(() => [resultState.value.totalState, resultState.value.totalRows] as const, () => {
+  const total = resultState.value.totalRows
+  if (!resultState.value.serverPaginated || !isTotalKnown(resultState.value.totalState) || total == null) return
+  const maxPage = Math.max(1, Math.ceil(total / Math.max(pageSize.value, 1)))
+  if (page.value > maxPage) onPageChange(maxPage)
+})
+
 function onSortChange(payload: any) {
+  // 数据库筛选模式下排序由条件面板统一组装，表头排序只对当前页生效，禁用避免误导。
+  if (queryMode.value === 'database') return
   if (!payload?.prop) { sort.value = null; return }
   sort.value = { prop: payload.prop, order: payload.order || 'ascending' }
 }
@@ -910,7 +1151,14 @@ async function ensurePrimaryKeyInfo(): Promise<{
 }
 
 // --- Edit handlers ---
+function ensureWritableResult(): boolean {
+  if (!isReadOnlyResultDb.value) return true
+  ElMessage.info('当前数据库结果仅支持只读浏览')
+  return false
+}
+
 function onInsertRow() {
+  if (!ensureWritableResult()) return
   const cols = (resultState.value.columns || []).map(c => c.prop)
   const next: Record<string, unknown> = { __rowStatus: 'inserted' as any }
   for (const k of cols) next[k] = null
@@ -923,7 +1171,7 @@ function onInsertRow() {
 }
 
 function onDuplicateRows(rows: Record<string, unknown>[]) {
-  if (!rows.length) return
+  if (!ensureWritableResult() || !rows.length) return
   const pkCols = new Set(resultState.value.primaryKeyColumns || [])
   const clones = rows.map(r => {
     const clone: Record<string, unknown> = { ...(r as any), __rowStatus: 'inserted' }
@@ -943,6 +1191,7 @@ function onDuplicateRows(rows: Record<string, unknown>[]) {
 }
 
 function onDeleteRows(rows: Record<string, unknown>[]) {
+  if (!ensureWritableResult()) return
   const tbl = resultState.value.tableName || tableName.value
   const pkCols = resultState.value.primaryKeyColumns || []
 
@@ -980,6 +1229,7 @@ async function onCommitChanges(payload: {
   inserts: Record<string, unknown>[]
   deletes: Record<string, unknown>[]
 }) {
+  if (!ensureWritableResult()) return
   committing.value = true
   try {
   const { updates, inserts, deletes } = payload
@@ -1107,6 +1357,7 @@ function onImportResult(payload: {
   columns: Array<{ prop: string; label: string; width?: number; minWidth?: number }>
   rows: Record<string, unknown>[]
 }) {
+  if (!ensureWritableResult()) return
   const markedRows = payload.rows.map(r => ({ ...r, __rowStatus: 'inserted' }))
   injectVirtualPk(markedRows as RowData[])
   resultState.value = {

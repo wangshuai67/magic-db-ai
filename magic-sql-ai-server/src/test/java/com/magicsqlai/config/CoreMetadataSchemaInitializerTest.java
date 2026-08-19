@@ -26,6 +26,17 @@ class CoreMetadataSchemaInitializerTest {
         JdbcTemplate jdbc = new JdbcTemplate(dataSource);
         jdbc.execute("CREATE TABLE data_source (id BIGINT PRIMARY KEY, name VARCHAR(100) NOT NULL)");
         jdbc.update("INSERT INTO data_source (id, name) VALUES (?, ?)", 99L, "keep-me");
+        jdbc.execute("""
+                CREATE TABLE driver_download_task (
+                    task_id VARCHAR(64) PRIMARY KEY,
+                    driver_key VARCHAR(200) NOT NULL,
+                    library_id BIGINT,
+                    status VARCHAR(32) NOT NULL,
+                    message TEXT
+                )
+                """);
+        jdbc.update("INSERT INTO driver_download_task(task_id, driver_key, status, message) VALUES (?, ?, ?, ?)",
+                "legacy-task", "iotdb", "FAILED", "keep-legacy-task");
 
         CoreMetadataSchemaInitializer initializer = new CoreMetadataSchemaInitializer(dataSource);
         initializer.initialize();
@@ -35,12 +46,24 @@ class CoreMetadataSchemaInitializerTest {
                 "SELECT name FROM data_source WHERE id = 99", String.class)).isEqualTo("keep-me");
         assertThat(jdbc.queryForObject(
                 "SELECT COUNT(*) FROM data_source WHERE id = 99", Integer.class)).isEqualTo(1);
+        assertThat(jdbc.queryForObject(
+                "SELECT message FROM driver_download_task WHERE task_id = 'legacy-task'", String.class))
+                .isEqualTo("keep-legacy-task");
+        assertThat(jdbc.queryForList("""
+                SELECT column_name FROM information_schema.columns
+                WHERE table_name = 'DRIVER_DOWNLOAD_TASK'
+                """, String.class)).contains(
+                "REGISTRY_REVISION", "ARTIFACT_SET_ID", "INSTALL_KEY", "ARTIFACT_FINGERPRINT",
+                "ACTIVE_INSTALL_KEY", "SOURCE_ATTEMPT_HISTORY", "ACTUAL_SOURCE", "VERIFICATION_STATUS",
+                "EXPECTED_SHA256", "ACTUAL_SHA256", "FAILURE_CODE", "SPEED_BYTES_PER_SECOND",
+                "RECOVERABLE", "RETRY_OF_TASK_ID");
 
         for (String table : UPGRADE_TABLES) {
             assertThat(tableExists(jdbc, table)).as("table %s must exist", table).isTrue();
         }
         assertThat(indexExists(jdbc, "UK_DRIVER_DESCRIPTOR_KEY")).isTrue();
         assertThat(indexExists(jdbc, "IDX_AI_CHAT_SESSION")).isTrue();
+        assertThat(indexExists(jdbc, "UK_DRIVER_DOWNLOAD_TASK_ACTIVE_INSTALL")).isTrue();
     }
 
     @Test

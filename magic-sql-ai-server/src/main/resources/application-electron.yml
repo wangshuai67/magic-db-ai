@@ -16,7 +16,7 @@ spring:
   servlet:
     multipart:
       max-file-size: ${SPRING_SERVLET_MULTIPART_MAX_FILE_SIZE:64MB}
-      max-request-size: ${SPRING_SERVLET_MULTIPART_MAX_REQUEST_SIZE:64MB}
+      max-request-size: ${SPRING_SERVLET_MULTIPART_MAX_REQUEST_SIZE:66MB}
 
   datasource:
     # Electron 主进程显式传入外置数据目录；手动启动且未配置时仍兼容 ./data。

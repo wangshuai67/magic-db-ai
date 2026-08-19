@@ -6,6 +6,8 @@ import lombok.Data;
 import lombok.NoArgsConstructor;
 
 import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Map;
 
 @Data
 @Builder
@@ -28,6 +30,20 @@ public class DriverDownloadTaskVO {
     private String message;
     private String errorMessage;
     private String resultReference;
+    private Integer registryRevision;
+    private String artifactSetId;
+    private String installKey;
+    private String artifactFingerprint;
+    private String activeInstallKey;
+    private List<Map<String, Object>> sourceAttemptHistory;
+    private String actualSource;
+    private String verificationStatus;
+    private Map<String, String> expectedSha256;
+    private Map<String, String> actualSha256;
+    private String failureCode;
+    private Long speedBytesPerSecond;
+    private Boolean recoverable;
+    private String retryOfTaskId;
     private Boolean cancelable;
     private LocalDateTime createTime;
     private LocalDateTime startTime;

@@ -591,6 +591,29 @@ class SqlExecutionRegistryTest {
     }
 
     @Test
+    @DisplayName("按数据源汇总只返回计数，不暴露 executionId、库名或 SQL")
+    void summarizesActiveExecutionsByDataSourceWithoutSensitiveText() {
+        SqlExecutionRegistry registry = new SqlExecutionRegistry();
+        SqlExecutionRegistry.Registration first = registry.register("secret-exec-1", 10L, "private_database");
+        SqlExecutionRegistry.Registration second = registry.register("secret-exec-2", 10L, "private_database");
+        SqlExecutionRegistry.Registration ignored = registry.register("secret-exec-3", 20L, "other_database");
+
+        SqlExecutionRegistry.ActiveExecutionSummary summary =
+                registry.summarizeByDataSourceIds(List.of(10L, 30L));
+
+        assertThat(summary.total()).isEqualTo(2);
+        assertThat(summary.countFor(10L)).isEqualTo(2);
+        assertThat(summary.countFor(30L)).isZero();
+        assertThat(summary.toString())
+                .doesNotContain("secret-exec")
+                .doesNotContain("private_database")
+                .doesNotContain("SELECT");
+        first.close();
+        second.close();
+        ignored.close();
+    }
+
+    @Test
     @DisplayName("单条语句 cancel 抛异常不阻断 shutdown 取消其余语句")
     void shutdownContinuesAfterFailure() {
         SqlExecutionRegistry registry = new SqlExecutionRegistry();

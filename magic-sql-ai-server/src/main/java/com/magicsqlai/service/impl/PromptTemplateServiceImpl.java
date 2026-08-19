@@ -436,7 +436,8 @@ public class PromptTemplateServiceImpl implements PromptTemplateService {
         if (dbType == null) return false;
         String upper = dbType.toUpperCase();
         return upper.contains("MYSQL") || upper.contains("MARIADB") || upper.contains("DORIS")
-                || upper.contains("STARROCKS") || upper.contains("OCEANBASE") || upper.contains("TIDB");
+                || upper.contains("STARROCKS") || upper.contains("OCEANBASE") || upper.contains("TIDB")
+                || upper.contains("PERCONA") || upper.contains("MATRIXONE") || upper.contains("GREPTIMEDB");
     }
 
     private boolean isPostgreSQLFamily(String dbType) {
@@ -444,13 +445,17 @@ public class PromptTemplateServiceImpl implements PromptTemplateService {
         String upper = dbType.toUpperCase();
         return upper.contains("POSTGRESQL") || upper.contains("POSTGRES") || upper.contains("OPENGAUSS")
                 || upper.contains("GAUSSDB") || upper.contains("KINGBASE") || upper.contains("SUNDB")
-                || upper.contains("COCKROACHDB") || upper.contains("REDSHIFT") || upper.contains("DUCKDB");
+                || upper.contains("COCKROACHDB") || upper.contains("REDSHIFT") || upper.contains("DUCKDB")
+                || upper.contains("TIMESCALEDB") || upper.equals("EDB") || upper.contains("NEON")
+                || upper.contains("SUPABASE") || upper.contains("RISINGWAVE") || upper.contains("MATERIALIZE")
+                || upper.contains("CRATEDB");
     }
 
     private boolean isSQLServer(String dbType) {
         if (dbType == null) return false;
         String upper = dbType.toUpperCase();
-        return upper.contains("SQLSERVER") || upper.contains("SQL SERVER");
+        return upper.contains("SQLSERVER") || upper.contains("SQL SERVER")
+                || upper.contains("AZURE_SQL") || upper.contains("AZURE_SYNAPSE") || upper.contains("BABELFISH");
     }
 
     private boolean isOracleFamily(String dbType) {

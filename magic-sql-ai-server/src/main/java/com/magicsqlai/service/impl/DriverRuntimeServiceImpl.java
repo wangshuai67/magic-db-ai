@@ -4,6 +4,13 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.magicsqlai.common.BusinessException;
+import com.magicsqlai.driver.DriverKeyPolicy;
+import com.magicsqlai.driver.registry.ArtifactSet;
+import com.magicsqlai.driver.registry.DriverRegistryService;
+import com.magicsqlai.driver.resolver.DriverTelemetrySanitizer;
+import com.magicsqlai.driver.resolver.MavenDriverResolver;
+import com.magicsqlai.driver.validation.DriverArtifactVerifier;
+import com.magicsqlai.dto.DriverDownloadTelemetry;
 import com.magicsqlai.entity.DriverDescriptor;
 import com.magicsqlai.entity.DriverLibrary;
 import com.magicsqlai.mapper.DriverDescriptorMapper;
@@ -11,74 +18,77 @@ import com.magicsqlai.mapper.DriverLibraryMapper;
 import com.magicsqlai.service.DriverDownloadTaskProgressListener;
 import com.magicsqlai.service.DriverRuntimeService;
 import com.magicsqlai.vo.DriverFileInfoVO;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.multipart.MultipartFile;
-import org.w3c.dom.Document;
-import org.w3c.dom.Element;
-import org.w3c.dom.Node;
-import org.w3c.dom.NodeList;
 
-import javax.xml.parsers.DocumentBuilderFactory;
 import java.io.InputStream;
-import java.io.OutputStream;
-import java.net.URI;
 import java.net.URL;
 import java.net.URLClassLoader;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
-import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.sql.Driver;
-import java.time.Duration;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.ServiceLoader;
-import java.util.Set;
 import java.util.concurrent.CancellationException;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.concurrent.locks.ReentrantLock;
 import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
 import java.util.regex.Pattern;
 
 @Slf4j
 @Service
-@RequiredArgsConstructor
 public class DriverRuntimeServiceImpl implements DriverRuntimeService {
 
     private static final TypeReference<List<DriverFileInfoVO>> FILE_LIST = new TypeReference<>() {};
     private static final Pattern SAFE_FILE = Pattern.compile("[^a-zA-Z0-9._-]+");
-    private static final int MAX_DEPENDENCY_DEPTH = 2;
 
     private final DriverDescriptorMapper descriptorMapper;
     private final DriverLibraryMapper libraryMapper;
     private final ObjectMapper objectMapper;
-    private final HttpClient httpClient = HttpClient.newBuilder()
-            .connectTimeout(Duration.ofSeconds(20))
-            .followRedirects(HttpClient.Redirect.NORMAL)
-            .build();
-    private final Map<String, URLClassLoader> loaderCache = new ConcurrentHashMap<>();
-    private final Map<Path, ReentrantLock> downloadLocks = new ConcurrentHashMap<>();
+    private final DriverRegistryService driverRegistryService;
+    private final MavenDriverResolver mavenDriverResolver;
+    private final DriverArtifactVerifier driverArtifactVerifier;
+    private final DriverLifecycleCoordinator lifecycleCoordinator;
+    private final DriverClassLoaderRegistry classLoaderRegistry;
+    private final TransactionTemplate transactionTemplate;
+
+    public DriverRuntimeServiceImpl(
+            DriverDescriptorMapper descriptorMapper,
+            DriverLibraryMapper libraryMapper,
+            ObjectMapper objectMapper,
+            DriverRegistryService driverRegistryService,
+            MavenDriverResolver mavenDriverResolver,
+            DriverArtifactVerifier driverArtifactVerifier,
+            DriverLifecycleCoordinator lifecycleCoordinator,
+            DriverClassLoaderRegistry classLoaderRegistry,
+            PlatformTransactionManager transactionManager) {
+        this.descriptorMapper = descriptorMapper;
+        this.libraryMapper = libraryMapper;
+        this.objectMapper = objectMapper;
+        this.driverRegistryService = driverRegistryService;
+        this.mavenDriverResolver = mavenDriverResolver;
+        this.driverArtifactVerifier = driverArtifactVerifier;
+        this.lifecycleCoordinator = lifecycleCoordinator;
+        this.classLoaderRegistry = classLoaderRegistry;
+        this.transactionTemplate = new TransactionTemplate(transactionManager);
+    }
 
     @Value("${app.drivers.dir:./drivers}")
     private String driversDir;
-
-    @Value("${app.drivers.maven-repositories:https://repo1.maven.org/maven2,https://maven.aliyun.com/repository/public}")
-    private String mavenRepositories;
 
     @Override
     public DriverLibrary installLibrary(DriverDescriptor descriptor, DriverLibrary library) {
@@ -88,18 +98,25 @@ public class DriverRuntimeServiceImpl implements DriverRuntimeService {
         if ("installed".equals(library.getStatus()) && hasUsablePath(library)) {
             return library;
         }
-        if (hasMavenCoords(library)) {
-            installMavenLibrary(descriptor, library);
-            library.setType("maven");
-        } else if ("jar".equalsIgnoreCase(library.getType())) {
-            installJarLibrary(descriptor, library);
-        } else {
-            installMavenLibrary(descriptor, library);
+        LibraryState before = LibraryState.capture(library);
+        List<Path> existingPaths = libraryPaths(library);
+        AtomicBoolean completionAware = new AtomicBoolean();
+        PreparedMavenLibrary prepared = null;
+        try {
+            if (hasMavenCoords(library) || !"jar".equalsIgnoreCase(library.getType())) {
+                prepared = prepareMavenLibrary(descriptor, library, null, new AtomicLong());
+            }
+            return commitInstall(descriptor, library, prepared, before, existingPaths, completionAware);
+        } catch (RuntimeException | Error error) {
+            if (completionAware.get()) {
+                cleanupStaging(prepared);
+            } else {
+                cleanupPrepared(prepared);
+                cleanupNewLibraryFiles(existingPaths, library);
+                before.restore(library);
+            }
+            throw error;
         }
-        library.setStatus("installed");
-        libraryMapper.updateById(library);
-        invalidate(descriptor.getDriverKey());
-        return library;
     }
 
     @Override
@@ -112,31 +129,69 @@ public class DriverRuntimeServiceImpl implements DriverRuntimeService {
             throw new IllegalArgumentException("Driver download task listener is required");
         }
 
-        AtomicLong downloadedBytes = new AtomicLong();
-        listener.onStage("RESOLVING", "正在解析驱动和 Maven 依赖", true, 0L, null);
-        checkTaskCanceled(listener);
+        LibraryState before = LibraryState.capture(library);
+        List<Path> existingPaths = libraryPaths(library);
+        AtomicBoolean completionAware = new AtomicBoolean();
+        PreparedMavenLibrary prepared = null;
+        try {
+            AtomicLong downloadedBytes = new AtomicLong();
+            listener.onStage("RESOLVING", "正在解析驱动和 Maven 依赖", true, 0L, null);
+            checkTaskCanceled(listener);
 
-        if ("installed".equals(library.getStatus()) && hasUsablePath(library)) {
-            listener.onStage("VERIFYING", "驱动文件已存在，正在校验可用性", true, 0L, null);
-        } else if (hasMavenCoords(library)) {
-            installMavenLibraryForTask(descriptor, library, listener, downloadedBytes);
-            library.setType("maven");
-        } else if ("jar".equalsIgnoreCase(library.getType())) {
-            listener.onStage("VERIFYING", "正在校验本地 JAR 文件", true, 0L, null);
-            installJarLibrary(descriptor, library);
-        } else {
-            installMavenLibraryForTask(descriptor, library, listener, downloadedBytes);
-            library.setType("maven");
+            if ("installed".equals(library.getStatus()) && hasUsablePath(library)) {
+                listener.onStage("VERIFYING", "驱动文件已存在，正在校验可用性", true, 0L, null);
+            } else if (hasMavenCoords(library) || !"jar".equalsIgnoreCase(library.getType())) {
+                prepared = prepareMavenLibrary(descriptor, library, listener, downloadedBytes);
+            } else {
+                listener.onStage("VERIFYING", "正在校验本地 JAR 文件", true, 0L, null);
+            }
+
+            checkTaskCanceled(listener);
+            listener.onStage("REGISTERING", "正在注册驱动并刷新运行时", false,
+                    downloadedBytes.get(), null);
+            return commitInstall(descriptor, library, prepared, before, existingPaths, completionAware);
+        } catch (RuntimeException | Error error) {
+            if (completionAware.get()) {
+                cleanupStaging(prepared);
+            } else {
+                cleanupPrepared(prepared);
+                cleanupNewLibraryFiles(existingPaths, library);
+                before.restore(library);
+            }
+            throw error;
         }
-
-        checkTaskCanceled(listener);
-        listener.onStage("REGISTERING", "正在注册驱动并刷新运行时", false,
-                downloadedBytes.get(), null);
-        library.setStatus("installed");
-        libraryMapper.updateById(library);
-        invalidate(descriptor.getDriverKey());
-        return library;
     }
+
+    private DriverLibrary commitInstall(
+            DriverDescriptor descriptor,
+            DriverLibrary library,
+            PreparedMavenLibrary prepared,
+            LibraryState before,
+            List<Path> existingPaths,
+            AtomicBoolean completionAware) {
+        return transactionTemplate.execute(status -> {
+            DriverLibrary installed = lifecycleCoordinator.execute(descriptor.getDriverKey(), () -> {
+                if (prepared != null) {
+                    publishMavenLibrary(library, prepared);
+                    library.setType("maven");
+                } else if ("jar".equalsIgnoreCase(library.getType())) {
+                    installJarLibrary(descriptor, library);
+                }
+                library.setStatus("installed");
+                completionAware.set(registerInstallRollbackCleanup(
+                        before, existingPaths, library));
+                if (libraryMapper.updateById(library) != 1) {
+                    throw new BusinessException("驱动库状态已变化，请刷新后重试");
+                }
+                return library;
+            });
+            if (!existingPaths.isEmpty()) {
+                deleteLibraryFilesAfterCommit(before.retiredLibrary());
+            }
+            return installed;
+        });
+    }
+
     @Override
     public DriverLibrary storeUploadedJar(DriverDescriptor descriptor, MultipartFile file, int sortOrder) {
         if (file == null || file.isEmpty()) {
@@ -146,30 +201,63 @@ public class DriverRuntimeServiceImpl implements DriverRuntimeService {
         if (!original.toLowerCase(Locale.ROOT).endsWith(".jar")) {
             throw new BusinessException("只支持上传 .jar 文件");
         }
+        Path staging = null;
+        Path target = null;
+        AtomicBoolean completionAware = new AtomicBoolean();
         try {
+            String filename = java.util.UUID.randomUUID() + "-" + safeFilename(original);
+            Path stagingDir = driverDir(descriptor.getDriverKey()).resolve(".staging").resolve("uploads");
             Path targetDir = driverDir(descriptor.getDriverKey()).resolve("uploads");
-            Files.createDirectories(targetDir);
-            String filename = System.currentTimeMillis() + "-" + safeFilename(original);
-            Path target = targetDir.resolve(filename);
+            Files.createDirectories(stagingDir);
+            staging = stagingDir.resolve(filename);
+            target = targetDir.resolve(filename);
             try (InputStream in = file.getInputStream()) {
-                Files.copy(in, target, StandardCopyOption.REPLACE_EXISTING);
+                Files.copy(in, staging, StandardCopyOption.REPLACE_EXISTING);
             }
-            DriverFileInfoVO info = fileInfo(target);
+            Path stagedPath = staging;
+            Path targetPath = target;
+            DriverFileInfoVO stagedInfo = fileInfo(stagedPath);
+            driverArtifactVerifier.verifyUploadedJar(
+                    stagedPath, descriptor.getDriverClass(), descriptor.getSampleUrl());
             DriverLibrary library = new DriverLibrary();
             library.setDriverId(descriptor.getId());
             library.setName(original);
             library.setType("jar");
             library.setVersion("");
-            library.setSize(info.getSize());
+            library.setSize(stagedInfo.getSize());
             library.setStatus("installed");
             library.setPath(target.toAbsolutePath().toString());
             library.setMavenCoords("");
-            library.setFiles(writeFiles(List.of(info)));
+            library.setFiles(writeFiles(List.of(stagedInfo)));
             library.setSortOrder(sortOrder);
-            libraryMapper.insert(library);
-            invalidate(descriptor.getDriverKey());
-            return library;
+            DriverLibrary stored = lifecycleCoordinator.execute(descriptor.getDriverKey(), () -> {
+                try {
+                    Files.createDirectories(targetPath.getParent());
+                } catch (Exception e) {
+                    throw new BusinessException("创建上传驱动目录失败: " + rootMessage(e), e);
+                }
+                moveFile(stagedPath, targetPath);
+                completionAware.set(registerCreatedFilesRollbackCleanup(List.of(targetPath)));
+                DriverFileInfoVO installedInfo = fileInfo(targetPath);
+                library.setSize(installedInfo.getSize());
+                library.setFiles(writeFiles(List.of(installedInfo)));
+                if (libraryMapper.insert(library) != 1) {
+                    throw new BusinessException("驱动库保存失败，请刷新后重试");
+                }
+                return library;
+            });
+            return stored;
+        } catch (BusinessException e) {
+            deleteFileQuietly(staging);
+            if (!completionAware.get()) {
+                deleteFileQuietly(target);
+            }
+            throw e;
         } catch (Exception e) {
+            deleteFileQuietly(staging);
+            if (!completionAware.get()) {
+                deleteFileQuietly(target);
+            }
             throw new BusinessException("上传 JAR 失败: " + rootMessage(e), e);
         }
     }
@@ -184,11 +272,16 @@ public class DriverRuntimeServiceImpl implements DriverRuntimeService {
         if (classAvailable(driverClass, Thread.currentThread().getContextClassLoader())) {
             return new ArrayList<>(classes.keySet());
         }
-        ClassLoader loader = buildClassLoader(descriptor.getDriverKey(), libraries);
+        URLClassLoader loader = buildClassLoader(descriptor.getDriverKey(), libraries);
         if (loader != null) {
-            classes.putAll(scanDriverClasses(loader, libraries));
-            if (classAvailable(driverClass, loader)) {
-                classes.put(driverClass, Boolean.TRUE);
+            try (loader) {
+                classes.putAll(scanDriverClasses(loader, libraries));
+                if (classAvailable(driverClass, loader)) {
+                    classes.put(driverClass, Boolean.TRUE);
+                }
+            } catch (Exception e) {
+                log.debug("Failed to close temporary driver scanner for {}: {}",
+                        descriptor.getDriverKey(), e.getMessage());
             }
         }
         fallbackClasses(driverClass).forEach(c -> classes.put(c, Boolean.TRUE));
@@ -202,6 +295,11 @@ public class DriverRuntimeServiceImpl implements DriverRuntimeService {
 
     @Override
     public ClassLoader getDriverClassLoader(String driverKey, String dbType, String driverClass) {
+        if (DriverKeyPolicy.isApplicationClasspathOnly(driverKey)
+                || ((driverKey == null || driverKey.isBlank())
+                && DriverKeyPolicy.isApplicationClasspathOnly(dbType))) {
+            return null;
+        }
         DriverDescriptor descriptor = null;
         String requestedKey = normalizeKey(driverKey);
         if (!requestedKey.isBlank()) {
@@ -233,7 +331,8 @@ public class DriverRuntimeServiceImpl implements DriverRuntimeService {
         }
         List<DriverLibrary> libraries = libraries(descriptor.getId());
         String resolvedDriverKey = descriptor.getDriverKey();
-        ClassLoader loader = loaderCache.computeIfAbsent(resolvedDriverKey, ignored -> buildClassLoader(resolvedDriverKey, libraries));
+        ClassLoader loader = classLoaderRegistry.getOrCreate(resolvedDriverKey,
+                () -> buildClassLoader(resolvedDriverKey, libraries));
         if (loader != null && classAvailable(driverClass, loader)) {
             return loader;
         }
@@ -242,23 +341,38 @@ public class DriverRuntimeServiceImpl implements DriverRuntimeService {
 
     @Override
     public void deleteLibraryFiles(DriverLibrary library) {
-        List<DriverFileInfoVO> files = readFiles(library);
-        Path root = rootDir().toAbsolutePath().normalize();
-        for (DriverFileInfoVO file : files) {
-            deleteIfUnderRoot(root, file.getPath());
+        java.util.Set<Path> referenced = remainingLibraryPaths(library);
+        for (Path path : libraryPaths(library)) {
+            if (!referenced.contains(path)) {
+                deleteFileQuietly(path);
+                deleteEmptyParents(path.getParent(), rootDir());
+            }
         }
-        deleteIfUnderRoot(root, library.getPath());
+    }
+
+    @Override
+    public void deleteLibraryFilesAfterCommit(DriverLibrary library) {
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            deleteLibraryFiles(library);
+            return;
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                try {
+                    deleteLibraryFiles(library);
+                } catch (RuntimeException error) {
+                    log.warn("Failed to retire committed driver generation: {}", error.getMessage());
+                }
+            }
+        });
     }
 
     @Override
     public void invalidate(String driverKey) {
-        URLClassLoader old = loaderCache.remove(driverKey);
-        if (old != null) {
-            try {
-                old.close();
-            } catch (Exception ignored) {
-            }
-        }
+        lifecycleCoordinator.execute(driverKey, () -> {
+            // Pool/cache and ClassLoader invalidation are owned by the coordinator.
+        });
     }
 
     @Override
@@ -273,173 +387,12 @@ public class DriverRuntimeServiceImpl implements DriverRuntimeService {
         }
     }
 
-    private void installMavenLibraryForTask(DriverDescriptor descriptor, DriverLibrary library,
-                                            DriverDownloadTaskProgressListener listener,
-                                            AtomicLong downloadedBytes) {
-        String coords = library.getMavenCoords();
-        if (coords == null || coords.isBlank()) {
-            throw new BusinessException("Maven 坐标不能为空");
-        }
-        try {
-            List<Path> jars = new ArrayList<>();
-            downloadArtifactForTask(coords.trim(), driverDir(descriptor.getDriverKey()).resolve("maven"),
-                    jars, new HashSet<>(), 0, listener, downloadedBytes);
-            if (jars.isEmpty()) {
-                throw new BusinessException("未下载到 JAR 文件");
-            }
-            checkTaskCanceled(listener);
-            listener.onStage("VERIFYING", "正在校验驱动文件完整性", true,
-                    downloadedBytes.get(), null);
-            List<DriverFileInfoVO> files = jars.stream().map(this::fileInfo).toList();
-            library.setPath(jars.get(0).toAbsolutePath().toString());
-            library.setSize(formatSize(jars.stream().mapToLong(this::fileSize).sum()));
-            library.setFiles(writeFiles(files));
-        } catch (CancellationException e) {
-            throw e;
-        } catch (BusinessException e) {
-            throw e;
-        } catch (Exception e) {
-            throw new BusinessException("下载 Maven 驱动失败: " + rootMessage(e), e);
-        }
-    }
-
-    private void downloadArtifactForTask(String coords, Path baseDir, List<Path> jars, Set<String> seen,
-                                         int depth, DriverDownloadTaskProgressListener listener,
-                                         AtomicLong downloadedBytes) throws Exception {
-        checkTaskCanceled(listener);
-        if (depth > MAX_DEPENDENCY_DEPTH || !seen.add(coords)) {
-            return;
-        }
-        MavenCoord coord = MavenCoord.parse(coords);
-        Path artifactDir = baseDir.resolve(coord.groupId.replace('.', '/')).resolve(coord.artifactId).resolve(coord.version);
-        Files.createDirectories(artifactDir);
-        Path jar = artifactDir.resolve(coord.fileName("jar"));
-        downloadIfMissingForTask(coord.path("jar"), jar, listener, downloadedBytes);
-        jars.add(jar);
-
-        Path pom = artifactDir.resolve(coord.artifactId + "-" + coord.version + ".pom");
-        try {
-            downloadIfMissingForTask(coord.path("pom"), pom, listener, downloadedBytes);
-            for (String dependency : parseDependencies(pom, coord, baseDir)) {
-                downloadArtifactForTask(dependency, baseDir, jars, seen, depth + 1, listener, downloadedBytes);
-            }
-        } catch (CancellationException e) {
-            throw e;
-        } catch (Exception e) {
-            String warning = "可选依赖解析失败 " + coords + ": " + rootMessage(e);
-            listener.onWarning(warning);
-            log.warn("{}", warning);
-        }
-    }
-
-    private void downloadIfMissingForTask(String artifactPath, Path target,
-                                          DriverDownloadTaskProgressListener listener,
-                                          AtomicLong downloadedBytes) throws Exception {
-        Path normalizedTarget = target.toAbsolutePath().normalize();
-        ReentrantLock lock = downloadLocks.computeIfAbsent(normalizedTarget, ignored -> new ReentrantLock());
-        try {
-            lock.lockInterruptibly();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new CancellationException("驱动下载已取消");
-        }
-        try {
-            checkTaskCanceled(listener);
-            if (Files.isRegularFile(normalizedTarget) && Files.size(normalizedTarget) > 0) {
-                return;
-            }
-            Files.createDirectories(normalizedTarget.getParent());
-            Path part = normalizedTarget.resolveSibling(normalizedTarget.getFileName() + ".part");
-            Files.deleteIfExists(part);
-            Exception last = null;
-            for (String repo : repositories()) {
-                checkTaskCanceled(listener);
-                URI uri = URI.create(repo.replaceAll("/+$", "") + "/" + artifactPath);
-                listener.onStage("DOWNLOADING", "正在下载 " + normalizedTarget.getFileName(), true,
-                        downloadedBytes.get(), null);
-                try {
-                    HttpRequest request = HttpRequest.newBuilder(uri)
-                            .timeout(Duration.ofSeconds(60))
-                            .GET()
-                            .build();
-                    HttpResponse<InputStream> response = httpClient.send(request, HttpResponse.BodyHandlers.ofInputStream());
-                    if (response.statusCode() < 200 || response.statusCode() >= 300) {
-                        response.body().close();
-                        last = new IllegalStateException("HTTP " + response.statusCode() + " " + redactedUri(uri));
-                        Files.deleteIfExists(part);
-                        continue;
-                    }
-
-                    long lastReportedBytes = downloadedBytes.get();
-                    long lastReportedAt = System.nanoTime();
-                    try (InputStream input = response.body();
-                         OutputStream output = Files.newOutputStream(part,
-                                 StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE)) {
-                        byte[] buffer = new byte[64 * 1024];
-                        int read;
-                        while ((read = input.read(buffer)) >= 0) {
-                            checkTaskCanceled(listener);
-                            if (read == 0) {
-                                continue;
-                            }
-                            output.write(buffer, 0, read);
-                            long currentBytes = downloadedBytes.addAndGet(read);
-                            long now = System.nanoTime();
-                            if (currentBytes - lastReportedBytes >= 1024 * 1024
-                                    || now - lastReportedAt >= TimeUnit.SECONDS.toNanos(1)) {
-                                listener.onStage("DOWNLOADING", "正在下载 " + normalizedTarget.getFileName(), true,
-                                        currentBytes, null);
-                                lastReportedBytes = currentBytes;
-                                lastReportedAt = now;
-                            }
-                        }
-                    }
-                    checkTaskCanceled(listener);
-                    if (!Files.isRegularFile(part) || Files.size(part) <= 0) {
-                        throw new IllegalStateException("下载结果为空: " + normalizedTarget.getFileName());
-                    }
-                    moveAtomically(part, normalizedTarget);
-                    return;
-                } catch (CancellationException e) {
-                    Files.deleteIfExists(part);
-                    throw e;
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    Files.deleteIfExists(part);
-                    throw new CancellationException("驱动下载已取消");
-                } catch (Exception e) {
-                    last = e;
-                    Files.deleteIfExists(part);
-                }
-            }
-            throw last == null ? new IllegalStateException("下载失败: " + artifactPath) : last;
-        } finally {
-            lock.unlock();
-        }
-    }
-
-    private void moveAtomically(Path part, Path target) throws Exception {
-        try {
-            Files.move(part, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-        } catch (AtomicMoveNotSupportedException e) {
-            Files.move(part, target, StandardCopyOption.REPLACE_EXISTING);
-        }
-    }
-
     private void checkTaskCanceled(DriverDownloadTaskProgressListener listener) {
         if (listener.isCancellationRequested() || Thread.currentThread().isInterrupted()) {
             throw new CancellationException("驱动下载已取消");
         }
     }
 
-    private String redactedUri(URI uri) {
-        if (uri.getHost() == null) {
-            return uri.getScheme() + "://***" + (uri.getPath() == null ? "" : uri.getPath());
-        }
-        int port = uri.getPort();
-        return uri.getScheme() + "://" + uri.getHost() + (port > 0 ? ":" + port : "")
-                + (uri.getPath() == null ? "" : uri.getPath());
-    }
     private void installJarLibrary(DriverDescriptor descriptor, DriverLibrary library) {
         if (library.getPath() == null || library.getPath().isBlank()) {
             throw new BusinessException("JAR 库需要先上传文件");
@@ -453,103 +406,475 @@ public class DriverRuntimeServiceImpl implements DriverRuntimeService {
         library.setFiles(writeFiles(List.of(info)));
     }
 
-    private void installMavenLibrary(DriverDescriptor descriptor, DriverLibrary library) {
+    private PreparedMavenLibrary prepareMavenLibrary(
+            DriverDescriptor descriptor,
+            DriverLibrary library,
+            DriverDownloadTaskProgressListener listener,
+            AtomicLong downloadedBytes) {
+        String coords = requireMavenCoordinates(library);
+        var curated = driverRegistryService.findCurated(descriptor.getDriverKey(), coords);
+        if (curated.isPresent()) {
+            return prepareCuratedMavenLibrary(descriptor, curated.get(), listener, downloadedBytes);
+        }
+        return prepareReleaseMavenLibrary(descriptor, coords, listener, downloadedBytes);
+    }
+
+    private String requireMavenCoordinates(DriverLibrary library) {
         String coords = library.getMavenCoords();
         if (coords == null || coords.isBlank()) {
             throw new BusinessException("Maven 坐标不能为空");
         }
+        return coords.trim();
+    }
+
+    private PreparedMavenLibrary prepareCuratedMavenLibrary(
+            DriverDescriptor descriptor,
+            DriverRegistryService.CuratedSelection selection,
+            DriverDownloadTaskProgressListener listener,
+            AtomicLong downloadedBytes) {
+        Path staging = driverDir(descriptor.getDriverKey()).resolve(".staging")
+                .resolve(selection.artifactSet().id() + "-" + java.util.UUID.randomUUID());
+        Path terminal = driverDir(descriptor.getDriverKey()).resolve("maven")
+                .resolve(selection.artifactSet().id() + "-" + java.util.UUID.randomUUID());
         try {
-            List<Path> jars = new ArrayList<>();
-            downloadArtifact(coords.trim(), driverDir(descriptor.getDriverKey()).resolve("maven"), jars, new HashSet<>(), 0);
-            if (jars.isEmpty()) {
-                throw new BusinessException("未下载到 JAR 文件");
+            MavenDriverResolver.ResolutionResult resolved = mavenDriverResolver.resolve(
+                    selection.artifactSet(), staging, listener);
+            if (resolved.transferredBytes() != null) {
+                downloadedBytes.set(resolved.transferredBytes());
             }
-            List<DriverFileInfoVO> files = jars.stream().map(this::fileInfo).toList();
-            library.setPath(jars.get(0).toAbsolutePath().toString());
-            library.setSize(formatSize(jars.stream().mapToLong(this::fileSize).sum()));
-            library.setFiles(writeFiles(files));
+            if (listener != null) {
+                checkTaskCanceled(listener);
+                listener.onStage("VERIFYING", "正在校验驱动文件完整性", true,
+                        downloadedBytes.get(), null);
+                listener.onTelemetry(verificationTelemetry(selection.artifactSet(), resolved,
+                        DriverDownloadTelemetry.VerificationStatus.IN_PROGRESS, "正在校验驱动文件完整性"));
+            }
+            try {
+                driverArtifactVerifier.verify(selection.artifactSet(), resolved.artifacts(), resolved.rootArtifact(),
+                        selection.driver().driverClass(), selection.driver().sampleUrl());
+            } catch (Exception verificationError) {
+                if (listener != null) {
+                    listener.onTelemetry(verificationTelemetry(selection.artifactSet(), resolved,
+                            DriverDownloadTelemetry.VerificationStatus.FAILED,
+                            DriverTelemetrySanitizer.safeMessage(rootMessage(verificationError))));
+                }
+                throw verificationError;
+            }
+            if (listener != null) {
+                listener.onTelemetry(verificationTelemetry(selection.artifactSet(), resolved,
+                        DriverDownloadTelemetry.VerificationStatus.PASSED, "驱动文件校验通过"));
+                checkTaskCanceled(listener);
+            }
+            return new PreparedMavenLibrary(staging, terminal, resolved);
+        } catch (CancellationException e) {
+            deleteDirectory(staging);
+            throw e;
         } catch (BusinessException e) {
+            deleteDirectory(staging);
             throw e;
         } catch (Exception e) {
-            throw new BusinessException("下载 Maven 驱动失败: " + rootMessage(e), e);
+            deleteDirectory(staging);
+            throw new BusinessException("下载 Maven 驱动失败: "
+                    + DriverTelemetrySanitizer.safeMessage(rootMessage(e)), e);
         }
     }
 
-    private void downloadArtifact(String coords, Path baseDir, List<Path> jars, Set<String> seen, int depth) throws Exception {
-        if (depth > MAX_DEPENDENCY_DEPTH || !seen.add(coords)) {
-            return;
-        }
-        MavenCoord coord = MavenCoord.parse(coords);
-        Path artifactDir = baseDir.resolve(coord.groupId.replace('.', '/')).resolve(coord.artifactId).resolve(coord.version);
-        Files.createDirectories(artifactDir);
-        Path jar = artifactDir.resolve(coord.fileName("jar"));
-        downloadIfMissing(coord.path("jar"), jar);
-        jars.add(jar);
-
-        Path pom = artifactDir.resolve(coord.artifactId + "-" + coord.version + ".pom");
+    private PreparedMavenLibrary prepareReleaseMavenLibrary(
+            DriverDescriptor descriptor,
+            String coordinates,
+            DriverDownloadTaskProgressListener listener,
+            AtomicLong downloadedBytes) {
+        Path staging = driverDir(descriptor.getDriverKey()).resolve(".staging")
+                .resolve("release-" + java.util.UUID.randomUUID());
+        Path terminal = driverDir(descriptor.getDriverKey()).resolve("maven")
+                .resolve("release-" + java.util.UUID.randomUUID());
         try {
-            downloadIfMissing(coord.path("pom"), pom);
-            for (String dependency : parseDependencies(pom, coord, baseDir)) {
-                downloadArtifact(dependency, baseDir, jars, seen, depth + 1);
+            MavenDriverResolver.ResolutionResult resolved = mavenDriverResolver.resolveRelease(
+                    coordinates, staging, listener);
+            if (resolved.transferredBytes() != null) {
+                downloadedBytes.set(resolved.transferredBytes());
             }
+            if (listener != null) {
+                checkTaskCanceled(listener);
+                listener.onStage("VERIFYING", "正在校验驱动文件和依赖", true,
+                        downloadedBytes.get(), null);
+                listener.onTelemetry(releaseVerificationTelemetry(resolved,
+                        DriverDownloadTelemetry.VerificationStatus.IN_PROGRESS,
+                        "正在校验驱动文件和依赖"));
+            }
+            try {
+                driverArtifactVerifier.verifyRelease(resolved.artifacts(), resolved.rootArtifact(),
+                        descriptor.getDriverClass(), descriptor.getSampleUrl());
+            } catch (Exception verificationError) {
+                if (listener != null) {
+                    listener.onTelemetry(releaseVerificationTelemetry(resolved,
+                            DriverDownloadTelemetry.VerificationStatus.FAILED,
+                            DriverTelemetrySanitizer.safeMessage(rootMessage(verificationError))));
+                }
+                throw verificationError;
+            }
+            if (listener != null) {
+                listener.onTelemetry(releaseVerificationTelemetry(resolved,
+                        DriverDownloadTelemetry.VerificationStatus.PASSED,
+                        "驱动文件校验通过"));
+                checkTaskCanceled(listener);
+            }
+            return new PreparedMavenLibrary(staging, terminal, resolved);
+        } catch (CancellationException e) {
+            deleteDirectory(staging);
+            throw e;
+        } catch (BusinessException e) {
+            deleteDirectory(staging);
+            throw e;
         } catch (Exception e) {
-            log.warn("Failed to resolve Maven dependencies for {}: {}", coords, e.getMessage());
+            deleteDirectory(staging);
+            throw new BusinessException("下载 Maven 驱动失败: "
+                    + DriverTelemetrySanitizer.safeMessage(rootMessage(e)), e);
         }
     }
 
-    private void downloadIfMissing(String artifactPath, Path target) throws Exception {
-        if (Files.isRegularFile(target) && Files.size(target) > 0) {
+    private void publishMavenLibrary(DriverLibrary library, PreparedMavenLibrary prepared) {
+        try {
+            Files.createDirectories(prepared.terminal().getParent());
+            publishDirectory(prepared.staging(), prepared.terminal());
+            assignInstalledFiles(library, prepared.staging(), prepared.terminal(), prepared.resolved());
+        } catch (Exception e) {
+            cleanupPrepared(prepared);
+            throw new BusinessException("发布 Maven 驱动失败: "
+                    + DriverTelemetrySanitizer.safeMessage(rootMessage(e)), e);
+        }
+    }
+
+    /**
+     * Publish the verified staging tree without making Windows file-handle timing part of the
+     * install contract. The fast path remains one atomic directory move. Some JDBC drivers keep a
+     * jar handle alive briefly after verification (observed with Trino and Snowflake); Windows then
+     * rejects moving the directory even though the same file is readable. Copying the immutable,
+     * hash-verified tree to a unique terminal generation is safe and lets registration complete.
+     */
+    private void publishDirectory(Path source, Path target) throws Exception {
+        try {
+            moveDirectory(source, target);
+            return;
+        } catch (Exception moveError) {
+            log.warn("Atomic driver directory publish failed; falling back to verified copy: {}",
+                    DriverTelemetrySanitizer.safeMessage(rootMessage(moveError)));
+            try {
+                copyDirectory(source, target);
+                // Best effort: a verifier-held Windows handle may delay removal. Staging is never
+                // exposed as an installed path and the next cleanup pass can remove any residue.
+                deleteDirectory(source);
+            } catch (Exception copyError) {
+                deleteDirectory(target);
+                copyError.addSuppressed(moveError);
+                throw copyError;
+            }
+        }
+    }
+
+    private void copyDirectory(Path source, Path target) throws Exception {
+        if (Files.exists(target)) {
+            throw new java.nio.file.FileAlreadyExistsException(target.toString());
+        }
+        try (var walk = Files.walk(source)) {
+            for (Path current : walk.toList()) {
+                Path destination = target.resolve(source.relativize(current));
+                if (Files.isDirectory(current)) {
+                    Files.createDirectories(destination);
+                } else {
+                    Files.createDirectories(destination.getParent());
+                    Files.copy(current, destination, StandardCopyOption.REPLACE_EXISTING,
+                            StandardCopyOption.COPY_ATTRIBUTES);
+                }
+            }
+        }
+    }
+
+    private void cleanupPrepared(PreparedMavenLibrary prepared) {
+        if (prepared == null) {
             return;
         }
-        Files.createDirectories(target.getParent());
-        Exception last = null;
-        for (String repo : repositories()) {
-            URI uri = URI.create(repo.replaceAll("/+$", "") + "/" + artifactPath);
-            try {
-                HttpRequest request = HttpRequest.newBuilder(uri)
-                        .timeout(Duration.ofSeconds(60))
-                        .GET()
-                        .build();
-                HttpResponse<Path> response = httpClient.send(request, HttpResponse.BodyHandlers.ofFile(target));
-                if (response.statusCode() >= 200 && response.statusCode() < 300 && Files.size(target) > 0) {
-                    return;
-                }
-                last = new IllegalStateException("HTTP " + response.statusCode() + " " + uri);
-                Files.deleteIfExists(target);
-            } catch (Exception e) {
-                last = e;
-                Files.deleteIfExists(target);
-            }
-        }
-        throw last == null ? new IllegalStateException("下载失败: " + artifactPath) : last;
+        cleanupStaging(prepared);
+        deleteDirectory(prepared.terminal());
     }
 
-    private List<String> parseDependencies(Path pom, MavenCoord owner, Path baseDir) throws Exception {
-        MavenModel model = parseMavenModel(pom, owner, baseDir);
-        DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
-        factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
-        Document document = factory.newDocumentBuilder().parse(pom.toFile());
-        NodeList nodes = document.getElementsByTagName("dependency");
-        List<String> dependencies = new ArrayList<>();
-        for (int i = 0; i < nodes.getLength(); i++) {
-            Node node = nodes.item(i);
-            if (!(node instanceof Element element)) continue;
-            String scope = childText(element, "scope");
-            String optional = childText(element, "optional");
-            if ("test".equals(scope) || "provided".equals(scope) || "system".equals(scope) || "true".equals(optional)) {
+    private void cleanupStaging(PreparedMavenLibrary prepared) {
+        if (prepared != null) {
+            deleteDirectory(prepared.staging());
+        }
+    }
+
+    private void assignInstalledFiles(DriverLibrary library, Path staging, Path terminal,
+                                      MavenDriverResolver.ResolutionResult resolved) {
+        Path root = terminal.resolve(staging.relativize(resolved.rootArtifact()));
+        List<Path> installedFiles = resolved.artifacts().stream()
+                .map(item -> terminal.resolve(staging.relativize(item.path())))
+                .toList();
+        List<DriverFileInfoVO> files = installedFiles.stream().map(this::fileInfo).toList();
+        library.setPath(root.toAbsolutePath().normalize().toString());
+        library.setSize(formatSize(installedFiles.stream().mapToLong(this::fileSize).sum()));
+        library.setFiles(writeFiles(files));
+    }
+
+    private DriverDownloadTelemetry releaseVerificationTelemetry(
+            MavenDriverResolver.ResolutionResult resolved,
+            DriverDownloadTelemetry.VerificationStatus status,
+            String message) {
+        return new DriverDownloadTelemetry(null, null, resolved.transferredBytes(),
+                repositoryAttempts(resolved), actualSource(resolved), actualSha256(resolved),
+                status, DriverTelemetrySanitizer.safeMessage(message));
+    }
+
+    private DriverDownloadTelemetry verificationTelemetry(
+            ArtifactSet lockedSet,
+            MavenDriverResolver.ResolutionResult resolved,
+            DriverDownloadTelemetry.VerificationStatus status,
+            String message) {
+        long expectedBytes = 0;
+        Map<String, String> expectedSha256 = new LinkedHashMap<>();
+        for (var artifact : lockedSet.artifacts()) {
+            expectedBytes = Math.addExact(expectedBytes, artifact.size());
+            expectedSha256.put(artifact.gavec().canonical(), artifact.sha256());
+        }
+        return new DriverDownloadTelemetry(expectedBytes, expectedSha256, resolved.transferredBytes(),
+                repositoryAttempts(resolved), actualSource(resolved), actualSha256(resolved),
+                status, DriverTelemetrySanitizer.safeMessage(message));
+    }
+
+    private Map<String, String> actualSha256(MavenDriverResolver.ResolutionResult resolved) {
+        Map<String, String> hashes = new LinkedHashMap<>();
+        resolved.artifacts().forEach(artifact ->
+                hashes.put(artifact.gavec().canonical(), artifact.sha256()));
+        return hashes;
+    }
+
+    private String actualSource(MavenDriverResolver.ResolutionResult resolved) {
+        return resolved.artifacts().stream()
+                .filter(artifact -> artifact.path().equals(resolved.rootArtifact()))
+                .map(MavenDriverResolver.ResolvedArtifact::source)
+                .map(this::safeTelemetrySource)
+                .findFirst()
+                .orElse(null);
+    }
+
+    private List<DriverDownloadTelemetry.RepositoryAttempt> repositoryAttempts(
+            MavenDriverResolver.ResolutionResult resolved) {
+        return resolved.attempts().stream()
+                .map(attempt -> new DriverDownloadTelemetry.RepositoryAttempt(
+                        attempt.repositoryId(), safeTelemetrySource(attempt.source()), attempt.category(), attempt.bytes(),
+                        attempt.success(), DriverTelemetrySanitizer.safeMessage(attempt.message())))
+                .toList();
+    }
+
+    private String safeTelemetrySource(String source) {
+        if (source == null || source.isBlank()) {
+            return source;
+        }
+        if (source.startsWith("https://") || source.startsWith("http://") || source.startsWith("file:")) {
+            return DriverTelemetrySanitizer.safeOrigin(source);
+        }
+        try {
+            if (Path.of(source).isAbsolute()) {
+                return "local-cache";
+            }
+        } catch (RuntimeException ignored) {
+            return "unknown";
+        }
+        return source.contains("/") || source.contains("\\") ? "unknown" : source;
+    }
+
+    private boolean registerInstallRollbackCleanup(LibraryState before,
+                                                   List<Path> existingPaths,
+                                                   DriverLibrary current) {
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            return false;
+        }
+        List<Path> createdPaths = newLibraryPaths(existingPaths, current);
+        if (createdPaths.isEmpty()) {
+            return false;
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public int getOrder() {
+                return LOWEST_PRECEDENCE - 100;
+            }
+
+            @Override
+            public void afterCompletion(int status) {
+                if (status == TransactionSynchronization.STATUS_ROLLED_BACK) {
+                    deleteCreatedFiles(createdPaths);
+                    before.restore(current);
+                }
+            }
+        });
+        return true;
+    }
+
+    private boolean registerCreatedFilesRollbackCleanup(List<Path> createdPaths) {
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            return false;
+        }
+        List<Path> safeCreatedPaths = createdPaths.stream()
+                .map(path -> normalizedFilePath(path == null ? null : path.toString()))
+                .filter(java.util.Objects::nonNull)
+                .distinct()
+                .toList();
+        if (safeCreatedPaths.isEmpty()) {
+            return false;
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public int getOrder() {
+                return LOWEST_PRECEDENCE - 100;
+            }
+
+            @Override
+            public void afterCompletion(int status) {
+                if (status == TransactionSynchronization.STATUS_ROLLED_BACK) {
+                    deleteCreatedFiles(safeCreatedPaths);
+                }
+            }
+        });
+        return true;
+    }
+
+    private void cleanupNewLibraryFiles(List<Path> existingPaths, DriverLibrary current) {
+        deleteCreatedFiles(newLibraryPaths(existingPaths, current));
+    }
+
+    private List<Path> newLibraryPaths(List<Path> existingPaths, DriverLibrary current) {
+        java.util.Set<Path> preserved = existingPaths == null
+                ? java.util.Set.of()
+                : java.util.Set.copyOf(existingPaths);
+        return libraryPaths(current).stream()
+                .filter(candidate -> !preserved.contains(candidate))
+                .toList();
+    }
+
+    private void deleteCreatedFiles(List<Path> paths) {
+        for (Path candidate : paths) {
+            deleteFileQuietly(candidate);
+            deleteEmptyParents(candidate.getParent(), rootDir());
+        }
+    }
+
+    private List<Path> libraryPaths(DriverLibrary library) {
+        LinkedHashMap<Path, Boolean> paths = new LinkedHashMap<>();
+        Path primary = normalizedFilePath(library == null ? null : library.getPath());
+        if (primary != null) {
+            paths.put(primary, Boolean.TRUE);
+        }
+        for (DriverFileInfoVO file : readFiles(library)) {
+            Path path = normalizedFilePath(file.getPath());
+            if (path != null) {
+                paths.put(path, Boolean.TRUE);
+            }
+        }
+        return List.copyOf(paths.keySet());
+    }
+
+    private java.util.Set<Path> remainingLibraryPaths(DriverLibrary removed) {
+        java.util.Set<Path> referenced = new java.util.HashSet<>();
+        List<DriverLibrary> libraries = libraryMapper.selectList(
+                new LambdaQueryWrapper<DriverLibrary>());
+        if (libraries == null) {
+            return referenced;
+        }
+        for (DriverLibrary library : libraries) {
+            if (sameLibrary(removed, library)) {
                 continue;
             }
-            String groupId = resolveProperty(childText(element, "groupId"), owner, model.properties);
-            String artifactId = resolveProperty(childText(element, "artifactId"), owner, model.properties);
-            String version = resolveProperty(childText(element, "version"), owner, model.properties);
-            if (version.isBlank() || version.contains("$")) {
-                version = model.dependencyManagement.getOrDefault(groupId + ":" + artifactId, "");
-            }
-            if (!groupId.isBlank() && !artifactId.isBlank() && !version.isBlank() && !version.contains("$")) {
-                dependencies.add(groupId + ":" + artifactId + ":" + version);
-            }
+            referenced.addAll(libraryPaths(library));
         }
-        return dependencies;
+        return referenced;
+    }
+
+    private boolean sameLibrary(DriverLibrary left, DriverLibrary right) {
+        return left != null && right != null && left.getId() != null
+                && left.getId().equals(right.getId());
+    }
+
+    private Path normalizedFilePath(String value) {
+        if (value == null || value.isBlank() || value.startsWith("classpath:")) {
+            return null;
+        }
+        try {
+            Path path = Path.of(value).toAbsolutePath().normalize();
+            return path.startsWith(rootDir()) ? path : null;
+        } catch (RuntimeException ignored) {
+            return null;
+        }
+    }
+
+    private void deleteFileQuietly(Path file) {
+        if (file == null) {
+            return;
+        }
+        try {
+            Path normalized = file.toAbsolutePath().normalize();
+            if (normalized.startsWith(rootDir()) && Files.isRegularFile(normalized)) {
+                Files.deleteIfExists(normalized);
+            }
+        } catch (Exception e) {
+            log.warn("Failed to compensate driver file {}: {}", file, e.getMessage());
+        }
+    }
+
+    private void deleteEmptyParents(Path directory, Path stopExclusive) {
+        Path stop = stopExclusive == null ? rootDir() : stopExclusive.toAbsolutePath().normalize();
+        Path current = directory;
+        while (current != null && current.startsWith(rootDir()) && !current.equals(stop)) {
+            try (var entries = Files.list(current)) {
+                if (entries.findAny().isPresent()) {
+                    return;
+                }
+            } catch (Exception ignored) {
+                return;
+            }
+            try {
+                Files.deleteIfExists(current);
+            } catch (Exception ignored) {
+                return;
+            }
+            current = current.getParent();
+        }
+    }
+
+    private void moveDirectory(Path source, Path target) throws Exception {
+        try {
+            Files.move(source, target, StandardCopyOption.ATOMIC_MOVE);
+        } catch (AtomicMoveNotSupportedException e) {
+            Files.move(source, target);
+        }
+    }
+
+    private void moveFile(Path source, Path target) {
+        try {
+            Files.move(source, target, StandardCopyOption.ATOMIC_MOVE);
+        } catch (AtomicMoveNotSupportedException e) {
+            try {
+                Files.move(source, target);
+            } catch (Exception moveError) {
+                throw new BusinessException("发布上传驱动失败: " + rootMessage(moveError), moveError);
+            }
+        } catch (Exception e) {
+            throw new BusinessException("发布上传驱动失败: " + rootMessage(e), e);
+        }
+    }
+
+    private void deleteDirectory(Path directory) {
+        if (!Files.exists(directory)) {
+            return;
+        }
+        try (var walk = Files.walk(directory)) {
+            walk.sorted(java.util.Comparator.reverseOrder()).forEach(path -> {
+                try {
+                    Files.deleteIfExists(path);
+                } catch (Exception ignored) {
+                }
+            });
+        } catch (Exception ignored) {
+        }
     }
 
     private Map<String, Boolean> scanDriverClasses(ClassLoader loader, List<DriverLibrary> libraries) {
@@ -586,6 +911,9 @@ public class DriverRuntimeServiceImpl implements DriverRuntimeService {
     }
 
     private URLClassLoader buildClassLoader(String driverKey, List<DriverLibrary> libraries) {
+        if (DriverKeyPolicy.isApplicationClasspathOnly(driverKey)) {
+            return null;
+        }
         try {
             List<URL> urls = new ArrayList<>();
             for (Path path : jarPaths(libraries)) {
@@ -594,7 +922,7 @@ public class DriverRuntimeServiceImpl implements DriverRuntimeService {
             if (urls.isEmpty()) {
                 return null;
             }
-            return new URLClassLoader(urls.toArray(URL[]::new), DriverRuntimeServiceImpl.class.getClassLoader());
+            return new URLClassLoader(urls.toArray(URL[]::new), ClassLoader.getPlatformClassLoader());
         } catch (Exception e) {
             log.warn("Failed to build driver ClassLoader for {}: {}", driverKey, e.getMessage());
             return null;
@@ -719,13 +1047,6 @@ public class DriverRuntimeServiceImpl implements DriverRuntimeService {
         return SAFE_FILE.matcher(Path.of(name).getFileName().toString()).replaceAll("-");
     }
 
-    private List<String> repositories() {
-        return List.of(mavenRepositories.split(",")).stream()
-                .map(String::trim)
-                .filter(s -> !s.isBlank())
-                .toList();
-    }
-
     private String normalizeKey(String value) {
         return value == null ? "" : value.trim().toLowerCase(Locale.ROOT).replace('_', '-');
     }
@@ -753,6 +1074,37 @@ public class DriverRuntimeServiceImpl implements DriverRuntimeService {
         return String.format(Locale.ROOT, "%.1f MB", mb);
     }
 
+    private record PreparedMavenLibrary(
+            Path staging,
+            Path terminal,
+            MavenDriverResolver.ResolutionResult resolved) {
+    }
+
+    private record LibraryState(String type, String size, String status, String path, String files) {
+        private static LibraryState capture(DriverLibrary library) {
+            return new LibraryState(library.getType(), library.getSize(), library.getStatus(),
+                    library.getPath(), library.getFiles());
+        }
+
+        private void restore(DriverLibrary library) {
+            library.setType(type);
+            library.setSize(size);
+            library.setStatus(status);
+            library.setPath(path);
+            library.setFiles(files);
+        }
+
+        private DriverLibrary retiredLibrary() {
+            DriverLibrary library = new DriverLibrary();
+            library.setType(type);
+            library.setSize(size);
+            library.setStatus(status);
+            library.setPath(path);
+            library.setFiles(files);
+            return library;
+        }
+    }
+
     private String rootMessage(Throwable e) {
         Throwable root = e;
         while (root.getCause() != null && root.getCause() != root) {
@@ -761,132 +1113,4 @@ public class DriverRuntimeServiceImpl implements DriverRuntimeService {
         return root.getMessage() == null ? e.getMessage() : root.getMessage();
     }
 
-    private String childText(Element element, String name) {
-        NodeList nodes = element.getElementsByTagName(name);
-        if (nodes.getLength() == 0) return "";
-        String text = nodes.item(0).getTextContent();
-        return text == null ? "" : text.trim();
-    }
-
-    private MavenModel parseMavenModel(Path pom, MavenCoord owner, Path baseDir) throws Exception {
-        Map<String, String> ownProperties = new LinkedHashMap<>();
-        Map<String, String> ownDependencyManagement = new LinkedHashMap<>();
-
-        DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
-        factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
-        Document document = factory.newDocumentBuilder().parse(pom.toFile());
-
-        NodeList propNodes = document.getElementsByTagName("properties");
-        for (int i = 0; i < propNodes.getLength(); i++) {
-            Node node = propNodes.item(i);
-            if (!(node instanceof Element element)) continue;
-            NodeList children = element.getChildNodes();
-            for (int j = 0; j < children.getLength(); j++) {
-                Node child = children.item(j);
-                if (child instanceof Element childElement) {
-                    String name = childElement.getTagName();
-                    String value = childElement.getTextContent();
-                    if (name != null && value != null) {
-                        ownProperties.put(name.trim(), value.trim());
-                    }
-                }
-            }
-        }
-        ownProperties.put("project.version", owner.version);
-        ownProperties.put("pom.version", owner.version);
-
-        NodeList dmNodes = document.getElementsByTagName("dependencyManagement");
-        for (int i = 0; i < dmNodes.getLength(); i++) {
-            Node node = dmNodes.item(i);
-            if (!(node instanceof Element element)) continue;
-            NodeList deps = element.getElementsByTagName("dependency");
-            for (int j = 0; j < deps.getLength(); j++) {
-                Node depNode = deps.item(j);
-                if (!(depNode instanceof Element depElement)) continue;
-                String gid = resolveProperty(childText(depElement, "groupId"), owner, ownProperties);
-                String aid = resolveProperty(childText(depElement, "artifactId"), owner, ownProperties);
-                String ver = resolveProperty(childText(depElement, "version"), owner, ownProperties);
-                if (!gid.isBlank() && !aid.isBlank() && !ver.isBlank() && !ver.contains("$")) {
-                    ownDependencyManagement.put(gid + ":" + aid, ver);
-                }
-            }
-        }
-
-        Map<String, String> mergedProperties = new LinkedHashMap<>(ownProperties);
-        Map<String, String> mergedDependencyManagement = new LinkedHashMap<>(ownDependencyManagement);
-        NodeList parentNodes = document.getElementsByTagName("parent");
-        if (parentNodes.getLength() > 0) {
-            Element parentElement = (Element) parentNodes.item(0);
-            String parentGid = resolveProperty(childText(parentElement, "groupId"), owner, ownProperties);
-            String parentAid = resolveProperty(childText(parentElement, "artifactId"), owner, ownProperties);
-            String parentVer = resolveProperty(childText(parentElement, "version"), owner, ownProperties);
-            if (!parentGid.isBlank() && !parentAid.isBlank() && !parentVer.isBlank()) {
-                MavenCoord parentCoord = new MavenCoord(parentGid, parentAid, parentVer);
-                Path parentPom = baseDir.resolve(parentCoord.path("pom"));
-                try {
-                    downloadIfMissing(parentCoord.path("pom"), parentPom);
-                    if (Files.isRegularFile(parentPom) && Files.size(parentPom) > 0) {
-                        MavenModel parentModel = parseMavenModel(parentPom, parentCoord, baseDir);
-                        mergedProperties = new LinkedHashMap<>(parentModel.properties);
-                        mergedProperties.putAll(ownProperties);
-                        mergedDependencyManagement = new LinkedHashMap<>(parentModel.dependencyManagement);
-                        mergedDependencyManagement.putAll(ownDependencyManagement);
-                    }
-                } catch (Exception e) {
-                    log.warn("Failed to resolve parent pom {}: {}", parentCoord, e.getMessage());
-                }
-            }
-        }
-
-        return new MavenModel(mergedProperties, mergedDependencyManagement);
-    }
-
-    private record MavenModel(Map<String, String> properties, Map<String, String> dependencyManagement) {}
-
-    private String resolveProperty(String value, MavenCoord owner, Map<String, String> properties) {
-        if (value == null) return "";
-        String result = value;
-        for (Map.Entry<String, String> entry : properties.entrySet()) {
-            result = result.replace("${" + entry.getKey() + "}", entry.getValue());
-        }
-        return result.trim();
-    }
-
-    private record MavenCoord(String groupId, String artifactId, String packaging,
-                              String classifier, String version) {
-        MavenCoord(String groupId, String artifactId, String version) {
-            this(groupId, artifactId, "jar", "", version);
-        }
-
-        static MavenCoord parse(String coords) {
-            String[] parts = coords.split(":", -1);
-            if (parts.length == 3 && nonBlank(parts[0], parts[1], parts[2])) {
-                return new MavenCoord(parts[0].trim(), parts[1].trim(), parts[2].trim());
-            }
-            if (parts.length == 5 && nonBlank(parts[0], parts[1], parts[2], parts[3], parts[4])) {
-                return new MavenCoord(parts[0].trim(), parts[1].trim(), parts[2].trim(),
-                        parts[3].trim(), parts[4].trim());
-            }
-            throw new BusinessException("Maven 坐标格式应为 groupId:artifactId:version 或 "
-                    + "groupId:artifactId:packaging:classifier:version");
-        }
-
-        private static boolean nonBlank(String... values) {
-            for (String value : values) {
-                if (value == null || value.isBlank()) {
-                    return false;
-                }
-            }
-            return true;
-        }
-
-        String fileName(String ext) {
-            String suffix = "pom".equals(ext) || classifier.isBlank() ? "" : "-" + classifier;
-            return artifactId + "-" + version + suffix + "." + ext;
-        }
-
-        String path(String ext) {
-            return groupId.replace('.', '/') + "/" + artifactId + "/" + version + "/" + fileName(ext);
-        }
-    }
 }

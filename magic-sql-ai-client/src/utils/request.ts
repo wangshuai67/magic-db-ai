@@ -4,7 +4,10 @@ import { ElButton } from "element-plus";
 import { h } from "vue";
 import type { AxiosInstance, AxiosRequestConfig } from "axios";
 import { ensureBackendReady } from "./backendReady";
-import { sanitizeDiagnosticText } from "./appError";
+import {
+  sanitizeDiagnosticText,
+  stringifyDiagnosticValue,
+} from "./appError";
 
 // 请求级错误展示策略。P0 仅落地两态：
 //   - silent：拦截器只规范化并记录日志，不弹任何全局提示（由调用方/组件本地承接）
@@ -18,22 +21,26 @@ interface MagicAxiosRequestConfig extends AxiosRequestConfig {
   silentErrorNotification?: boolean;
 }
 
-const isElectron =
-  typeof window !== "undefined" && window.location.protocol === "file:";
-
-function getBaseUrl(): string {
+/**
+ * Resolve the API base URL at call time (not module-init time), so tests can
+ * mock window.location per case.  Logic is identical to the original getBaseUrl:
+ * 1. ?backendPort=<n>  →  http://localhost:<n>/api
+ * 2. file: protocol (Electron)  →  http://localhost:18080/api
+ * 3. browser / dev server  →  /api
+ */
+export function resolveApiBaseUrl(): string {
   if (typeof window !== "undefined") {
     const params = new URLSearchParams(window.location.search);
     const port = params.get("backendPort");
     if (port) return `http://localhost:${port}/api`;
-  }
-  if (isElectron) {
-    return "http://localhost:18080/api";
+    if (window.location.protocol === "file:") {
+      return "http://localhost:18080/api";
+    }
   }
   return "/api";
 }
 
-const defaultBaseUrl = getBaseUrl();
+const defaultBaseUrl = resolveApiBaseUrl();
 const instance: AxiosInstance = axios.create({
   baseURL: (import.meta as any).env?.VITE_API_BASE_URL || defaultBaseUrl,
   timeout: 60000,
@@ -98,6 +105,87 @@ function normalizeForFingerprint(text: string): string {
   return String(text || "").toLowerCase().replace(/\s+/g, " ").trim();
 }
 
+const REDACTED_REQUEST_BODY = '{"body":"***REDACTED***"}';
+
+type ConsoleMethod = "log" | "warn" | "error";
+
+function safeConsole(method: ConsoleMethod, ...args: unknown[]): void {
+  try {
+    if (typeof console !== "undefined" && typeof console[method] === "function") {
+      console[method](...args);
+    }
+  } catch {
+    // Diagnostics are best-effort and must never alter API behavior.
+  }
+}
+
+function normalizeRequestPath(url: string): string {
+  try {
+    const parsed = new URL(url, "http://request-log.local");
+    return parsed.pathname.replace(/^\/api(?=\/|$)/, "") || "/";
+  } catch {
+    return String(url || "").split(/[?#]/, 1)[0].replace(/^\/api(?=\/|$)/, "") || "/";
+  }
+}
+
+/**
+ * These routes either contain a full connection credential bundle or are
+ * deliberately opaque for diagnostics. Their bodies must never enter console.
+ */
+export function shouldSuppressRequestBody(method: string, url: string): boolean {
+  const normalizedMethod = String(method || "").toUpperCase();
+  const path = normalizeRequestPath(url).replace(/\/+$/, "") || "/";
+  const isWrite = ["POST", "PUT", "PATCH"].includes(normalizedMethod);
+  if (!isWrite) return false;
+
+  if (path.startsWith("/datasource/backup/")) return true;
+  if (path === "/metadata/routine-source") return true;
+
+  const segments = path.toLowerCase().split("/").filter(Boolean);
+  const hasTestConnectionSegment = segments.some((segment) => {
+    const normalized = segment.replace(/[^a-z]/g, "");
+    return normalized === "testconnection" || normalized === "connectiontest";
+  });
+  const datasourceTestRoute =
+    segments[0] === "datasource" &&
+    (segments.at(-1) === "test" || (segments[1] === "batch" && segments[2] === "test"));
+  if (hasTestConnectionSegment || datasourceTestRoute) return true;
+
+  // Data-source create/update only: exclude list, backup, import, duplicate, etc.
+  return path === "/datasource" || /^\/datasource\/[^/]+$/i.test(path);
+}
+
+export function formatRequestBodyForLog(method: string, url: string, data: unknown): string {
+  try {
+    if (data === undefined || data === null) return "";
+    if (shouldSuppressRequestBody(method, url)) return REDACTED_REQUEST_BODY;
+    return stringifyDiagnosticValue(data);
+  } catch {
+    return JSON.stringify("[Unserializable]");
+  }
+}
+
+function safeRequestLog(config: AxiosRequestConfig): void {
+  try {
+    const method = String(config.method || "").toUpperCase();
+    const url = String(config.url || "");
+    const safeUrl = sanitizeDiagnosticText(url);
+    const traceId = sanitizeDiagnosticText(String(
+      config.headers?.["X-Trace-Id"] || config.headers?.["x-trace-id"] || "",
+    ));
+    const prefix = `[API] >>> ${method} ${safeUrl}${traceId ? ` | traceId=${traceId}` : ""}`;
+    if (typeof FormData !== "undefined" && config.data instanceof FormData) {
+      safeConsole("log", `${prefix} | type=multipart`);
+      return;
+    }
+    const payload = formatRequestBodyForLog(method, url, config.data);
+    const truncated = payload.length > 1000 ? `${payload.slice(0, 1000)}…` : payload;
+    safeConsole("log", `${prefix}${truncated ? ` | body=${truncated}` : ""}`);
+  } catch {
+    safeConsole("log", "[API] >>> request log unavailable");
+  }
+}
+
 // 请求拦截器
 instance.interceptors.request.use(
   async (config) => {
@@ -111,26 +199,12 @@ instance.interceptors.request.use(
       config.headers = config.headers || {};
       config.headers["Content-Type"] = "application/json";
     }
-    // 前端 API 请求日志（用于测试调试）
-    const method = String(config.method || "").toUpperCase();
-    const url = String(config.url || "");
-    const traceId = config.headers?.["X-Trace-Id"] || config.headers?.["x-trace-id"];
-    if (config.data instanceof FormData) {
-      console.log(`[API] >>> ${method} ${url}${traceId ? ` | traceId=${traceId}` : ""} | type=multipart`);
-    } else {
-      const suppressBody =
-        (url.startsWith("/metadata/routine-source") && method !== "GET") ||
-        // 备份接口请求体含导出口令，禁止进入 console 日志
-        url.startsWith("/datasource/backup/");
-      const payload = suppressBody ? "{\"body\":\"***REDACTED***\"}" : (config.data ? JSON.stringify(config.data) : "");
-      // 避免日志过长，限制 1000 字符
-      const truncated = payload.length > 1000 ? payload.slice(0, 1000) + "…" : payload;
-      console.log(`[API] >>> ${method} ${url}${traceId ? ` | traceId=${traceId}` : ""}${truncated ? ` | body=${truncated}` : ""}`);
-    }
+    // 前端 API 请求日志（用于测试调试）：始终通过共享脱敏器，且日志失败不影响请求。
+    safeRequestLog(config);
     return config;
   },
   (error) => {
-    console.error("[API] request error:", error);
+    safeConsole("error", "[API] request error:", stringifyDiagnosticValue(error));
     return Promise.reject(error);
   },
 );
@@ -155,9 +229,9 @@ function showErrorNotification(
   const detailParts = [
     `错误信息: ${sanitizeDiagnosticText(`${prefix}${msg}`)}`,
     original ? `原始信息: ${sanitizeDiagnosticText(original)}` : null,
-    traceId ? `问题编号(TraceId): ${traceId}` : null,
+    traceId ? `问题编号(TraceId): ${sanitizeDiagnosticText(traceId)}` : null,
     `时间: ${new Date().toLocaleString()}`,
-    `用户代理: ${navigator.userAgent}`,
+    `用户代理: ${sanitizeDiagnosticText(navigator.userAgent)}`,
   ].filter(Boolean);
   const detail = detailParts.join("\n");
 
@@ -207,7 +281,12 @@ instance.interceptors.response.use(
     const url = String(response.config?.url || "");
     const traceId = res.traceId || response.headers?.["x-trace-id"];
     if (res.code !== 200) {
-      console.warn(`[API] <<< ${method} ${url} | code=${res.code}${traceId ? ` | traceId=${traceId}` : ""} | msg=${res.message || "请求失败"}`);
+      safeConsole(
+        "warn",
+        sanitizeDiagnosticText(
+          `[API] <<< ${method} ${url} | code=${res.code}${traceId ? ` | traceId=${traceId}` : ""} | msg=${res.message || "请求失败"}`,
+        ),
+      );
       if (isCanceledRequest(res)) {
         return Promise.reject(new axios.CanceledError(res.message || "canceled"));
       }
@@ -241,13 +320,22 @@ instance.interceptors.response.use(
     } else {
       summary = dataType;
     }
-    console.log(`[API] <<< ${method} ${url} | code=200${traceId ? ` | traceId=${traceId}` : ""} | data=${summary}`);
+    safeConsole(
+      "log",
+      sanitizeDiagnosticText(
+        `[API] <<< ${method} ${url} | code=200${traceId ? ` | traceId=${traceId}` : ""} | data=${summary}`,
+      ),
+    );
     return res.data;
   },
   (error) => {
     // 过滤主动取消的请求，不弹错误通知
     if (isCanceledRequest(error)) {
-      console.log("[API] request canceled:", String(error?.config?.url || ""));
+      safeConsole(
+        "log",
+        "[API] request canceled:",
+        sanitizeDiagnosticText(String(error?.config?.url || "")),
+      );
       return Promise.reject(error);
     }
 
@@ -284,7 +372,12 @@ instance.interceptors.response.use(
             : text;
 
     const prefix = status ? `${method} ${url} ${status}: ` : "";
-    console.error(`[API] <<< ${method} ${url} | error=${status || "NETWORK"}${traceId ? ` | traceId=${traceId}` : ""} | msg=${msg}`);
+    safeConsole(
+      "error",
+      sanitizeDiagnosticText(
+        `[API] <<< ${method} ${url} | error=${status || "NETWORK"}${traceId ? ` | traceId=${traceId}` : ""} | msg=${msg}`,
+      ),
+    );
     if (!shouldSuppressErrorNotification(error?.config)) {
       // 网络断开类错误全局只保留一个：指纹固定，不含 url/traceId，避免多个并发请求各弹一条
       const dedupeKey = isNetworkError

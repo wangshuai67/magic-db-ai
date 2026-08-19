@@ -18,7 +18,6 @@ public interface DriverCenterService {
     DriverVO resetToDefault(String driverKey);
     String resolveDriverKey(String requestedDriverKey, String dbType, String driverClass);
     List<String> findDriverClasses(String driverKey);
-    DriverLibraryVO installLibrary(String driverKey, int libraryIndex);
     DriverLibraryVO uploadLibrary(String driverKey, MultipartFile file);
     void removeLibrary(String driverKey, int libraryIndex);
 }

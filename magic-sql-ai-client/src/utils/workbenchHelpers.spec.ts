@@ -6,10 +6,16 @@ import {
   normalizeSavedQueryName,
   normalizeAiSqlText,
   extractSqlFromAiText,
+  buildIoTdbPath,
   buildSelect,
+  freezeWorkbenchResultContext,
+  getWorkbenchResultContext,
   sampleSqlValue,
   filterSavedQueries,
-  resolveQueryTimeoutSecs
+  resolveQueryTimeoutSecs,
+  isIoTdbType,
+  isWorkbenchResultReadOnlyDbType,
+  isWorkbenchExecPlanUnsupportedDbType
 } from './workbenchHelpers'
 
 describe('workbenchHelpers - 格式化函数', () => {
@@ -85,6 +91,91 @@ describe('workbenchHelpers - 生成函数', () => {
   it('buildSelect - 无 schema 的 PG 不回退到库名', () => {
     // 兜底成 "mydb"."users" 会让 PG 报 relation does not exist
     expect(buildSelect('pg_stat_activity', 'POSTGRESQL', 'mydb')).not.toContain('mydb')
+  })
+
+  it('buildSelect - IoTDB 合并库与相对 device path，完整路径不重复也不加引号', () => {
+    expect(buildIoTdbPath('root.factory', 'line1.device1')).toBe('root.factory.line1.device1')
+    expect(buildIoTdbPath('root.factory', 'root.factory.line1.device1')).toBe('root.factory.line1.device1')
+    expect(buildSelect('line1.device1', 'Apache IoTDB', 'root.factory'))
+      .toBe('SELECT *\nFROM root.factory.line1.device1;')
+    expect(buildSelect('root.factory.line1.device1', 'Apache IoTDB', 'root.factory'))
+      .toBe('SELECT *\nFROM root.factory.line1.device1;')
+    expect(isIoTdbType('iot_db')).toBe(true)
+  })
+
+  it.each([
+    ['Cloudberry', 'orders', 'analytics', 'public', 'SELECT *\nFROM "public"."orders";'],
+    ['Apache Cloudberry', 'orders', 'analytics', 'public', 'SELECT *\nFROM "public"."orders";'],
+    ['KWDB', 'metrics', 'catalog', 'defaultdb', 'SELECT *\nFROM "defaultdb"."metrics";'],
+    ['QuestDB', 'trades', 'catalog', 'qdb', 'SELECT *\nFROM "qdb"."trades";'],
+    ['Trino', 'events', 'catalog', 'default', 'SELECT *\nFROM "default"."events";'],
+  ])('buildSelect - %s 使用双引号和 schema 层级', (dbType, table, database, schema, expected) => {
+    expect(buildSelect(table, dbType, database, schema)).toBe(expected)
+    expect(buildSelect('odd"name', dbType, database, schema)).toContain('"odd""name"')
+  })
+
+  it('结果上下文冻结后不受后续活动连接方言变化影响', () => {
+    const result = freezeWorkbenchResultContext({
+      tableName: 'line1.device1',
+      dbType: undefined as string | undefined,
+      dbName: undefined as string | undefined,
+      exportQualifiedName: [] as string[],
+      readOnly: false,
+    }, {
+      dbType: 'Apache IoTDB',
+      database: 'root.factory',
+      schema: 'root.factory',
+      tableName: 'line1.device1',
+    })
+    const snapshot = getWorkbenchResultContext(result, {
+      dbType: 'Cloudberry',
+      database: 'other',
+      schema: 'public',
+      readOnly: false,
+    })
+
+    expect(snapshot).toEqual({
+      dbType: 'Apache IoTDB',
+      database: 'root.factory',
+      schema: 'root.factory',
+      qualifiedName: ['root.factory.line1.device1'],
+      readOnly: true,
+    })
+    expect(Object.isFrozen(snapshot)).toBe(true)
+    expect(Object.isFrozen(snapshot.qualifiedName)).toBe(true)
+    expect(result.dbType).toBe('Apache IoTDB')
+    expect(result.dbName).toBe('root.factory')
+    expect(result.readOnly).toBe(true)
+  })
+
+  it('后端 manifest 未开放写基线的方言统一只读并禁用执行计划', () => {
+    for (const dbType of ['Apache IoTDB', 'SelectDB', 'KWDB', 'Manticore Search', 'QuestDB', 'Trino', 'Apache Spark']) {
+      expect(isWorkbenchResultReadOnlyDbType(dbType), dbType).toBe(true)
+      expect(isWorkbenchExecPlanUnsupportedDbType(dbType), dbType).toBe(true)
+    }
+  })
+
+  it('后端已开放基线的方言不会被工作台误判为只读', () => {
+    for (const dbType of ['MySQL', 'PostgreSQL', 'Cloudberry', 'Apache Cloudberry', 'GoldenDB', 'TDSQL', 'PolarDB', 'GreatSQL']) {
+      expect(isWorkbenchResultReadOnlyDbType(dbType), dbType).toBe(false)
+      expect(isWorkbenchExecPlanUnsupportedDbType(dbType), dbType).toBe(false)
+    }
+  })
+
+  it('服务端能力快照覆盖静态矩阵，无快照时继续兼容旧版后端', () => {
+    expect(isWorkbenchResultReadOnlyDbType('Cloudberry')).toBe(false)
+    expect(isWorkbenchResultReadOnlyDbType('Cloudberry', {
+      hasSnapshot: true,
+      tableDataEditSupported: false,
+    })).toBe(true)
+    expect(isWorkbenchResultReadOnlyDbType('KWDB', {
+      hasSnapshot: true,
+      tableDataEditSupported: true,
+    })).toBe(false)
+    expect(isWorkbenchResultReadOnlyDbType('KWDB', {
+      hasSnapshot: false,
+      tableDataEditSupported: true,
+    })).toBe(true)
   })
 
   it('sampleSqlValue - 生成样本数据', () => {

@@ -114,10 +114,15 @@ function alterTable(dbType: string, cols: DesignerColumn[], olds: ColumnVO[], sc
 // ─── 家族判定 ─────────────────────────────────────────────────
 
 describe('数据库家族判定', () => {
-  it('MySQL 家族包含 MariaDB / TiDB / OceanBase / Doris / StarRocks', () => {
-    for (const t of ['MySQL', 'MariaDB', 'TiDB', 'OceanBase', 'Doris', 'StarRocks']) {
+  it('MySQL DDL 家族包含 manifest 中的 MySQL 能力同类，但不包含仅协议兼容的数据库', () => {
+    for (const t of [
+      'MySQL', 'MariaDB', 'TiDB', 'OceanBase', 'StarRocks',
+      'GoldenDB', 'TDSQL', 'PolarDB', 'GreatSQL',
+    ]) {
       expect(isMySQLFamily(t)).toBe(true)
     }
+    expect(isMySQLFamily('Doris')).toBe(false)
+    expect(isMySQLFamily('SelectDB')).toBe(false)
   })
 
   it('PG 家族包含 openGauss / KingBase / CockroachDB / Redshift', () => {

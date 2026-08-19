@@ -11,4 +11,6 @@ public class KafkaMessagesRequest extends KafkaBaseRequest {
     private Long offset;
     private Long timestamp;
     private Integer limit = 100;
+    /** 可选，消息时间上限（毫秒），超出该时间的消息将被过滤 */
+    private Long endTimestamp;
 }

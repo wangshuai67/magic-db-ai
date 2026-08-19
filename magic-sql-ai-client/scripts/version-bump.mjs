@@ -38,9 +38,12 @@ export function nextDateVersion(currentVersion, now = new Date(), requestedSeria
 }
 
 function replaceTopLevelVersion(raw, version, fileName) {
-  const pattern = /^(  )"version":\s*"[^"]*"/m
+  const pattern = /^(  )"version":[ \t]*"[^"]*"[ \t]*(,?)/m
   if (!pattern.test(raw)) throw new Error(`${fileName} 中未找到顶层 version 字段`)
-  return raw.replace(pattern, `$1"version": "${version}"`)
+  return raw.replace(pattern, (_match, indent, existingSeparator) => {
+    const separator = fileName === 'package-lock.json' ? ',' : existingSeparator
+    return `${indent}"version": "${version}"${separator}`
+  })
 }
 
 export function updateLockfileVersions(raw, version) {

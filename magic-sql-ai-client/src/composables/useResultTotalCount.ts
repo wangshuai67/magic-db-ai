@@ -10,7 +10,7 @@
  * 工作台和表数据 Tab 两处都要这套编排，抽成 composable 而不是各写一份，避免两边
  * 的过期判断逐渐走偏。
  */
-import { countSqlRows, type SqlCountResult, type TotalState } from '../api/sql'
+import { countSqlRows, countResultRows, type ResultQueryParams, type SqlCountResult, type TotalState } from '../api/sql'
 import { cancelSqlExecution } from '../api/sql'
 import { createRunToken, isAbortError, type SqlRunToken } from '../utils/workbench/sqlExecution'
 import { isStaleCount, resolveCountResult, shouldRequestCount } from '../utils/workbench/resultTotal'
@@ -20,8 +20,10 @@ export interface CountRequestContext {
   dataSourceId: number
   databaseName?: string
   schemaName?: string
-  /** 用于统计的原始 SQL（不带分页包装） */
-  sql: string
+  /** 用于统计的原始 SQL（不带分页包装）；数据库筛选模式下改用 resultQuery，sql 可缺省 */
+  sql?: string
+  /** 数据库筛选模式的结构化统计请求（带筛选/排序条件），提供时优先于 sql */
+  resultQuery?: Omit<ResultQueryParams, 'executionId' | 'offset' | 'limit'>
   timeoutSecs?: number
 }
 
@@ -47,6 +49,7 @@ export interface UseResultTotalCountOptions {
   /** 可注入，便于单测 */
   deps?: {
     countRows?: typeof countSqlRows
+    countResultQuery?: typeof countResultRows
     cancelExecution?: typeof cancelSqlExecution
     newToken?: (prefix?: string) => SqlRunToken
   }
@@ -82,7 +85,7 @@ export function useResultTotalCount(opts: UseResultTotalCountOptions): ResultTot
     )) return
 
     const req = opts.buildRequest()
-    if (!req || !req.dataSourceId || !req.sql) return
+    if (!req || !req.dataSourceId || (!req.sql && !req.resultQuery)) return
 
     const current = newToken('count')
     token = current
@@ -94,14 +97,27 @@ export function useResultTotalCount(opts: UseResultTotalCountOptions): ResultTot
 
     let res: SqlCountResult | null = null
     try {
-      res = await countRows({
-        dataSourceId: req.dataSourceId,
-        databaseName: req.databaseName,
-        schemaName: req.schemaName,
-        sql: req.sql,
-        executionId: current.executionId,
-        timeoutSecs: req.timeoutSecs
-      }, current.abortController.signal)
+      if (req.resultQuery) {
+        // 延迟解析：只有数据库筛选模式才访问 countResultRows，全量 mock api/sql 的
+        // 旧用例（工作台侧从不走这个分支）不会因缺这个导出而在 setup 期炸掉。
+        const countResultQuery = opts.deps?.countResultQuery ?? countResultRows
+        const response = await countResultQuery(
+          { ...req.resultQuery, executionId: current.executionId },
+          current.abortController.signal
+        )
+        res = response.supported && response.result
+          ? response.result
+          : { success: false, status: 'error', message: response.reason || '数据库筛选统计失败' }
+      } else {
+        res = await countRows({
+          dataSourceId: req.dataSourceId,
+          databaseName: req.databaseName,
+          schemaName: req.schemaName,
+          sql: req.sql || '',
+          executionId: current.executionId,
+          timeoutSecs: req.timeoutSecs
+        }, current.abortController.signal)
+      }
     } catch (e) {
       if (token !== current || !opts.isStillCurrent()) return
       token = null

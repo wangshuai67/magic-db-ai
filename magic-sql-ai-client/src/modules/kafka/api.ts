@@ -115,6 +115,7 @@ export function kafkaMessages(params: {
   partition?: number
   offset?: number
   timestamp?: number
+  endTimestamp?: number
   limit?: number
 }) {
   return request.post<KafkaMessage[]>('/kafka/messages', params)

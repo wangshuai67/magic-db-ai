@@ -25,6 +25,8 @@ MODULES = [
     ("00 测试服务器数据库", "tests.test_server_databases"),  # 配置私有数据库清单后执行；否则跳过
     ("01 连接管理", "tests.01_connection.test_datasource"),
     ("01 连接CRUD", "tests.01_connection.test_datasource_crud"),
+    ("01 驱动中心", "tests.01_connection.test_driver_center"),
+    ("01 数据库类型目录", "tests.01_connection.test_db_type_catalog"),
     ("01 批量操作", "tests.01_connection.test_batch_operations"),
     ("01 加密备份", "tests.01_connection.test_connection_backup"),
     ("01 连接导入", "tests.01_connection.test_import"),

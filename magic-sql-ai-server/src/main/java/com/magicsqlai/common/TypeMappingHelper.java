@@ -9,11 +9,13 @@ import java.util.*;
 public class TypeMappingHelper {
 
     private static final Set<String> PG_FAMILY = Set.of(
-            "POSTGRESQL", "GREENPLUM", "OPENGAUSS", "GAUSSDB", "KINGBASE", "KINGBASE_ES", "SUNDB", "COCKROACHDB", "REDSHIFT", "DUCKDB"
+            "POSTGRESQL", "GREENPLUM", "OPENGAUSS", "GAUSSDB", "KINGBASE", "KINGBASE_ES", "SUNDB", "COCKROACHDB", "REDSHIFT", "DUCKDB",
+            "TIMESCALEDB", "EDB", "NEON", "SUPABASE", "RISINGWAVE", "MATERIALIZE", "CRATEDB", "AURORA_POSTGRESQL"
     );
 
     private static final Set<String> MYSQL_FAMILY = Set.of(
-            "MYSQL", "MARIADB", "OCEANBASE", "TIDB", "DORIS", "STARROCKS"
+            "MYSQL", "MARIADB", "OCEANBASE", "TIDB", "DORIS", "STARROCKS",
+            "PERCONA", "MATRIXONE", "GREPTIMEDB", "AURORA_MYSQL"
     );
 
     // Source type (uppercase) -> { target family -> target type }
@@ -202,8 +204,8 @@ public class TypeMappingHelper {
         if (MYSQL_FAMILY.contains(upper)) return "MYSQL";
         if (PG_FAMILY.contains(upper)) return "PG";
         // DM (达梦) is Oracle-compatible; treat as ORACLE family for type mappings
-        if (upper.equals("ORACLE") || upper.equals("OCEANBASE_ORACLE") || upper.equals("DM") || upper.equals("DAMENG")) return "ORACLE";
-        if (upper.equals("SQLSERVER")) return "SQLSERVER";
+        if (upper.equals("ORACLE") || upper.equals("OCEANBASE_ORACLE") || upper.equals("ORACLE_AUTONOMOUS") || upper.equals("DM") || upper.equals("DAMENG")) return "ORACLE";
+        if (upper.equals("SQLSERVER") || upper.equals("AZURE_SQL") || upper.equals("AZURE_SYNAPSE") || upper.equals("BABELFISH")) return "SQLSERVER";
         return upper;
     }
 

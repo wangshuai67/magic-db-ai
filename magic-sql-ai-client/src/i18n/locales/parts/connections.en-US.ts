@@ -93,11 +93,23 @@ export default {
     labelClusterNodes: 'Cluster Nodes',
     labelDbIndex: 'DB Index',
     labelBootstrap: 'Bootstrap',
+    kafkaBootstrapPlaceholder: 'Bootstrap Servers, comma-separated, e.g. broker1:9092,broker2:9092',
+    kafkaClusterHint: 'Supports multi-broker clusters — enter multiple addresses separated by commas.',
     labelSecurity: 'Security',
     labelSasl: 'SASL',
     labelAuthDatabase: 'Auth Database',
     labelAllowWrite: 'Allow Write',
     labelDataset: 'Dataset',
+    bigQueryDatasetPlaceholder: 'Optional, e.g. analytics',
+    bigQueryAuthMode: 'Authentication',
+    bigQueryAuthAdc: 'Application Default Credentials (ADC)',
+    bigQueryAuthServiceAccount: 'Service account key file',
+    bigQueryAuthHint: 'ADC uses Google Application Default Credentials from the current runtime and never writes access tokens to the JDBC URL.',
+    bigQueryServiceAccountKeyPath: 'Service Account Key Path',
+    bigQueryServiceAccountKeyPathPlaceholder: 'e.g. C:\\path\\to\\bigquery-service-account.json',
+    bigQueryServiceAccountKeyPathRequired: 'Enter the service account key file path',
+    bigQueryUnsafePropertyError: 'BigQuery advanced property {property} contains a token or raw private key and cannot be saved or tested. Use ADC or a service account key file path instead.',
+    elasticsearchVersionWarning: 'The bundled Elasticsearch driver is 8.11.3. The driver must not be newer than the server, and the server must be version 8.11.3 or later.',
     labelProtocol: 'Protocol',
     labelJdbcUrl: 'JDBC URL',
     labelConnectionString: 'Connection String Preview',
@@ -175,6 +187,12 @@ export default {
     formServiceNamePlaceholder: 'Service name takes precedence',
     formSidPlaceholder: 'Optional, blank falls back to service name',
     formInstanceNamePlaceholder: 'Optional, e.g. SQLEXPRESS',
-    formDescriptionPlaceholder: 'e.g. Production primary, used for order queries'
+    formDescriptionPlaceholder: 'e.g. Production primary, used for order queries',
+    // ===== Driver pre-check =====
+    driverMissingAlert: 'The {dbType} driver is not installed. Install it in Driver Center before testing or connecting.',
+    driverMissingGoInstall: 'Install in Driver Center',
+    driverMissingConfirmTitle: 'Driver not installed',
+    driverMissingConfirm: 'The {dbType} driver is not installed, so the connection test cannot run. Go to Driver Center to install it?',
+    driverMissingSavedHint: 'Connection saved, but the {dbType} driver is not installed. Install it in Driver Center before testing or connecting.'
   }
 }

@@ -152,7 +152,7 @@
       @update:model-value="(v: unknown) => emit('update:modelValue', String(v))"
     >
       <el-tab-pane v-if="showDataTab" :label="dataTabLabel" name="data">
-        <div class="result-data-wrap">
+        <div class="result-data-wrap" :class="{ 'without-toolbar': !showDataToolbar }">
           <div v-if="showDataToolbar" class="result-data-toolbar">
             <div class="result-toolbar-row">
               <div class="result-actionbar">
@@ -223,7 +223,7 @@
                     />
                   </el-tooltip>
                   <el-tooltip content="新增行" placement="top">
-                    <el-button class="wb-icon-btn c-green" :icon="Plus" native-type="button" :disabled="!editCapability.editable" @click="emit('insert-row')" />
+                    <el-button class="wb-icon-btn c-green" :icon="Plus" native-type="button" :disabled="!editCapability.editable" @click="onInsertRow" />
                   </el-tooltip>
                   <el-tooltip content="删除选中行" placement="top">
                     <el-button
@@ -289,13 +289,15 @@
 
                 <div v-if="showRelationalRowActionControls" class="result-action-group">
                   <input ref="importInputRef" class="wb-hidden-file" type="file" accept=".xlsx,.xls,.csv" @change="onImportFileChange" />
-                  <el-button class="wb-mini-btn c-blue" :icon="Upload" native-type="button" :disabled="!editCapability.editable" @click="openImportPicker">导入</el-button>
+                  <el-tooltip content="导入数据（Excel / CSV）" placement="top">
+                    <el-button class="wb-icon-btn c-blue" :icon="Upload" native-type="button" :disabled="!editCapability.editable" aria-label="导入" @click="openImportPicker" />
+                  </el-tooltip>
                 </div>
                 <div v-if="showRelationalRowActionControls" class="result-action-divider" />
 
                 <div class="result-action-group">
                   <el-dropdown trigger="click" @command="onExport">
-                    <el-button class="wb-mini-btn c-green" :icon="Download" native-type="button">导出</el-button>
+                    <el-button class="wb-icon-btn c-green" :icon="Download" native-type="button" title="导出" aria-label="导出" />
                     <template #dropdown>
                       <el-dropdown-menu>
                         <el-dropdown-item command="xlsx_loaded">导出已加载数据(.xlsx)</el-dropdown-item>
@@ -331,14 +333,13 @@
                   </el-tooltip>
                   <el-tooltip content="对比选中行" placement="top">
                     <el-button
-                      class="wb-mini-btn c-blue"
+                      class="wb-icon-btn c-blue"
                       :icon="View"
                       native-type="button"
                       :disabled="running || selectedCount < 2"
+                      aria-label="对比"
                       @click="openRowCompare"
-                    >
-                      对比
-                    </el-button>
+                    />
                   </el-tooltip>
                   <el-tooltip v-if="showRelationalRowActionControls" content="查看表 DDL" placement="top">
                     <el-button class="wb-mini-btn c-slate" native-type="button" :disabled="!resultState.tableName || !dataSourceId" @click="onViewDdl">DDL</el-button>
@@ -708,7 +709,10 @@
                 <span class="result-data-selected">选中 {{ selectedCount }} 行</span>
               </span>
               <span class="result-pager-total">
-                <template v-if="resultState.serverPaginated">{{ totalRowsLabel }}</template>
+                <template v-if="resultState.serverPaginated">
+                  <!-- 总数已知才直接显示「共 N 条」；未知/统计中/失败都只留一个按钮，不再铺"已加载/总数未知"文案 -->
+                  <template v-if="isTotalKnownState">{{ totalRowsLabel }}</template>
+                </template>
                 <template v-else>已加载 {{ filteredTotal.toLocaleString('zh-CN') }} {{ dataRowUnit }}{{ resultState.truncated ? '+' : '' }}</template>
               </span>
               <el-button
@@ -719,7 +723,7 @@
                 native-type="button"
                 :title="countLabels.cancelCount"
                 @click="emit('cancel-count')"
-              >{{ countLabels.cancelCount }}</el-button>
+              ><el-icon class="is-loading"><Loading /></el-icon>{{ countLabels.countingTotal }}</el-button>
               <el-button
                 v-else-if="canCountTotal"
                 class="wb-mini-btn result-count-btn"
@@ -754,7 +758,7 @@
       </el-tab-pane>
 
       <el-tab-pane v-if="showStructureTab" label="结构" name="structure">
-        <div class="result-data-wrap">
+        <div class="result-data-wrap" :class="{ 'without-toolbar': !showStructureToolbar }">
           <div v-if="showStructureToolbar" class="result-data-toolbar">
             <div class="result-toolbar-row">
               <div class="result-actionbar">
@@ -897,7 +901,7 @@
             :rows="structRows"
             row-key="__rid"
             :row-selection="structureRowSelection"
-            :editable="true"
+            :editable="!isReadonlyStructure"
             :persistence-key="`${persistenceKey}:struct:columns`"
             @selection-changed="onStructSelectionChanged"
             @cell-value-changed="onStructCellValueChanged"
@@ -910,7 +914,7 @@
             :rows="indexRows"
             row-key="__rid"
             :row-selection="structureRowSelection"
-            :editable="true"
+            :editable="!isReadonlyStructure"
             :persistence-key="`${persistenceKey}:struct:indexes`"
             @selection-changed="onIndexSelectionChanged"
             @cell-value-changed="onIndexCellValueChanged"
@@ -923,7 +927,7 @@
             :rows="fkRows"
             row-key="__rid"
             :row-selection="structureRowSelection"
-            :editable="true"
+            :editable="!isReadonlyStructure"
             :persistence-key="`${persistenceKey}:struct:foreignKeys`"
             @selection-changed="onFkSelectionChanged"
             @cell-value-changed="onFkCellValueChanged"
@@ -958,7 +962,7 @@
             <div class="result-toolbar-row">
               <div class="result-actionbar">
                 <div class="result-action-group">
-                  <el-button class="wb-mini-btn" :icon="DocumentChecked" :type="dbObjectDirty ? 'primary' : 'default'" native-type="button" :disabled="!dbObjectDirty" @click="saveDbObjectDdl"
+                  <el-button class="wb-mini-btn" :icon="DocumentChecked" :type="dbObjectDirty ? 'primary' : 'default'" native-type="button" :disabled="isReadonlyDbObject || !dbObjectDirty" @click="saveDbObjectDdl"
                     >保存</el-button
                   >
                   <el-button
@@ -966,7 +970,7 @@
                     :icon="CircleCloseFilled"
                     :type="dbObjectDirty ? 'warning' : 'default'"
                     native-type="button"
-                    :disabled="!dbObjectDirty"
+                    :disabled="isReadonlyDbObject || !dbObjectDirty"
                     @click="revertDbObjectDdl"
                     >放弃</el-button
                   >
@@ -988,7 +992,7 @@
           </div>
 
           <div class="result-ddl-editor">
-            <MonacoSqlEditor v-model="dbObjectText" :font-size="ui.fontSize" :tab-size="ui.editorTabSize" />
+            <MonacoSqlEditor v-model="dbObjectText" :read-only="isReadonlyDbObject" :font-size="ui.fontSize" :tab-size="ui.editorTabSize" />
           </div>
 
           <el-drawer v-model="dbObjectSqlOpen" size="480px" append-to-body :close-on-click-modal="false">
@@ -1285,10 +1289,11 @@ import type { DataGridColumn, DataGridSortState } from '../datagrid/types'
 import type { QueryResultRun, ResultDatabaseFilter, ResultDatabaseSort, ResultQueryMode } from '../../types/workbench'
 import { buildAiContextSnapshot } from '../../types/ai-context'
 import type { AiContextSnapshot } from '../../types/ai-context'
+import { useDatabaseCapabilitiesStore } from '../../stores/databaseCapabilities'
 import { useUiStore } from '../../stores/ui'
 import type { RunningLogItem } from '../../stores/workbench'
 import { searchSqlHistory, type SqlHistoryItem, type TotalState } from '../../api/sql'
-import { formatTotalLabel, paginationTotal, type TotalLabelState } from '../../utils/workbench/resultTotal'
+import { formatTotalLabel, isTotalKnown, paginationTotal, type TotalLabelState } from '../../utils/workbench/resultTotal'
 import { createResultAiRequestRegistry } from '../../utils/resultAiRequest'
 import {
   createDataExportTask,
@@ -1301,6 +1306,7 @@ import {
 import { publishAppNotification } from '../../notifications/events'
 import { q as ddlQ, isMySQLFamily, isPGFamily } from '../../utils/ddlGenerator'
 import { needsSchemaSelector } from '../../utils/dbSchemaStrategy'
+import { isWorkbenchResultReadOnlyDbType } from '../../utils/workbenchHelpers'
 import { generateInsertSql, generateUpdateSqlsFromChanges, generateDeleteSql, type CellChange } from '../../utils/dmlGenerator'
 import { exportTableDdl } from '../../api/metadata'
 import { saveBlob as saveBlobFile } from '../../utils/fileDownload'
@@ -1597,9 +1603,18 @@ function emitResultRunMenu(action: 'close' | 'closeOthers' | 'closeRight' | 'pin
   else if (action === 'closeRight') emit('close-right-result-runs', run.id)
   else emit('toggle-pin-result-run', run.id)
 }
+const databaseCapabilities = useDatabaseCapabilitiesStore()
 const isStandaloneCodeResult = computed(() => props.resultState.kind === 'code' && props.resultState.viewType !== 'dbObject')
-const isReadonlyMetaResult = computed(() => Boolean(props.readOnly && props.resultState.viewType === 'meta'))
 const normalizedDbType = computed(() => String(props.dbType || '').toUpperCase().replace(/[\s_-]+/g, ''))
+const isReadOnlyResultContext = computed(() => Boolean(
+  props.readOnly ||
+  props.resultState.readOnly ||
+  isWorkbenchResultReadOnlyDbType(props.dbType, {
+    hasSnapshot: databaseCapabilities.hasSnapshot,
+    tableDataEditSupported: databaseCapabilities.supports(props.dbType, 'tableDataEdit'),
+  })
+))
+const isReadonlyMetaResult = computed(() => isReadOnlyResultContext.value && props.resultState.viewType === 'meta')
 const dataKind = computed<WorkbenchResultDataKind>(() => {
   if (props.resultState.dataKind) return props.resultState.dataKind
   if (normalizedDbType.value.includes('MONGODB')) return 'mongo'
@@ -1610,7 +1625,7 @@ const isNoSqlDataResult = computed(() => props.resultState.viewType === 'data' &
 const editCapability = computed(() => {
   if (props.resultState.viewType !== 'data') return { editable: false, reason: '当前结果不是数据网格' }
   if (dataKind.value !== 'relational') return { editable: false, reason: 'NoSQL 结果暂不支持表格编辑' }
-  if (props.readOnly || props.resultState.readOnly) return { editable: false, reason: '当前 SQL 结果不可直接编辑' }
+  if (isReadOnlyResultContext.value) return { editable: false, reason: '当前数据库结果仅支持只读浏览' }
   if (!props.resultState.tableName) return { editable: false, reason: '仅支持简单单表 SELECT 的结果编辑' }
   return { editable: true, reason: '' }
 })
@@ -1654,8 +1669,11 @@ const resolvedTotalLabelState = computed<TotalLabelState>(() =>
   }
 )
 
-/** 服务端分页页脚文案；总数未知时如实显示"总数未知"，不拿已加载行数冒充总数。 */
+/** 服务端分页页脚文案；仅在总数已知时显示"共 N 条"，未知时不拿已加载行数冒充总数。 */
 const totalRowsLabel = computed(() => formatTotalLabel(resolvedTotalLabelState.value, dataRowUnit.value))
+
+/** 总数已知（exact/estimated）：页脚直接显示总数；未知/统计中/失败都只留一个按钮。 */
+const isTotalKnownState = computed(() => isTotalKnown(resolvedTotalLabelState.value.totalState))
 
 /**
  * 统计按钮文案。
@@ -1666,6 +1684,7 @@ const totalRowsLabel = computed(() => formatTotalLabel(resolvedTotalLabelState.v
 const countLabels = computed(() => ({
   countTotal: translateOr('settings.query.countTotal', '统计总数'),
   countRetry: translateOr('settings.query.countRetry', '统计失败，点击重试'),
+  countingTotal: translateOr('settings.query.countingTotal', '正在统计总数…'),
   cancelCount: translateOr('settings.query.cancelCount', '取消统计')
 }))
 
@@ -1681,7 +1700,7 @@ const editToolbarTip = computed(() => {
   if (!editCapability.value.editable) return editCapability.value.reason || '当前结果不可编辑'
   return editMode.value ? '编辑模式：双击编辑单元格，Enter 提交，Esc 取消' : '进入编辑：普通模式下双击查看详情，Enter 可编辑'
 })
-const canExportInsertSql = computed(() => !isNoSqlDataResult.value)
+const canExportInsertSql = computed(() => !isNoSqlDataResult.value && !isReadOnlyResultContext.value)
 const showDataToolbar = computed(() => !isReadonlyMetaResult.value)
 const dataGridRowSelection = computed<'multiple' | 'none'>(() => (isReadonlyMetaResult.value ? 'none' : 'multiple'))
 const isCodePartialFailure = computed(() => props.resultState.breadcrumb === '部分执行失败')
@@ -2074,7 +2093,8 @@ watch(visibleTabCount, () => {
 const isStructColumns = computed(() => props.resultState.viewType === 'meta' && props.resultState.metaKey === 'columns')
 const isStructIndexes = computed(() => props.resultState.viewType === 'meta' && props.resultState.metaKey === 'indexes')
 const isStructForeignKeys = computed(() => props.resultState.viewType === 'meta' && props.resultState.metaKey === 'foreign keys')
-const isReadonlyStructure = computed(() => Boolean(props.readOnly && props.resultState.viewType === 'meta'))
+const isReadonlyStructure = computed(() => isReadOnlyResultContext.value && props.resultState.viewType === 'meta')
+const isReadonlyDbObject = computed(() => isReadOnlyResultContext.value && props.resultState.viewType === 'dbObject')
 const showStructureToolbar = computed(() => !isReadonlyStructure.value)
 const structureRowSelection = computed<'multiple' | 'none'>(() => (isReadonlyStructure.value ? 'none' : 'multiple'))
 
@@ -2112,8 +2132,20 @@ function revertDbObjectDdl() {
   dbObjectText.value = dbObjectOriginalText.value
 }
 
+function ensureStructureWritable(): boolean {
+  if (!isReadonlyStructure.value) return true
+  ElMessage.info('当前数据库结构仅支持只读浏览')
+  return false
+}
+
+function ensureDbObjectWritable(): boolean {
+  if (!isReadonlyDbObject.value) return true
+  ElMessage.info('当前数据库对象 DDL 仅支持只读浏览')
+  return false
+}
+
 async function saveDbObjectDdl() {
-  if (!dbObjectDirty.value) return
+  if (!ensureDbObjectWritable() || !dbObjectDirty.value) return
   const label = dbObjectTitle.value || '对象'
   try {
     await ElMessageBox.confirm(`确认保存 ${label} 的 DDL？`, '保存 DDL', { type: 'warning' })
@@ -2164,9 +2196,9 @@ const structGridColumns = computed<DataGridColumn[]>(() => [
   { key: 'type', title: '类型', width: 130 },
   { key: 'length', title: '长度', width: 78, align: 'right' },
   { key: 'scale', title: '小数点', width: 78, align: 'right' },
-  { key: 'notNull', title: '不是 null', width: 92, cellType: 'checkbox', editable: true, align: 'center' },
-  { key: 'autoInc', title: '自增', width: 70, cellType: 'checkbox', editable: true, align: 'center' },
-  { key: 'unsigned', title: '无符号', width: 76, cellType: 'checkbox', editable: true, align: 'center' },
+  { key: 'notNull', title: '不是 null', width: 92, cellType: 'checkbox', editable: !isReadonlyStructure.value, align: 'center' },
+  { key: 'autoInc', title: '自增', width: 70, cellType: 'checkbox', editable: !isReadonlyStructure.value, align: 'center' },
+  { key: 'unsigned', title: '无符号', width: 76, cellType: 'checkbox', editable: !isReadonlyStructure.value, align: 'center' },
   { key: 'pk', title: '键', width: 70, editable: false },
   { key: 'def', title: '默认', minWidth: 130 },
   { key: 'comment', title: '注释', minWidth: 160 }
@@ -2355,13 +2387,14 @@ function makeEmptyIndexRow(): Omit<IndexRow, '__rid'> {
 }
 
 function addIndex() {
+  if (!ensureStructureWritable()) return
   const row = withIndexIds([makeEmptyIndexRow()])[0]
   indexRows.value = [...indexRows.value, row]
   indexDirty.value = true
 }
 
 function deleteIndexes() {
-  if (!indexSelectedRows.value.length) return
+  if (!ensureStructureWritable() || !indexSelectedRows.value.length) return
   const ids = new Set(indexSelectedRows.value.map(r => (r as any).__rid))
   indexRows.value = indexRows.value.filter(r => !ids.has(r.__rid))
   indexSelectedRows.value = []
@@ -2370,7 +2403,7 @@ function deleteIndexes() {
 }
 
 function onIndexCellValueChanged(payload: { row: Record<string, unknown>; colKey: string; oldValue: unknown; newValue: unknown }) {
-  if (payload.oldValue === payload.newValue) return
+  if (!ensureStructureWritable() || payload.oldValue === payload.newValue) return
   indexDirty.value = true
 }
 
@@ -2382,6 +2415,7 @@ function revertIndexes() {
 }
 
 function saveIndexes() {
+  if (!ensureStructureWritable()) return
   const sql = indexAlterSqlText.value
   if (!sql) {
     ElMessage.info('没有检测到变更')
@@ -2552,13 +2586,14 @@ function makeEmptyFkRow(): Omit<ForeignKeyRow, '__rid'> {
 }
 
 function addForeignKey() {
+  if (!ensureStructureWritable()) return
   const row = withFkIds([makeEmptyFkRow()])[0]
   fkRows.value = [...fkRows.value, row]
   fkDirty.value = true
 }
 
 function deleteForeignKeys() {
-  if (!fkSelectedRows.value.length) return
+  if (!ensureStructureWritable() || !fkSelectedRows.value.length) return
   const ids = new Set(fkSelectedRows.value.map(r => (r as any).__rid))
   fkRows.value = fkRows.value.filter(r => !ids.has(r.__rid))
   fkSelectedRows.value = []
@@ -2567,7 +2602,7 @@ function deleteForeignKeys() {
 }
 
 function onFkCellValueChanged(payload: { row: Record<string, unknown>; colKey: string; oldValue: unknown; newValue: unknown }) {
-  if (payload.oldValue === payload.newValue) return
+  if (!ensureStructureWritable() || payload.oldValue === payload.newValue) return
   fkDirty.value = true
 }
 
@@ -2579,6 +2614,7 @@ function revertForeignKeys() {
 }
 
 function saveForeignKeys() {
+  if (!ensureStructureWritable()) return
   const sql = fkAlterSqlText.value
   if (!sql) {
     ElMessage.info('没有检测到变更')
@@ -2693,6 +2729,7 @@ function makeEmptyStructRow(): Omit<StructRow, '__rid'> {
 }
 
 function addStructField() {
+  if (!ensureStructureWritable()) return
   const row = withStructIds([makeEmptyStructRow()])[0]
   structRows.value = [...structRows.value, row as StructRow]
   normalizeStructOrdinals()
@@ -2700,6 +2737,7 @@ function addStructField() {
 }
 
 function insertStructField() {
+  if (!ensureStructureWritable()) return
   const idx = structSelectedRows.value.length ? structRows.value.findIndex(r => r.__rid === (structSelectedRows.value[0] as any).__rid) : -1
   const row = withStructIds([makeEmptyStructRow()])[0]
   if (idx < 0) {
@@ -2712,7 +2750,7 @@ function insertStructField() {
 }
 
 function deleteStructFields() {
-  if (!structSelectedRows.value.length) return
+  if (!ensureStructureWritable() || !structSelectedRows.value.length) return
   const ids = new Set(structSelectedRows.value.map(r => (r as any).__rid))
   structRows.value = structRows.value.filter(r => !ids.has(r.__rid))
   structSelectedRows.value = []
@@ -2722,6 +2760,7 @@ function deleteStructFields() {
 }
 
 function togglePrimaryKey() {
+  if (!ensureStructureWritable()) return
   const row = structSelectedRows.value[0] as any
   if (!row) return
   const next = String(row.pk || '').toUpperCase() === 'PRI' ? '' : 'PRI'
@@ -2733,6 +2772,7 @@ function togglePrimaryKey() {
 }
 
 function moveStructRow(dir: -1 | 1) {
+  if (!ensureStructureWritable()) return
   const row = structSelectedRows.value[0] as any
   if (!row) return
   const idx = structRows.value.findIndex(r => r.__rid === row.__rid)
@@ -2748,7 +2788,7 @@ function moveStructRow(dir: -1 | 1) {
 }
 
 function onStructCellValueChanged(payload: { row: Record<string, unknown>; colKey: string; oldValue: unknown; newValue: unknown }) {
-  if (payload.oldValue === payload.newValue) return
+  if (!ensureStructureWritable() || payload.oldValue === payload.newValue) return
   structDirty.value = true
 }
 
@@ -2901,6 +2941,7 @@ function revertStruct() {
 }
 
 function saveStruct() {
+  if (!ensureStructureWritable()) return
   const sql = structAlterSqlText.value
   if (!sql) {
     ElMessage.info('没有检测到变更')
@@ -3087,6 +3128,14 @@ function clearOneSort(key: string) {
   emit('sort-change', { prop: null, order: null })
 }
 
+function onInsertRow() {
+  if (!editCapability.value.editable) {
+    ElMessage.info(editCapability.value.reason || '当前结果不可编辑')
+    return
+  }
+  emit('insert-row')
+}
+
 function onDuplicateSelected() {
   if (!editCapability.value.editable) {
     ElMessage.info(editCapability.value.reason || '当前结果不可编辑')
@@ -3119,6 +3168,11 @@ function cancelImport() {
 }
 
 function confirmImport() {
+  if (!editCapability.value.editable) {
+    ElMessage.info(editCapability.value.reason || '当前结果不可编辑')
+    cancelImport()
+    return
+  }
   if (!importPendingPayload.value) return
   emit('import-result', importPendingPayload.value)
   ElMessage.success(`已导入 ${importPendingPayload.value.rows.length.toLocaleString('zh-CN')} 行，请点击「提交修改」写入数据库`)
@@ -3195,6 +3249,10 @@ async function onImportFileChange(e: Event) {
   const file = input.files?.[0]
   input.value = ''
   if (!file) return
+  if (!editCapability.value.editable) {
+    ElMessage.info(editCapability.value.reason || '当前结果不可编辑')
+    return
+  }
 
   const name = file.name.toLowerCase()
   try {
@@ -3550,6 +3608,10 @@ function clearEditState() {
 }
 
 function commitChanges() {
+  if (!editCapability.value.editable) {
+    ElMessage.info(editCapability.value.reason || '当前结果不可编辑')
+    return
+  }
   const insertedSet = new Set(insertedRows.value)
   const deletedSet = new Set(deletedRows.value)
   const updates = Array.from(editKeyMap.values())
@@ -3625,6 +3687,10 @@ function escapeSqlValue(v: unknown): string {
 }
 
 async function exportInsertSql(kind: ExportKind) {
+  if (!canExportInsertSql.value) {
+    ElMessage.info('当前数据库结果不支持 INSERT SQL 导出')
+    return
+  }
   const cols = props.resultState.columns.map(c => c.prop)
   const table = props.resultState.tableName || 'result_table'
   const lines = pickExportRows(kind).map(r => {
@@ -3711,6 +3777,10 @@ function escapeHtml(s: string): string {
 }
 
 function onExport(cmd: string) {
+  if (cmd.startsWith('insert_') && !canExportInsertSql.value) {
+    ElMessage.info('当前数据库结果不支持 INSERT SQL 导出')
+    return
+  }
   if (cmd === 'xlsx_loaded' || cmd === 'xlsx_all') exportXlsx('all')
   if (cmd === 'xlsx_full') startFullExport('XLSX')
   if (cmd === 'xlsx_page') exportXlsx('page')
@@ -3731,6 +3801,10 @@ function onExport(cmd: string) {
 }
 
 async function onDeleteSelected() {
+  if (!editCapability.value.editable) {
+    ElMessage.info(editCapability.value.reason || '当前结果不可编辑')
+    return
+  }
   if (!selectedRows.value.length) return
   const rows = props.resultState.rows as Record<string, unknown>[]
   const selectedSet = new Set(selectedRows.value)
@@ -3994,9 +4068,12 @@ defineExpose({
 .result-data-wrap {
   height: 100%;
   display: grid;
-  grid-template-rows: auto 1fr auto;
+  grid-template-rows: auto minmax(0, 1fr) auto;
   gap: 2px;
   min-height: 0;
+}
+.result-data-wrap.without-toolbar {
+  grid-template-rows: minmax(0, 1fr) auto;
 }
 .result-empty-hint {
   padding: 12px;
@@ -4052,6 +4129,8 @@ defineExpose({
 }
 .result-filter {
   width: 200px;
+  flex: 0 1 auto;
+  min-width: 120px;
 }
 .result-query-mode {
   position: relative;

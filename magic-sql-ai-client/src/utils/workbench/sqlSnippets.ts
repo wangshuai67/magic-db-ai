@@ -13,6 +13,7 @@
  */
 
 import * as monaco from 'monaco-editor'
+import { getDbObjectCapabilities } from '../dbObjectCapabilities'
 import { normalizeDbTypeName } from '../dbTypeGuards'
 import { resolveSqlDialect, type SqlDialectId } from './sqlDialect'
 
@@ -231,8 +232,8 @@ const MYSQL_SNIPPETS: SqlSnippetDef[] = [
     detail: 'MySQL · 列出触发器',
     body: 'SHOW TRIGGERS$0',
     dialects: ['mysql'],
-    // Doris / StarRocks 无触发器
-    excludeDbTypes: ['DORIS', 'STARROCKS'],
+    // Doris / StarRocks / SelectDB 无触发器
+    excludeDbTypes: ['DORIS', 'STARROCKS', 'SELECTDB'],
   },
   {
     key: 'my-show-procedure-status',
@@ -241,8 +242,8 @@ const MYSQL_SNIPPETS: SqlSnippetDef[] = [
     detail: 'MySQL · 列出存储过程',
     body: "SHOW PROCEDURE STATUS WHERE Db = ${1:DATABASE()}$0",
     dialects: ['mysql'],
-    // Doris / StarRocks 无存储过程
-    excludeDbTypes: ['DORIS', 'STARROCKS'],
+    // Doris / StarRocks / SelectDB 无存储过程
+    excludeDbTypes: ['DORIS', 'STARROCKS', 'SELECTDB'],
   },
   {
     key: 'my-show-processlist',
@@ -275,7 +276,7 @@ const MYSQL_SNIPPETS: SqlSnippetDef[] = [
     detail: 'MySQL 8+ · 执行计划与实测耗时',
     body: 'EXPLAIN ANALYZE\n${1:SELECT 1}$0',
     dialects: ['mysql'],
-    excludeDbTypes: ['DORIS', 'STARROCKS'],
+    excludeDbTypes: ['DORIS', 'STARROCKS', 'SELECTDB'],
   },
   {
     key: 'my-table-size',
@@ -716,6 +717,14 @@ const ALL_SNIPPETS: SqlSnippetDef[] = [
   ...CLICKHOUSE_SNIPPETS,
 ]
 
+const TABLE_DDL_SNIPPET_KEYS = new Set(['create-table', 'create-index', 'alter-add-column'])
+const VIEW_DDL_SNIPPET_KEYS = new Set(['create-view'])
+const TABLE_INSERT_SNIPPET_KEYS = new Set([
+  'insert-values', 'insert-select', 'my-upsert',
+  'pg-upsert', 'pg-on-conflict-nothing', 'pg-returning',
+])
+const TABLE_UPDATE_SNIPPET_KEYS = new Set(['update-set', 'delete-where'])
+
 /** 便于测试穷举全部片段。 */
 export function getAllSqlSnippets(): SqlSnippetDef[] {
   return ALL_SNIPPETS
@@ -723,14 +732,20 @@ export function getAllSqlSnippets(): SqlSnippetDef[] {
 
 /**
  * 取某个 dbType 可用的片段：通用档 + 归属方言档，再剔掉 excludeDbTypes。
+ * 对象能力未开放写入或 DDL 时，同步剔除对应 DML / DDL 片段。
  * 非 SQL 数据源返回空数组。
  */
 export function getSqlSnippets(dbType?: string): SqlSnippetDef[] {
   const dialect = resolveSqlDialect(dbType)
   if (!dialect) return []
   const normalized = normalizeDbTypeName(dbType)
+  const capabilities = getDbObjectCapabilities(dbType)
   return ALL_SNIPPETS.filter(def => {
     if (def.excludeDbTypes?.includes(normalized)) return false
+    if (TABLE_DDL_SNIPPET_KEYS.has(def.key) && capabilities.actions.table.create !== true) return false
+    if (VIEW_DDL_SNIPPET_KEYS.has(def.key) && capabilities.actions.view.create !== true) return false
+    if (TABLE_INSERT_SNIPPET_KEYS.has(def.key) && capabilities.actions.table.generateInsert !== true) return false
+    if (TABLE_UPDATE_SNIPPET_KEYS.has(def.key) && capabilities.actions.table.generateUpdate !== true) return false
     return def.dialects === 'all' || def.dialects.includes(dialect)
   })
 }

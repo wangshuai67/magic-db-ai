@@ -17,8 +17,13 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.web.servlet.MockMvc;
 
+import javax.tools.ToolProvider;
 import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.jar.JarEntry;
 import java.util.jar.JarOutputStream;
 
@@ -26,6 +31,7 @@ import static org.hamcrest.Matchers.greaterThan;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
@@ -52,6 +58,48 @@ class DriverCenterControllerTest {
 
     @Autowired
     private DriverDownloadTaskMapper downloadTaskMapper;
+
+    @Test
+    void directCuratedDownloadSeedsCatalogAndCreatesLockedTask() throws Exception {
+        // Deliberately do not call GET /api/drivers first. The endpoint must seed missing built-ins
+        // itself and create a registry-locked task for each currently curated driver.
+        for (String driverKey : List.of("neo4j", "orientdb")) {
+            descriptorMapper.delete(new LambdaQueryWrapper<DriverDescriptor>()
+                    .eq(DriverDescriptor::getDriverKey, driverKey));
+            String artifactSetId = "neo4j".equals(driverKey)
+                    ? "neo4j-jdbc-full-bundle-6.14.0"
+                    : "orientdb-jdbc-3.2.55";
+
+            mockMvc.perform(post("/api/drivers/{driverKey}/libraries/0/download-tasks", driverKey))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(200))
+                    .andExpect(jsonPath("$.data.driverKey").value(driverKey))
+                    .andExpect(jsonPath("$.data.libraryIndex").value(0))
+                    .andExpect(jsonPath("$.data.status").value("PENDING"))
+                    .andExpect(jsonPath("$.data.registryRevision", greaterThan(0)))
+                    .andExpect(jsonPath("$.data.artifactSetId").value(artifactSetId))
+                    .andExpect(jsonPath("$.data.installKey", notNullValue()))
+                    .andExpect(jsonPath("$.data.artifactFingerprint", notNullValue()))
+                    .andExpect(jsonPath("$.data.expectedSha256", notNullValue()))
+                    .andExpect(jsonPath("$.data.verificationStatus").value("PENDING"));
+
+            DriverDescriptor seeded = descriptorMapper.selectOne(new LambdaQueryWrapper<DriverDescriptor>()
+                    .eq(DriverDescriptor::getDriverKey, driverKey)
+                    .last("LIMIT 1"));
+            assertNotNull(seeded);
+            assertEquals(0, seeded.getCustom());
+            assertEquals(1L, downloadTaskMapper.selectCount(new LambdaQueryWrapper<DriverDownloadTask>()
+                    .eq(DriverDownloadTask::getDriverKey, driverKey)));
+        }
+    }
+
+    @Test
+    void synchronousInstallRouteReturnsRealHttp404() throws Exception {
+        mockMvc.perform(post("/api/drivers/mysql/libraries/1/install"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value(404))
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("接口不存在")));
+    }
 
     @Test
     void shouldManageDriverCenterLifecycle() throws Exception {
@@ -131,6 +179,47 @@ class DriverCenterControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.status").value("installed"));
 
+        DriverDescriptor custom = descriptorMapper.selectOne(
+                new LambdaQueryWrapper<DriverDescriptor>()
+                        .eq(DriverDescriptor::getDriverKey, "custom-test-driver")
+                        .last("LIMIT 1"));
+        List<DriverLibrary> beforeUpdate = libraries(custom.getId());
+        Long definitionId = beforeUpdate.get(0).getId();
+        Long uploadId = beforeUpdate.get(1).getId();
+        Path uploadedPath = Path.of(beforeUpdate.get(1).getPath());
+        assertTrue(Files.isRegularFile(uploadedPath));
+
+        String editDefinitionOnly = updateJson.replace(
+                "\"name\": \"example-driver\",",
+                "\"id\": " + definitionId + ",\n"
+                        + "                      \"name\": \"example-driver\",");
+        String editWithInstalledUpload = editDefinitionOnly.replace(
+                "\"mavenCoords\": \"com.example:example-driver:1.0.0\"\n"
+                        + "    }\n"
+                        + "  ],",
+                "\"mavenCoords\": \"com.example:example-driver:1.0.0\"\n"
+                        + "    },\n"
+                        + "    {\n"
+                        + "      \"id\": " + uploadId + ",\n"
+                        + "      \"name\": \"example-driver.jar\",\n"
+                        + "      \"type\": \"jar\",\n"
+                        + "      \"version\": \"\",\n"
+                        + "      \"size\": \"client-controlled\",\n"
+                        + "      \"status\": \"installed\",\n"
+                        + "      \"path\": \"" + jsonEscape(uploadedPath.toString()) + "\",\n"
+                        + "      \"mavenCoords\": \"\",\n"
+                        + "      \"files\": []\n"
+                        + "    }\n"
+                        + "  ],");
+        mockMvc.perform(put("/api/drivers/custom-test-driver")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(editWithInstalledUpload))
+                .andExpect(status().isOk());
+        List<DriverLibrary> afterStableUpdate = libraries(custom.getId());
+        assertEquals(List.of(definitionId, uploadId),
+                afterStableUpdate.stream().map(DriverLibrary::getId).toList());
+        assertTrue(Files.isRegularFile(uploadedPath));
+
         mockMvc.perform(get("/api/drivers/custom-test-driver/classes"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data[0]").value("com.example.Driver"));
@@ -139,7 +228,23 @@ class DriverCenterControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.id").value(notNullValue()))
                 .andExpect(jsonPath("$.data.custom").value(true))
-                .andExpect(jsonPath("$.data.name").value("Custom Test Driver (副本)"));
+                .andExpect(jsonPath("$.data.name").value("Custom Test Driver (副本)"))
+                .andExpect(jsonPath("$.data.libraries.length()").value(2))
+                .andExpect(jsonPath("$.data.libraries[0].status").value("missing"))
+                .andExpect(jsonPath("$.data.libraries[0].path").value(""))
+                .andExpect(jsonPath("$.data.libraries[0].files.length()").value(0))
+                .andExpect(jsonPath("$.data.libraries[1].status").value("missing"))
+                .andExpect(jsonPath("$.data.libraries[1].path").value(""))
+                .andExpect(jsonPath("$.data.libraries[1].files.length()").value(0));
+
+        mockMvc.perform(put("/api/drivers/custom-test-driver")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(editDefinitionOnly))
+                .andExpect(status().isOk());
+        List<DriverLibrary> afterRemoval = libraries(custom.getId());
+        assertEquals(List.of(definitionId),
+                afterRemoval.stream().map(DriverLibrary::getId).toList());
+        assertFalse(Files.exists(uploadedPath));
 
         mockMvc.perform(delete("/api/drivers/custom-test-driver"))
                 .andExpect(status().isOk())
@@ -183,6 +288,17 @@ class DriverCenterControllerTest {
         }
     }
 
+    private List<DriverLibrary> libraries(Long driverId) {
+        return libraryMapper.selectList(new LambdaQueryWrapper<DriverLibrary>()
+                .eq(DriverLibrary::getDriverId, driverId)
+                .orderByAsc(DriverLibrary::getSortOrder)
+                .orderByAsc(DriverLibrary::getId));
+    }
+
+    private String jsonEscape(String value) {
+        return value.replace("\\", "\\\\").replace("\"", "\\\"");
+    }
+
     private void insertDownloadTask(String taskId, String driverKey, String status, LocalDateTime createTime) {
         DriverDownloadTask task = new DriverDownloadTask();
         task.setTaskId(taskId);
@@ -196,11 +312,54 @@ class DriverCenterControllerTest {
     }
 
     private byte[] testDriverJar() throws Exception {
+        Path sourceDir = Files.createTempDirectory("driver-center-source");
+        Path classesDir = Files.createTempDirectory("driver-center-classes");
+        Path source = sourceDir.resolve("Driver.java");
+        Files.writeString(source, """
+                package com.example;
+                public class Driver implements java.sql.Driver {
+                  public boolean acceptsURL(String url){ return url != null && url.startsWith("jdbc:example:"); }
+                  public java.sql.Connection connect(String u, java.util.Properties p){ return null; }
+                  public java.sql.DriverPropertyInfo[] getPropertyInfo(String u, java.util.Properties p){ return new java.sql.DriverPropertyInfo[0]; }
+                  public int getMajorVersion(){ return 1; }
+                  public int getMinorVersion(){ return 0; }
+                  public boolean jdbcCompliant(){ return false; }
+                  public java.util.logging.Logger getParentLogger(){ return java.util.logging.Logger.getGlobal(); }
+                }
+                """, StandardCharsets.UTF_8);
+        int result = ToolProvider.getSystemJavaCompiler().run(
+                null, null, null, "-d", classesDir.toString(), source.toString());
+        if (result != 0) {
+            throw new IllegalStateException("fixture javac failed: " + result);
+        }
+
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         try (JarOutputStream jar = new JarOutputStream(out)) {
-            jar.putNextEntry(new JarEntry("META-INF/services/java.sql.Driver"));
-            jar.write("com.example.Driver\n".getBytes());
+            jar.putNextEntry(new JarEntry("com/example/Driver.class"));
+            Files.copy(classesDir.resolve("com/example/Driver.class"), jar);
             jar.closeEntry();
+            jar.putNextEntry(new JarEntry("META-INF/services/java.sql.Driver"));
+            jar.write("com.example.Driver\n".getBytes(StandardCharsets.UTF_8));
+            jar.closeEntry();
+        } finally {
+            try (var paths = Files.walk(sourceDir)) {
+                paths.sorted(java.util.Comparator.reverseOrder()).forEach(path -> {
+                    try {
+                        Files.deleteIfExists(path);
+                    } catch (Exception ignored) {
+                        // Temp fixture cleanup is best effort.
+                    }
+                });
+            }
+            try (var paths = Files.walk(classesDir)) {
+                paths.sorted(java.util.Comparator.reverseOrder()).forEach(path -> {
+                    try {
+                        Files.deleteIfExists(path);
+                    } catch (Exception ignored) {
+                        // Temp fixture cleanup is best effort.
+                    }
+                });
+            }
         }
         return out.toByteArray();
     }
@@ -212,14 +371,14 @@ class DriverCenterControllerTest {
 
         String updateJson = """
                 {
-                  "id": "mysql",
-                  "name": "MySQL Changed",
+                  "id": "iotdb",
+                  "name": "Apache IoTDB Changed",
                   "description": "Changed",
-                  "category": "sql",
-                  "driverClass": "com.mysql.cj.jdbc.Driver",
-                  "sampleUrl": "jdbc:mysql://${host}:${port}/${database}",
-                  "defaultPort": 3307,
-                  "defaultDatabase": "mysql",
+                  "category": "timeseries",
+                  "driverClass": "org.apache.iotdb.jdbc.IoTDBDriver",
+                  "sampleUrl": "jdbc:iotdb://${host}:${port}/",
+                  "defaultPort": 6668,
+                  "defaultDatabase": "",
                   "defaultUser": "root",
                   "webUrl": "",
                   "icon": "icon-DB",
@@ -228,7 +387,7 @@ class DriverCenterControllerTest {
                   "custom": false,
                   "libraries": [],
                   "connectionProperties": {},
-                  "providerId": "mysql",
+                  "providerId": "generic",
                   "threadSafe": true,
                   "instantiable": true,
                   "disabled": false,
@@ -236,16 +395,16 @@ class DriverCenterControllerTest {
                 }
                 """;
 
-        mockMvc.perform(put("/api/drivers/mysql")
+        mockMvc.perform(put("/api/drivers/iotdb")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(updateJson))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.name").value("MySQL Changed"));
+                .andExpect(jsonPath("$.data.name").value("Apache IoTDB Changed"));
 
-        mockMvc.perform(post("/api/drivers/mysql/reset"))
+        mockMvc.perform(post("/api/drivers/iotdb/reset"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.name").value("MySQL"))
-                .andExpect(jsonPath("$.data.defaultPort").value(3306))
+                .andExpect(jsonPath("$.data.name").value("Apache IoTDB"))
+                .andExpect(jsonPath("$.data.defaultPort").value(6667))
                 .andExpect(jsonPath("$.data.custom").value(false));
     }
 
@@ -254,22 +413,23 @@ class DriverCenterControllerTest {
         mockMvc.perform(get("/api/drivers"))
                 .andExpect(status().isOk());
 
+        String driverKey = "custom-classpath-availability";
         String updateJson = """
                 {
-                  "id": "mysql",
-                  "name": "MySQL",
-                  "description": "MySQL JDBC 驱动",
+                  "id": "custom-classpath-availability",
+                  "name": "Custom Classpath Driver",
+                  "description": "Classpath availability persistence contract",
                   "category": "sql",
                   "driverClass": "com.mysql.cj.jdbc.Driver",
                   "sampleUrl": "jdbc:mysql://${host}:${port}/${database}?useSSL=false&serverTimezone=UTC&allowPublicKeyRetrieval=true",
                   "defaultPort": 3306,
                   "defaultDatabase": "mysql",
                   "defaultUser": "root",
-                  "webUrl": "https://www.mysql.com/products/connector/",
+                  "webUrl": "",
                   "icon": "icon-DB",
                   "embedded": false,
-                  "promoted": true,
-                  "custom": false,
+                  "promoted": false,
+                  "custom": true,
                   "libraries": [
                     {
                       "name": "mysql-connector-j",
@@ -290,14 +450,20 @@ class DriverCenterControllerTest {
                 }
                 """;
 
-        mockMvc.perform(put("/api/drivers/mysql")
+        mockMvc.perform(post("/api/drivers")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(updateJson))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.id").value(driverKey));
+
+        mockMvc.perform(put("/api/drivers/{driverKey}", driverKey)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(updateJson))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.libraries[0].status").value("available"));
 
         DriverDescriptor descriptor = descriptorMapper.selectOne(new LambdaQueryWrapper<DriverDescriptor>()
-                .eq(DriverDescriptor::getDriverKey, "mysql")
+                .eq(DriverDescriptor::getDriverKey, driverKey)
                 .last("LIMIT 1"));
         assertNotNull(descriptor);
         DriverLibrary library = libraryMapper.selectOne(new LambdaQueryWrapper<DriverLibrary>()

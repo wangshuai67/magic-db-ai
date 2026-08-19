@@ -12,5 +12,7 @@ public interface DriverDownloadTaskService {
 
     DriverDownloadTaskVO cancelTask(String taskId);
 
+    DriverDownloadTaskVO retryTask(String taskId);
+
     List<DriverDownloadTaskVO> listTasks(String driverKey, int limit);
 }

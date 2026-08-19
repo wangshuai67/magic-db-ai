@@ -1,6 +1,6 @@
 """结果集 AI 问数 + 数据质量检查（AI-TASK-020/021/022/023）"""
 from tests.config import *
-from tests.utils import api_post, ok, fail, skip, run_module, get_module_name
+from tests.utils import api_post, api_post_ai, ok, fail, skip, run_module, get_module_name
 
 
 def test_all():
@@ -49,7 +49,7 @@ def test_all():
             f"样本行: {row_sample}\n\n"
             f"请给出数据总结。"
         )
-        data = api_post("/api/ai/explain-sql", {"sql": prompt}, timeout=60)
+        data = api_post_ai("/api/ai/explain-sql", {"sql": prompt}, timeout=60)
         result = data.get("data", "")
         assert result, "AI 结果集问数返回空结果"
         ok("AI 结果集问数", f"结果长度={len(result)}")
@@ -69,7 +69,7 @@ def test_all():
             f"样本行: {row_sample}\n\n"
             f"请分析：1. 空值情况 2. 数据类型一致性 3. 异常值 4. 改进建议"
         )
-        data = api_post("/api/ai/explain-sql", {"sql": prompt}, timeout=60)
+        data = api_post_ai("/api/ai/explain-sql", {"sql": prompt}, timeout=60)
         result = data.get("data", "")
         assert result, "AI 数据质量检查返回空结果"
         ok("AI 数据质量检查", f"结果长度={len(result)}")
@@ -88,7 +88,7 @@ def test_all():
             f"列: {col_desc}\n\n"
             f"请输出 SQL 和简要说明。"
         )
-        data = api_post("/api/ai/explain-sql", {"sql": prompt}, timeout=60)
+        data = api_post_ai("/api/ai/explain-sql", {"sql": prompt}, timeout=60)
         result = data.get("data", "")
         assert result, "AI 后续查询建议返回空结果"
         has_sql = "SELECT" in result.upper() or "select" in result

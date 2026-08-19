@@ -34,13 +34,15 @@ public final class MigrationTypeRules {
     private static final int ORACLE_NUMBER_MAX_PRECISION = 38;
 
     private static final Set<String> MYSQL_FAMILY = Set.of(
-            "MYSQL", "MARIADB", "TIDB", "OCEANBASE", "DORIS", "STARROCKS");
+            "MYSQL", "MARIADB", "TIDB", "OCEANBASE", "DORIS", "STARROCKS",
+            "PERCONA", "MATRIXONE", "GREPTIMEDB", "AURORA_MYSQL");
 
     private static final Set<String> ORACLE_FAMILY = Set.of(
-            "ORACLE", "DM", "DAMENG", "OCEANBASE_ORACLE");
+            "ORACLE", "DM", "DAMENG", "OCEANBASE_ORACLE", "ORACLE_AUTONOMOUS");
 
     private static final Set<String> PG_FAMILY = Set.of(
-            "POSTGRESQL", "OPENGAUSS", "GAUSSDB", "KINGBASE", "KINGBASE_ES", "SUNDB", "COCKROACHDB");
+            "POSTGRESQL", "OPENGAUSS", "GAUSSDB", "KINGBASE", "KINGBASE_ES", "SUNDB", "COCKROACHDB",
+            "TIMESCALEDB", "EDB", "NEON", "SUPABASE", "RISINGWAVE", "MATERIALIZE", "CRATEDB", "AURORA_POSTGRESQL");
 
     /** 单条类型风险。risk 用于向上聚合 overallRisk，message 直接进报告 */
     public static class TypeFinding {

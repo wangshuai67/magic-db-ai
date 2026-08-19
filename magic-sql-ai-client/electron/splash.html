@@ -78,7 +78,7 @@
       align-items: center;
       width: 100%;
       height: 100%;
-      padding: 56px 48px 34px;
+      padding: 44px 40px 26px;
       -webkit-app-region: drag;
     }
 
@@ -247,12 +247,13 @@
     }
     .startup-actions {
       display: none;
-      gap: 10px;
-      margin-top: 14px;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 12px;
     }
     .startup-actions button {
       height: 28px;
-      padding: 0 14px;
+      padding: 0 12px;
       border: 1px solid rgba(139, 92, 246, 0.45);
       border-radius: 6px;
       background: rgba(139, 92, 246, 0.14);
@@ -262,6 +263,9 @@
       cursor: pointer;
     }
     .startup-actions button:hover { background: rgba(139, 92, 246, 0.28); }
+    .startup-actions button:disabled { cursor: wait; opacity: 0.55; }
+    #reset-local-data { display: none; }
+    body.datasource-secret-recovery #reset-local-data { display: inline-block; }
     body.error .startup-error { display: block; }
     body.error .startup-actions { display: flex; }
   </style>
@@ -300,6 +304,7 @@
       <div class="startup-error" id="startup-error"></div>
       <div class="startup-actions" id="startup-actions">
         <button id="retry-startup">重试</button>
+        <button id="reset-local-data">备份并重置本地配置</button>
         <button id="open-log">打开日志</button>
         <button id="open-install">打开安装目录</button>
         <button id="exit-app">退出</button>
@@ -312,6 +317,7 @@
     const STAGE_PROGRESS = {
       'app-ready': 6,
       'check-jre': 14,
+      'check-datasource-secret': 20,
       'find-port': 24,
       'locate-jar': 34,
       'start-backend': 48,
@@ -326,6 +332,7 @@
     const STAGE_LABELS = {
       'app-ready': '正在初始化应用',
       'check-jre': '检查 Java 运行环境',
+      'check-datasource-secret': '检查本地数据源密钥',
       'find-port': '检测可用端口',
       'locate-jar': '定位后端服务',
       'start-backend': '启动后端服务',
@@ -344,6 +351,8 @@
     const subMessage = document.getElementById('sub-message')
     const subStats = document.getElementById('sub-stats')
     const errorBox = document.getElementById('startup-error')
+    const actionButtons = [...document.querySelectorAll('#startup-actions button')]
+    const resetLocalDataButton = document.getElementById('reset-local-data')
     const brandVersion = document.getElementById('brand-version')
 
     const version = new URLSearchParams(location.search).get('v')
@@ -384,10 +393,17 @@
       percentText.textContent = `${rounded}%`
     }
 
+    function setRecoveryActionsDisabled(disabled) {
+      for (const button of actionButtons) button.disabled = disabled
+    }
+
     function renderStartupState(state) {
       if (!state) return
       const failed = state.status === 'error'
+      const canResetLocalData = failed && state.errorCode === 'DATASOURCE_SECRET_MIGRATION_REQUIRED'
       document.body.classList.toggle('error', failed)
+      document.body.classList.toggle('datasource-secret-recovery', canResetLocalData)
+      if (!canResetLocalData) setRecoveryActionsDisabled(false)
 
       stageLabel.textContent = failed
         ? '启动遇到问题'
@@ -415,6 +431,18 @@
     if (window.startupSplash) {
       window.startupSplash.onState(renderStartupState)
       document.getElementById('retry-startup').addEventListener('click', () => window.startupSplash.retry())
+      resetLocalDataButton.addEventListener('click', async () => {
+        if (resetLocalDataButton.disabled) return
+        setRecoveryActionsDisabled(true)
+        try {
+          const result = await window.startupSplash.resetLocalData()
+          if (!result?.success && !result?.canceled) {
+            errorBox.textContent = result?.error || '本地配置备份或重置失败'
+          }
+        } finally {
+          setRecoveryActionsDisabled(false)
+        }
+      })
       document.getElementById('open-log').addEventListener('click', () => window.startupSplash.openLogDir())
       document.getElementById('open-install').addEventListener('click', () => window.startupSplash.openInstallDir())
       document.getElementById('exit-app').addEventListener('click', () => window.startupSplash.exit())

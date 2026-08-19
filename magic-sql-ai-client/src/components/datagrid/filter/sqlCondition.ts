@@ -1,4 +1,4 @@
-export type GridFilterDialect = 'mysql' | 'postgresql' | 'oracle' | 'sqlserver'
+export type GridFilterDialect = 'mysql' | 'postgresql' | 'oracle' | 'sqlserver' | 'ansi' | 'backtick'
 export type GridFilterOperator = 'like' | 'not-like' | 'is-null' | 'is-not-null'
 
 const GRID_FILTER_OPERATORS = new Set<GridFilterOperator>(['like', 'not-like', 'is-null', 'is-not-null'])
@@ -33,14 +33,34 @@ const DIALECT_ALIASES: Record<string, GridFilterDialect> = {
   mariadb: 'mysql',
   tidb: 'mysql',
   oceanbase: 'mysql',
+  doris: 'mysql',
+  starrocks: 'mysql',
+  selectdb: 'mysql',
+  goldendb: 'mysql',
+  tdsql: 'mysql',
+  polardb: 'mysql',
+  greatsql: 'mysql',
+  manticore: 'mysql',
+  manticoresearch: 'mysql',
   postgresql: 'postgresql',
   postgres: 'postgresql',
   pg: 'postgresql',
+  cloudberry: 'postgresql',
+  apachecloudberry: 'postgresql',
+  kwdb: 'postgresql',
+  questdb: 'postgresql',
   oracle: 'oracle',
   oracle12c: 'oracle',
   sqlserver: 'sqlserver',
   mssql: 'sqlserver',
   microsoftsqlserver: 'sqlserver',
+  ansi: 'ansi',
+  trino: 'ansi',
+  backtick: 'backtick',
+  iotdb: 'backtick',
+  apacheiotdb: 'backtick',
+  spark: 'backtick',
+  apachespark: 'backtick',
 }
 
 function normalizedDialectName(value: string): string {
@@ -56,7 +76,7 @@ export function resolveGridFilterDialect(value: GridFilterDialect | string): Gri
 export function quoteGridFilterIdentifier(identifier: string, dialectInput: GridFilterDialect | string): string {
   if (!identifier || identifier.includes('\0')) throw new Error('Grid filter column name must be a non-empty identifier')
   const dialect = resolveGridFilterDialect(dialectInput)
-  if (dialect === 'mysql') return `\`${identifier.replace(/`/g, '``')}\``
+  if (dialect === 'mysql' || dialect === 'backtick') return `\`${identifier.replace(/`/g, '``')}\``
   if (dialect === 'sqlserver') return `[${identifier.replace(/]/g, ']]')}]`
   return `"${identifier.replace(/"/g, '""')}"`
 }

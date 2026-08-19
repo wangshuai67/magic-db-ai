@@ -596,6 +596,19 @@ def _exec_sql_query(ds_id, db_name, sql):
     return None
 
 
+def _select_work_database(db_type, ds_name, databases):
+    """选择 DDL 测试工作库；Oracle 必须使用当前连接用户 schema。"""
+    if str(db_type).upper() == "ORACLE":
+        config = next(
+            (item for item in _HOME_CONFIG.get("databases", []) if item.get("name") == ds_name),
+            {},
+        )
+        username = str(config.get("username") or "").strip()
+        if username:
+            return username.upper()
+    return databases[0] if databases else None
+
+
 def test_09_ddl_operations():
     """对每种数据库类型执行 DDL 操作：CREATE DATABASE → TABLE → VIEW → CRUD → DROP"""
     mod = get_module_name()
@@ -629,8 +642,9 @@ def test_09_ddl_operations():
         steps_ok = 0
         steps_total = 0
 
-        # 选择一个工作数据库来存放测试表
-        work_db = dbs[0] if dbs else None
+        # Oracle 的 metadata/databases 会返回大量可见 schema，首项不一定是当前用户。
+        # 在其他用户 schema 下建表会触发 ORA-01031，因此 Oracle 固定使用连接用户名。
+        work_db = _select_work_database(db_type, ds_name, dbs)
         if not work_db:
             print(f"      无可用数据库，跳过")
             continue
@@ -657,8 +671,7 @@ def test_09_ddl_operations():
                 pass
         _enable_guard()
 
-        # Step 1: CREATE DATABASE（通过后端 API）
-        steps_total += 1
+        # Step 1: CREATE DATABASE（能力探测；不属于 CRUD+VIEW 必测计分）
         create_db_success = False
         try:
             result = api_post("/api/metadata/databases", {
@@ -669,7 +682,6 @@ def test_09_ddl_operations():
                 create_db_success = True
                 has_created_db = True
                 work_db = TEST_DB
-                steps_ok += 1
                 print(f"      [OK] CREATE DATABASE {TEST_DB}")
             else:
                 msg = result.get("message", "")[:40]
@@ -677,7 +689,6 @@ def test_09_ddl_operations():
                     # DB already exists — use it
                     has_created_db = False  # 不是我们创建的，不删除
                     work_db = TEST_DB
-                    steps_ok += 1
                     print(f"      [OK] DATABASE {TEST_DB} 已存在，复用")
                 else:
                     print(f"      [SKIP] CREATE DATABASE: {msg}")
@@ -693,7 +704,6 @@ def test_09_ddl_operations():
                     if create_db_success:
                         has_created_db = True
                         work_db = TEST_DB
-                        steps_ok += 1
                         print(f"      [OK] CREATE DATABASE (SQL) {TEST_DB}")
                     else:
                         # 可能 DB 已存在，尝试直接使用

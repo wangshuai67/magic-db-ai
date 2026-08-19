@@ -29,6 +29,13 @@ export interface DataSource {
   updateTime?: string
 }
 
+/** Metadata returned by the shared /db-types catalog endpoint. */
+export interface DbTypeMeta {
+  name: string
+  displayName: string
+  driverClass: string
+}
+
 export interface ImportResult {
   success: number
   failed: number
@@ -114,7 +121,7 @@ export function testConnectionWithoutSave(data: DataSource) {
 }
 
 export function getDbTypes() {
-  return request.get<{ name: string; displayName: string; driverClass: string }[]>('/db-types')
+  return request.get<DbTypeMeta[]>('/db-types')
 }
 
 export function importNavicatConnections(file: File) {

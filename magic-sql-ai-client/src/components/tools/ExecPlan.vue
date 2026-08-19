@@ -10,7 +10,7 @@
         <el-select v-model="selectedDb" placeholder="数据库" size="small" style="width:140px" clearable>
           <el-option v-for="db in databases" :key="db" :label="db" :value="db" />
         </el-select>
-        <el-button type="primary" size="small" :loading="loading" @click="runExplain">分析执行计划</el-button>
+        <el-button type="primary" size="small" :loading="loading" :disabled="execPlanUnsupported" :title="execPlanUnsupported ? '当前数据库类型尚未验证执行计划' : ''" @click="runExplain">分析执行计划</el-button>
       </div>
     </div>
 
@@ -123,6 +123,7 @@ import { getDataSourceList } from '../../api/datasource'
 import { getDatabases } from '../../api/metadata'
 import { explainSql, optimizeSql, explainPlanAi, generateIndex } from '../../api/ai'
 import { isRelationalToolUnsupportedDbType, relationalToolUnsupportedMessage } from '../../utils/dbTypeGuards'
+import { isWorkbenchExecPlanUnsupportedDbType } from '../../utils/workbenchHelpers'
 import DIcon from '../DIcon.vue'
 
 interface ExplainPlanVO {
@@ -151,6 +152,13 @@ const result = ref<ExplainPlanVO | null>(null)
 const dataSources = ref<{ id: number; name: string; dbType?: string }[]>([])
 const databases = ref<string[]>([])
 const selectedDataSource = computed(() => dataSources.value.find(ds => ds.id === selectedDs.value))
+const execPlanUnsupported = computed(() => isWorkbenchExecPlanUnsupportedDbType(selectedDataSource.value?.dbType))
+
+function warnUnverifiedExecPlan(): boolean {
+  if (!execPlanUnsupported.value) return false
+  ElMessage.warning('当前数据库类型尚未验证执行计划，仅开放已验证的工作台动作')
+  return true
+}
 
 // AI 解读状态
 const aiExplainLoading = ref(false)
@@ -173,6 +181,7 @@ watch(selectedDs, async (id) => {
   databases.value = []
   selectedDb.value = ''
   if (!id) return
+  if (warnUnverifiedExecPlan()) return
   if (isRelationalToolUnsupportedDbType(selectedDataSource.value?.dbType)) {
     ElMessage.warning(relationalToolUnsupportedMessage(selectedDataSource.value?.dbType))
     return
@@ -186,6 +195,7 @@ watch(selectedDs, async (id) => {
 async function runExplain() {
   if (!sql.value.trim()) return ElMessage.warning('请输入 SQL')
   if (!selectedDs.value) return ElMessage.warning('请选择数据源')
+  if (warnUnverifiedExecPlan()) return
   if (isRelationalToolUnsupportedDbType(selectedDataSource.value?.dbType)) {
     ElMessage.warning(relationalToolUnsupportedMessage(selectedDataSource.value?.dbType))
     return

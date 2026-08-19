@@ -19,7 +19,7 @@ from tests.config import (
     POSTGRESQL_PORT, POSTGRESQL_USER, POSTGRESQL_PASS,
     SQLSERVER_PORT, SQLSERVER_USER, SQLSERVER_PASS,
 )
-from tests.utils import api_get, api_post, ok, fail, skip, run_module, get_module_name
+from tests.utils import api_get, api_post, api_put, ok, fail, skip, run_module, get_module_name
 
 # 允许指向临时后端（例如验证新端点时另起的实例），不改全局默认值
 _OVERRIDE = os.environ.get("MAGIC_TEST_BASE_URL")
@@ -261,9 +261,29 @@ def _run_sqlserver(mod):
 
 def test_all():
     mod = get_module_name()
-    _run_pg(mod)
-    _run_mysql(mod)
-    _run_sqlserver(mod)
+    original_guard = None
+    try:
+        original_guard = (api_get("/api/settings/sql-safety").get("data") or {}).get("guardEnabled")
+        api_put("/api/settings/sql-safety", {"guardEnabled": False})
+        current_guard = (api_get("/api/settings/sql-safety").get("data") or {}).get("guardEnabled")
+        assert current_guard is False, f"未能临时关闭 SQL 安全守卫: guardEnabled={current_guard}"
+    except Exception as exc:
+        fail("临时关闭SQL安全守卫", exc, mod)
+        return
+
+    try:
+        _run_pg(mod)
+        _run_mysql(mod)
+        _run_sqlserver(mod)
+    finally:
+        if original_guard is not None:
+            try:
+                api_put("/api/settings/sql-safety", {"guardEnabled": original_guard})
+                restored = (api_get("/api/settings/sql-safety").get("data") or {}).get("guardEnabled")
+                assert restored is original_guard, \
+                    f"SQL 安全守卫未还原: expect={original_guard}, actual={restored}"
+            except Exception as exc:
+                fail("还原SQL安全守卫", exc, mod)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,327 @@
+package com.magicsqlai.service.impl;
+
+import com.magicsqlai.config.DynamicDataSource;
+import com.magicsqlai.entity.DataSource;
+import com.magicsqlai.mapper.DataSourceMapper;
+import com.magicsqlai.service.DataSourcePasswordCrypto;
+import com.magicsqlai.vo.SchemaHintVO;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.mockito.MockedStatic;
+
+import java.sql.Connection;
+import java.sql.DatabaseMetaData;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.Statement;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.nullable;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+class MetadataP1RoutingTest {
+
+    private DataSourceMapper mapper;
+    private DataSourcePasswordCrypto passwordCrypto;
+    private MetadataServiceImpl service;
+
+    @BeforeEach
+    void setUp() {
+        mapper = mock(DataSourceMapper.class);
+        passwordCrypto = mock(DataSourcePasswordCrypto.class);
+        service = new MetadataServiceImpl(mapper, passwordCrypto);
+        when(passwordCrypto.decryptIfPresent(nullable(String.class))).thenReturn("");
+    }
+
+    @Test
+    void iotdbDatabaseRouteDoesNotTouchJdbcMetadata() throws Exception {
+        Connection connection = mock(Connection.class);
+        Statement statement = mock(Statement.class);
+        ResultSet resultSet = mock(ResultSet.class);
+        when(connection.createStatement()).thenReturn(statement);
+        when(statement.executeQuery("SHOW DATABASES")).thenReturn(resultSet);
+        when(resultSet.next()).thenReturn(true, false);
+        when(resultSet.getString(1)).thenReturn("root.prod");
+
+        List<String> databases = withConnection("Apache IoTDB", connection, () -> service.getDatabases(7L));
+
+        assertEquals(List.of("root.prod"), databases);
+        verify(connection, never()).getMetaData();
+    }
+
+    @Test
+    void iotdbViewsReturnEmptyBeforeCreatingDataSource() throws Exception {
+        configureDataSource("Apache IoTDB");
+        try (MockedStatic<DynamicDataSource> dynamicDataSource = mockStatic(DynamicDataSource.class)) {
+            assertEquals(List.of(), service.getViews(7L, "root.factory", null));
+            dynamicDataSource.verifyNoInteractions();
+        }
+    }
+
+    @Test
+    void iotdbSchemaHintSmartAndSqlContextsUseTheSameFullTableName() throws Exception {
+        List<SchemaHintVO> hints = List.of(
+                withIotdbContext(() -> service.getSchemaHint(7L, "root.factory", null, true)),
+                withIotdbContext(() -> service.getSmartSchemaContext(
+                        7L, "root.factory", null, "device1 temperature")),
+                withIotdbContext(() -> service.getSchemaContextForSql(
+                        7L, "root.factory", null, "SELECT temperature FROM line1.device1"))
+        );
+
+        for (SchemaHintVO hint : hints) {
+            assertEquals(List.of("root.factory.line1.device1"), hint.getTables());
+            assertEquals(List.of("temperature"), hint.getColumns().get("root.factory.line1.device1"));
+            assertEquals(List.of("temperature: FLOAT"),
+                    hint.getColumnDetails().get("root.factory.line1.device1"));
+        }
+    }
+
+    @Test
+    void manticoreTableRouteUsesShowTablesInsteadOfJdbcMetadata() throws Exception {
+        Connection connection = mock(Connection.class);
+        Statement statement = mock(Statement.class);
+        ResultSet resultSet = mock(ResultSet.class);
+        when(connection.createStatement()).thenReturn(statement);
+        when(statement.executeQuery("SHOW TABLES")).thenReturn(resultSet);
+        when(resultSet.next()).thenReturn(true, false);
+        when(resultSet.getString("Table")).thenReturn("products");
+
+        List<String> tables = withConnection("Manticore Search", connection,
+                () -> service.getTables(7L, null, null));
+
+        assertEquals(List.of("products"), tables);
+        verify(connection, never()).getMetaData();
+    }
+
+    @Test
+    void manticoreSchemaHintUsesDescInsteadOfBatchJdbcColumns() throws Exception {
+        Connection listConnection = mock(Connection.class);
+        Statement listStatement = mock(Statement.class);
+        ResultSet tables = mock(ResultSet.class);
+        when(listConnection.createStatement()).thenReturn(listStatement);
+        when(listStatement.executeQuery("SHOW TABLES")).thenReturn(tables);
+        when(tables.next()).thenReturn(true, false);
+        when(tables.getString("Table")).thenReturn("products");
+
+        Connection detailConnection = mock(Connection.class);
+        Statement descStatement = mock(Statement.class);
+        Statement indexStatement = mock(Statement.class);
+        ResultSet columns = mock(ResultSet.class);
+        ResultSet indices = mock(ResultSet.class);
+        when(detailConnection.createStatement()).thenReturn(descStatement, indexStatement);
+        when(descStatement.executeQuery("DESC `products`")).thenReturn(columns);
+        when(columns.next()).thenReturn(true, false);
+        when(columns.getString("Field")).thenReturn("title");
+        when(columns.getString("Type")).thenReturn("text");
+        when(indexStatement.executeQuery("SHOW TABLE `products` INDEXES")).thenReturn(indices);
+        when(indices.next()).thenReturn(false);
+
+        SchemaHintVO hint = withConnections("Manticore Search", List.of(listConnection, detailConnection),
+                () -> service.getSchemaHint(7L, null, null, true));
+
+        assertEquals(List.of("title"), hint.getColumns().get("products"));
+        verify(listConnection, never()).getMetaData();
+        verify(detailConnection, never()).getMetaData();
+    }
+
+    @Test
+    void sparkDatabaseRouteUsesShowDatabases() throws Exception {
+        Connection connection = mock(Connection.class);
+        Statement statement = mock(Statement.class);
+        ResultSet resultSet = mock(ResultSet.class);
+        when(connection.createStatement()).thenReturn(statement);
+        when(statement.executeQuery("SHOW DATABASES")).thenReturn(resultSet);
+        when(resultSet.next()).thenReturn(true, false);
+        when(resultSet.getString("namespace")).thenReturn("analytics");
+
+        List<String> databases = withConnection("Apache Spark", connection, () -> service.getDatabases(7L));
+
+        assertEquals(List.of("analytics"), databases);
+        verify(connection, never()).getMetaData();
+    }
+
+    @Test
+    void sparkSmartContextUsesDescribeInsteadOfBatchJdbcColumns() throws Exception {
+        Connection listConnection = mock(Connection.class);
+        Statement listStatement = mock(Statement.class);
+        ResultSet tables = mock(ResultSet.class);
+        when(listConnection.createStatement()).thenReturn(listStatement);
+        when(listStatement.executeQuery("SHOW TABLES IN `analytics`")).thenReturn(tables);
+        when(tables.next()).thenReturn(true, false);
+        when(tables.getString("tableName")).thenReturn("events");
+        when(tables.getBoolean("isTemporary")).thenReturn(false);
+
+        Connection detailConnection = mock(Connection.class);
+        Statement describeStatement = mock(Statement.class);
+        ResultSet columns = mock(ResultSet.class);
+        when(detailConnection.createStatement()).thenReturn(describeStatement);
+        when(describeStatement.executeQuery("DESCRIBE `analytics`.`events`")).thenReturn(columns);
+        when(columns.next()).thenReturn(true, false);
+        when(columns.getString("col_name")).thenReturn("event_time");
+        when(columns.getString("data_type")).thenReturn("timestamp");
+
+        SchemaHintVO hint = withConnections("Apache Spark", List.of(listConnection, detailConnection),
+                () -> service.getSmartSchemaContext(7L, "analytics", null, "events"));
+
+        assertEquals(List.of("event_time"), hint.getColumns().get("events"));
+        verify(listConnection, never()).getMetaData();
+        verify(detailConnection, never()).getMetaData();
+    }
+
+    @Test
+    void questDbRouteKeepsStandardJdbcMetadataAsFirstChoice() throws Exception {
+        Connection connection = mock(Connection.class);
+        DatabaseMetaData metaData = mock(DatabaseMetaData.class);
+        ResultSet resultSet = mock(ResultSet.class);
+        when(connection.getMetaData()).thenReturn(metaData);
+        when(metaData.getTables("qdb", "public", "%", new String[]{"TABLE"})).thenReturn(resultSet);
+        when(resultSet.next()).thenReturn(true, false);
+        when(resultSet.getString("TABLE_NAME")).thenReturn("trades");
+
+        List<String> tables = withConnection("QuestDB", connection,
+                () -> service.getTables(7L, "qdb", "public"));
+
+        assertEquals(List.of("trades"), tables);
+        verify(connection, never()).createStatement();
+    }
+
+    @Test
+    void questDbSqlContextUsesPerTableMetadataAndFunctionIndexFallback() throws Exception {
+        Connection listConnection = mock(Connection.class);
+        DatabaseMetaData listMetadata = mock(DatabaseMetaData.class);
+        ResultSet listedTables = mock(ResultSet.class);
+        when(listConnection.getMetaData()).thenReturn(listMetadata);
+        when(listMetadata.getTables("qdb", "public", "%", new String[]{"TABLE"})).thenReturn(listedTables);
+        when(listedTables.next()).thenReturn(true, false);
+        when(listedTables.getString("TABLE_NAME")).thenReturn("trades");
+
+        Connection detailConnection = mock(Connection.class);
+        DatabaseMetaData detailMetadata = mock(DatabaseMetaData.class);
+        ResultSet table = mock(ResultSet.class);
+        ResultSet primaryKeys = mock(ResultSet.class);
+        ResultSet columns = mock(ResultSet.class);
+        ResultSet indices = mock(ResultSet.class);
+        PreparedStatement fallbackStatement = mock(PreparedStatement.class);
+        ResultSet fallbackIndices = mock(ResultSet.class);
+        when(detailConnection.getMetaData()).thenReturn(detailMetadata);
+        when(detailMetadata.getTables("qdb", "public", "trades", new String[]{"TABLE"})).thenReturn(table);
+        when(table.next()).thenReturn(false);
+        when(detailMetadata.getPrimaryKeys("qdb", "public", "trades")).thenReturn(primaryKeys);
+        when(primaryKeys.next()).thenReturn(false);
+        when(detailMetadata.getColumns("qdb", "public", "trades", "%")).thenReturn(columns);
+        when(columns.next()).thenReturn(true, false);
+        when(columns.getString("COLUMN_NAME")).thenReturn("symbol");
+        when(columns.getString("TYPE_NAME")).thenReturn("SYMBOL");
+        when(columns.wasNull()).thenReturn(true);
+        when(detailMetadata.getIndexInfo("qdb", "public", "trades", false, false)).thenReturn(indices);
+        when(indices.next()).thenReturn(false);
+        when(detailConnection.prepareStatement("SELECT * FROM table_columns(?)")).thenReturn(fallbackStatement);
+        when(fallbackStatement.executeQuery()).thenReturn(fallbackIndices);
+        when(fallbackIndices.next()).thenReturn(true, false);
+        when(fallbackIndices.getString("column")).thenReturn("symbol");
+        when(fallbackIndices.getBoolean("indexed")).thenReturn(true);
+        when(fallbackIndices.wasNull()).thenReturn(false);
+
+        SchemaHintVO hint = withConnections("QuestDB", List.of(listConnection, detailConnection),
+                () -> service.getSchemaContextForSql(7L, "qdb", "public", "SELECT symbol FROM trades"));
+
+        assertEquals(List.of("symbol"), hint.getColumns().get("trades"));
+        verify(detailMetadata).getColumns("qdb", "public", "trades", "%");
+        verify(detailMetadata, never()).getColumns("qdb", "public", "%", "%");
+        verify(fallbackStatement).setString(1, "trades");
+    }
+
+    @Test
+    void trinoUsesGenericCatalogSchemaAndTableMetadataContract() throws Exception {
+        Connection connection = mock(Connection.class);
+        DatabaseMetaData metaData = mock(DatabaseMetaData.class);
+        ResultSet catalogs = mock(ResultSet.class);
+        ResultSet schemas = mock(ResultSet.class);
+        ResultSet tables = mock(ResultSet.class);
+        when(connection.getMetaData()).thenReturn(metaData);
+        when(metaData.getCatalogs()).thenReturn(catalogs);
+        when(catalogs.next()).thenReturn(true, false);
+        when(catalogs.getString("TABLE_CAT")).thenReturn("hive");
+        when(metaData.getSchemas("hive", null)).thenReturn(schemas);
+        when(schemas.next()).thenReturn(true, false);
+        when(schemas.getString("TABLE_SCHEM")).thenReturn("analytics");
+        when(metaData.getTables("hive", "analytics", "%", new String[]{"TABLE"})).thenReturn(tables);
+        when(tables.next()).thenReturn(true, false);
+        when(tables.getString("TABLE_NAME")).thenReturn("events");
+
+        List<List<String>> metadata = withConnection("Trino", connection, () -> List.of(
+                service.getDatabases(7L),
+                service.getSchemas(7L, "hive"),
+                service.getTables(7L, "hive", "analytics")));
+
+        assertEquals(List.of(List.of("hive"), List.of("analytics"), List.of("events")), metadata);
+        verify(metaData).getCatalogs();
+        verify(metaData).getSchemas("hive", null);
+        verify(metaData).getTables("hive", "analytics", "%", new String[]{"TABLE"});
+    }
+
+    private SchemaHintVO withIotdbContext(SqlSupplier<SchemaHintVO> action) throws Exception {
+        Connection listConnection = mock(Connection.class);
+        DatabaseMetaData listMetadata = mock(DatabaseMetaData.class);
+        ResultSet tables = mock(ResultSet.class);
+        when(listConnection.getMetaData()).thenReturn(listMetadata);
+        when(listMetadata.getTables(null, "root.factory", "%", new String[]{"TABLE"})).thenReturn(tables);
+        when(tables.next()).thenReturn(true, false);
+        when(tables.getString("TABLE_NAME")).thenReturn("line1.device1");
+
+        Connection detailConnection = mock(Connection.class);
+        DatabaseMetaData detailMetadata = mock(DatabaseMetaData.class);
+        ResultSet columns = mock(ResultSet.class);
+        when(detailConnection.getMetaData()).thenReturn(detailMetadata);
+        when(detailMetadata.getColumns(null, "root.factory", "line1.device1", "%")).thenReturn(columns);
+        when(columns.next()).thenReturn(true, false);
+        when(columns.getString("COLUMN_NAME")).thenReturn("temperature");
+        when(columns.getString("TYPE_NAME")).thenReturn("FLOAT");
+        when(columns.wasNull()).thenReturn(true);
+
+        SchemaHintVO hint = withConnections("Apache IoTDB", List.of(listConnection, detailConnection), action);
+        verify(listMetadata, never()).getTables(
+                "root.factory", null, "%", new String[]{"TABLE"});
+        verify(listMetadata, never()).getColumns(null, "root.factory", "%", "%");
+        verify(detailMetadata).getColumns(null, "root.factory", "line1.device1", "%");
+        verify(detailMetadata, never()).getColumns(
+                "root.factory", null, "line1.device1", "%");
+        return hint;
+    }
+
+    private <T> T withConnection(String dbType, Connection connection, SqlSupplier<T> action) throws Exception {
+        return withConnections(dbType, List.of(connection), action);
+    }
+
+    private <T> T withConnections(String dbType, List<Connection> connections, SqlSupplier<T> action) throws Exception {
+        configureDataSource(dbType);
+        javax.sql.DataSource jdbcDataSource = mock(javax.sql.DataSource.class);
+        Connection first = connections.get(0);
+        Connection[] remaining = connections.subList(1, connections.size()).toArray(Connection[]::new);
+        when(jdbcDataSource.getConnection()).thenReturn(first, remaining);
+        try (MockedStatic<DynamicDataSource> dynamicDataSource = mockStatic(DynamicDataSource.class)) {
+            dynamicDataSource.when(() -> DynamicDataSource.getDataSource(any(DataSource.class)))
+                    .thenReturn(jdbcDataSource);
+            return action.get();
+        }
+    }
+
+    private void configureDataSource(String dbType) {
+        DataSource config = new DataSource();
+        config.setId(7L);
+        config.setDbType(dbType);
+        config.setPassword("");
+        when(mapper.selectById(7L)).thenReturn(config);
+    }
+
+    @FunctionalInterface
+    private interface SqlSupplier<T> {
+        T get() throws Exception;
+    }
+}

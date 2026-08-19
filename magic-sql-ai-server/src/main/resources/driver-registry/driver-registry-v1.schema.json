@@ -1,0 +1,221 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://magicdb.example/schemas/driver-registry-v1.schema.json",
+  "title": "MagicDB driver registry v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "revision", "minimumAppVersion", "repositories", "drivers"],
+  "properties": {
+    "schemaVersion": { "const": "driver-registry-v1" },
+    "revision": { "type": "integer", "minimum": 1 },
+    "minimumAppVersion": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$" },
+    "repositories": {
+      "type": "array",
+      "minItems": 3,
+      "items": { "$ref": "#/$defs/repository" }
+    },
+    "drivers": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/driver" }
+    }
+  },
+  "$defs": {
+    "repository": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "order", "anonymousReadOnly"],
+      "properties": {
+        "id": { "enum": ["cnb-curated", "aliyun-public", "maven-central"] },
+        "order": { "type": "integer", "minimum": 1 },
+        "url": { "type": "string", "format": "uri", "pattern": "^https://" },
+        "urlEnvironmentVariable": { "const": "CNB_MAVEN_REPO_URL" },
+        "anonymousReadOnly": { "type": "boolean" },
+        "publishCredentials": { "const": "CI_ENV_ONLY" }
+      },
+      "oneOf": [
+        { "required": ["url"] },
+        { "required": ["urlEnvironmentVariable"] }
+      ],
+      "allOf": [
+        {
+          "if": { "properties": { "id": { "const": "cnb-curated" } } },
+          "then": { "required": ["urlEnvironmentVariable", "publishCredentials"] },
+          "else": { "not": { "required": ["publishCredentials"] } }
+        }
+      ]
+    },
+    "license": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["spdx", "reviewStatus", "redistributable"],
+      "properties": {
+        "spdx": { "type": "string", "minLength": 1 },
+        "reviewStatus": { "enum": ["BUNDLED_DEPENDENCY", "REVIEW_REQUIRED", "APPROVED"] },
+        "redistributable": { "type": "boolean" },
+        "notice": { "type": "string", "minLength": 1 },
+        "evidence": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "format": "uri", "pattern": "^https://" }
+        }
+      }
+    },
+    "curatedLicenseReview": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["spdx", "reviewStatus", "redistributable"],
+      "properties": {
+        "spdx": { "type": "string", "minLength": 1 },
+        "reviewStatus": { "enum": ["PENDING", "TECHNICALLY_REVIEWED", "APPROVED"] },
+        "redistributable": { "type": "boolean" },
+        "evidence": {
+          "type": "array",
+          "items": { "type": "string", "format": "uri", "pattern": "^https://" }
+        }
+      }
+    },
+    "compatibility": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["javaMajor", "appRange", "notes"],
+      "properties": {
+        "javaMajor": { "type": "integer", "minimum": 17 },
+        "appRange": { "type": "string", "minLength": 1 },
+        "notes": { "type": "string", "minLength": 1 }
+      }
+    },
+    "gavec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["groupId", "artifactId", "version", "extension", "classifier"],
+      "properties": {
+        "groupId": { "type": "string", "pattern": "^[A-Za-z0-9_.-]+$" },
+        "artifactId": { "type": "string", "pattern": "^[A-Za-z0-9_.-]+$" },
+        "version": {
+          "type": "string",
+          "pattern": "^(?!\\.{1,2}$)(?!(?:LATEST|RELEASE)$)(?!.*(?:SNAPSHOT|[\\[\\](){}+*]))[A-Za-z0-9_.-]+$"
+        },
+        "extension": { "type": "string", "pattern": "^[A-Za-z0-9]+$" },
+        "classifier": { "type": "string", "pattern": "^[A-Za-z0-9_.-]*$" }
+      }
+    },
+    "archiveSource": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["url", "size", "sha256", "format", "memberPath"],
+      "properties": {
+        "url": { "type": "string", "format": "uri", "pattern": "^https://" },
+        "size": { "type": "integer", "minimum": 1 },
+        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "format": { "const": "TAR_ZSTD" },
+        "memberPath": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^(?!/)(?!.*\\\\)(?!.*(?:^|/)\\.\\.?(/|$))(?!.*//)(?!.*\\/$).+$"
+        }
+      }
+    },
+    "lockedArtifact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["gavec", "size", "sha256", "canonicalSource", "licenseReview"],
+      "properties": {
+        "gavec": { "$ref": "#/$defs/gavec" },
+        "size": { "type": "integer", "minimum": 1 },
+        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "canonicalSource": { "type": "string", "format": "uri", "pattern": "^https://" },
+        "licenseReview": { "$ref": "#/$defs/curatedLicenseReview" },
+        "sourceType": { "enum": ["MAVEN_CENTRAL", "VENDOR_DIRECT"] },
+        "archiveSource": { "$ref": "#/$defs/archiveSource" }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": ["sourceType"],
+            "properties": { "sourceType": { "const": "VENDOR_DIRECT" } }
+          },
+          "then": {
+            "properties": {
+              "gavec": {
+                "properties": {
+                  "groupId": { "pattern": "^com\\.magicsqlai\\.curated\\.vendor\\.[A-Za-z0-9_.-]+$" }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": { "required": ["archiveSource"] },
+          "then": {
+            "required": ["sourceType"],
+            "properties": { "sourceType": { "const": "VENDOR_DIRECT" } }
+          }
+        }
+      ]
+    },
+    "artifactSet": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "dependencyClosureComplete", "rootGavec", "artifacts"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9.-]*$" },
+        "dependencyClosureComplete": { "const": true },
+        "rootGavec": { "$ref": "#/$defs/gavec" },
+        "artifacts": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/lockedArtifact" }
+        }
+      }
+    },
+    "driver": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "displayName", "distribution", "runtimeKind", "sampleUrl", "expectedClasses", "driverClass", "dbTypes", "aliases", "license", "compatibility"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9.-]*$" },
+        "displayName": { "type": "string", "minLength": 1 },
+        "distribution": { "enum": ["BUNDLED", "CNB_CURATED", "MANUAL_ONLY", "LEGACY"] },
+        "runtimeKind": { "enum": ["JDBC", "NATIVE"] },
+        "sampleUrl": { "type": "string" },
+        "expectedClasses": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "driverClass": { "type": "string" },
+        "dbTypes": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+        "aliases": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "license": { "$ref": "#/$defs/license" },
+        "compatibility": { "$ref": "#/$defs/compatibility" },
+        "bundledCoordinates": {
+          "type": "array",
+          "items": { "type": "string", "pattern": "^[A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+$" }
+        },
+        "artifactSets": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/artifactSet" }
+        }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "runtimeKind": { "const": "JDBC" } } },
+          "then": {
+            "properties": {
+              "sampleUrl": { "minLength": 6, "pattern": "^jdbc:" },
+              "driverClass": { "minLength": 1 },
+              "expectedClasses": { "minItems": 1 }
+            }
+          },
+          "else": {
+            "properties": {
+              "sampleUrl": { "const": "" },
+              "driverClass": { "const": "" }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "distribution": { "const": "CNB_CURATED" } } },
+          "then": { "required": ["artifactSets"] }
+        }
+      ]
+    }
+  }
+}

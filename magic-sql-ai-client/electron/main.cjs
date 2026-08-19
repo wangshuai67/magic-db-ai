@@ -12,6 +12,7 @@ const { pipeline } = require('stream/promises')
 const { buildBackendJvmArgs } = require('./backendJvmArgs.cjs')
 const { resolveRuntimePaths, buildBackendDirectoryEnv } = require('./runtimePaths.cjs')
 const { resolveDataSourceSecret } = require('./datasourceSecret.cjs')
+const { backupAndResetDataSource } = require('./datasourceRecovery.cjs')
 const { createStartupGate } = require('./startupGate.cjs')
 const { generateStartupToken, matchesStartupToken } = require('./startupToken.cjs')
 const { resolveJavaDecision } = require('./javaResolver.cjs')
@@ -209,6 +210,8 @@ let startupGate = null
 let startupStartedAt = null
 let lastStartupState = null
 let pendingStartupFailureAction = null
+let pendingStartupFailureError = null
+let startupRecoveryInProgress = false
 const activeFileDownloads = new Map()
 
 // ========== 端口工具 ==========
@@ -579,13 +582,14 @@ function logStartupDiagnostics(stage) {
   console.log(`[Main] ${stage} diagnostics: ${JSON.stringify(getStartupDiagnostics(), null, 2)}`)
 }
 
-function emitStartupState(stage, message, detail = '', status = 'running') {
+function emitStartupState(stage, message, detail = '', status = 'running', errorCode = '') {
   const elapsedMs = startupStartedAt ? Date.now() - startupStartedAt : 0
   lastStartupState = {
     stage,
     message,
     detail,
     status,
+    errorCode,
     elapsedMs,
     logDir,
     mainLogPath,
@@ -601,14 +605,19 @@ function emitStartupState(stage, message, detail = '', status = 'running') {
 
 function emitStartupError(error) {
   const failedStage = lastStartupState && lastStartupState.stage ? lastStartupState.stage : 'unknown'
+  const errorCode = error && error.code ? error.code : ''
+  const message = errorCode === 'DATASOURCE_SECRET_MIGRATION_REQUIRED'
+    ? '旧的本地配置需要恢复后才能继续启动'
+    : (error && error.message ? error.message : String(error))
   const detail = [`失败阶段: ${failedStage}`, '', formatBackendStartError(error)].join('\n')
-  emitStartupState(failedStage, error && error.message ? error.message : String(error), detail, 'error')
+  emitStartupState(failedStage, message, detail, 'error', errorCode)
 }
 
 function resolveStartupFailureAction(action) {
   if (!pendingStartupFailureAction) return false
   const resolve = pendingStartupFailureAction
   pendingStartupFailureAction = null
+  pendingStartupFailureError = null
   resolve(action)
   return true
 }
@@ -617,6 +626,7 @@ function requestBackendStartFailureAction(error) {
   if (splashWindow && !splashWindow.isDestroyed()) {
     splashWindow.show()
     splashWindow.focus()
+    pendingStartupFailureError = error
     return new Promise((resolve) => { pendingStartupFailureAction = resolve })
   }
   return showBackendStartFailureDialog(error)
@@ -640,8 +650,22 @@ function describeArch(arch) {
 
 function formatBackendStartError(error) {
   const message = error && error.message ? error.message : String(error)
-  const isJavaMissing = Boolean(error && error.code === 'BUNDLED_JAVA_MISSING')
-  const isArchMismatch = Boolean(error && error.code === 'BUNDLED_JAVA_ARCH_MISMATCH')
+  const errorCode = error && error.code ? error.code : ''
+  if (errorCode === 'DATASOURCE_SECRET_MIGRATION_REQUIRED') {
+    return [
+      '无法读取现有本地数据源配置。',
+      '',
+      '检测到旧的本地元数据库文件，但没有找到对应的持久化密钥。为避免用随机密钥破坏旧配置，启动已停止。',
+      '普通用户可选择“备份并重置本地配置”：程序会先备份旧元数据库，再创建新的本地连接与设置配置。',
+      '如果需要保留旧配置并且仍有原密钥，请先退出应用，设置 MAGIC_SQL_AI_DATASOURCE_SECRET 后重新启动。',
+      '',
+      `备份根目录: ${path.join(userDataDir, 'recovery-backups')}`,
+      `启动调试日志: ${mainLogPath}`,
+    ].join('\n')
+  }
+
+  const isJavaMissing = errorCode === 'BUNDLED_JAVA_MISSING'
+  const isArchMismatch = errorCode === 'BUNDLED_JAVA_ARCH_MISMATCH'
   const lines = [
     '无法启动 MagicDB Studio 后端服务:',
     message,
@@ -689,13 +713,50 @@ function formatBackendStartError(error) {
   return lines.join('\n')
 }
 
-// 展示可操作的后端启动失败对话框：提供「打开安装目录 / 打开日志目录 / 退出」，
-// 打开目录后回到对话框而非直接退出，只有用户显式选择退出才返回。
+function hasPendingDataSourceRecovery() {
+  return Boolean(
+    pendingStartupFailureAction
+    && pendingStartupFailureError?.code === 'DATASOURCE_SECRET_MIGRATION_REQUIRED'
+  )
+}
+
+async function confirmAndRecoverDataSource({ requirePendingFailure = false } = {}) {
+  const backupRoot = path.join(userDataDir, 'recovery-backups')
+  const confirmation = await dialog.showMessageBox({
+    type: 'warning',
+    title: '备份并重置本地配置',
+    message: '确定要备份并重置本地连接与设置配置吗？',
+    detail: [
+      '此操作会把旧的 MagicDB H2 元数据库文件移动到备份目录，然后使用新的本地元数据库启动。',
+      '数据源连接、工作台设置等本地元数据将重置；业务数据库、导出文件、驱动、日志和其他备份不会被修改。',
+      '',
+      `旧元数据库备份位置: ${backupRoot}`,
+    ].join('\n'),
+    buttons: ['取消', '备份并重置'],
+    defaultId: 0,
+    cancelId: 0,
+    noLink: true,
+  })
+  if (confirmation.response !== 1) return { success: false, canceled: true }
+  if (requirePendingFailure && !hasPendingDataSourceRecovery()) {
+    return { success: false, canceled: true, error: '启动错误状态已变化，未修改本地配置。' }
+  }
+
+  const result = backupAndResetDataSource({
+    dataDir: runtimePaths.dataDir,
+    userDataDir,
+  })
+  console.log(`[Startup] Local data source metadata backed up to ${result.backupDir}`)
+  return result
+}
+
+// 展示可操作的后端启动失败对话框；密钥迁移错误额外提供受控的备份重置入口。
 async function showBackendStartFailureDialog(error) {
   const detail = formatBackendStartError(error)
   const installDir = getInstallDir()
   const isJavaMissing = Boolean(error && error.code === 'BUNDLED_JAVA_MISSING')
   const isArchMismatch = Boolean(error && error.code === 'BUNDLED_JAVA_ARCH_MISMATCH')
+  const isSecretMigrationRequired = Boolean(error && error.code === 'DATASOURCE_SECRET_MIGRATION_REQUIRED')
   const title = isArchMismatch
     ? '安装包架构不匹配'
     : isJavaMissing ? '缺少内置 Java 运行时' : '后端启动失败'
@@ -703,8 +764,12 @@ async function showBackendStartFailureDialog(error) {
     ? `这个安装包内置的 Java 是 ${describeArch(error.bundledJavaArch)}，与本机 ${describeArch(error.processArch)} 不匹配。`
     : isJavaMissing
       ? '安装包内置的 Java 运行时缺失或损坏，已停止启动后端。'
-      : '无法启动 MagicDB Studio 后端服务。'
-  const buttons = ['退出', '重试', '打开日志目录', '打开安装目录']
+      : isSecretMigrationRequired
+        ? '旧的本地元数据库缺少对应的持久化密钥。'
+        : '无法启动 MagicDB Studio 后端服务。'
+  const buttons = isSecretMigrationRequired
+    ? ['退出', '重试', '备份并重置本地配置', '打开日志目录', '打开安装目录']
+    : ['退出', '重试', '打开日志目录', '打开安装目录']
 
   // dialog 在极少数环境不可用时兜底为 errorBox，保证不抛出。
   for (;;) {
@@ -727,8 +792,30 @@ async function showBackendStartFailureDialog(error) {
       return
     }
     if (response === 1) return 'retry'
-    if (response === 2) { try { await shell.openPath(logDir) } catch { /* ignore */ } continue }
-    if (response === 3) { try { await shell.openPath(installDir) } catch { /* ignore */ } continue }
+    if (isSecretMigrationRequired && response === 2) {
+      try {
+        const recovery = await confirmAndRecoverDataSource()
+        if (recovery.success) return 'retry'
+      } catch (recoveryError) {
+        console.error('[Startup] Data source recovery failed:', recoveryError)
+        try {
+          await dialog.showMessageBox({
+            type: 'error',
+            title: '本地配置重置失败',
+            message: '旧元数据库未能安全备份，应用不会继续启动。',
+            detail: recoveryError && recoveryError.message ? recoveryError.message : String(recoveryError),
+            buttons: ['返回'],
+            defaultId: 0,
+            noLink: true,
+          })
+        } catch { /* The original startup dialog remains the fallback. */ }
+      }
+      continue
+    }
+    const logResponse = isSecretMigrationRequired ? 3 : 2
+    const installResponse = isSecretMigrationRequired ? 4 : 3
+    if (response === logResponse) { try { await shell.openPath(logDir) } catch { /* ignore */ } continue }
+    if (response === installResponse) { try { await shell.openPath(installDir) } catch { /* ignore */ } continue }
     return 'exit'
   }
 }
@@ -913,6 +1000,7 @@ function startBackend(onSpawned) {
 
     let datasourceSecret
     try {
+      emitStartupState('check-datasource-secret', 'Checking local data source secret')
       const resolvedSecret = resolveDataSourceSecret({
         env: process.env,
         userDataDir,
@@ -1857,14 +1945,52 @@ ipcMain.handle('startup:openInstallDir', async () => {
 })
 
 ipcMain.handle('startup:exit', async () => {
+  if (startupRecoveryInProgress) {
+    return { success: false, error: '本地配置恢复确认或备份正在进行，请先完成或取消该操作。' }
+  }
   resolveStartupFailureAction('exit')
   await quitApp('startup splash')
   return { success: true }
 })
 
-ipcMain.handle('startup:retry', async () => ({
-  success: resolveStartupFailureAction('retry'),
-}))
+ipcMain.handle('startup:retry', async () => {
+  if (startupRecoveryInProgress) {
+    return { success: false, error: '本地配置恢复确认或备份正在进行，请先完成或取消该操作。' }
+  }
+  return { success: resolveStartupFailureAction('retry') }
+})
+
+ipcMain.handle('startup:resetLocalData', async () => {
+  if (!hasPendingDataSourceRecovery()) {
+    return { success: false, error: '当前启动错误不允许重置本地配置。' }
+  }
+  if (startupRecoveryInProgress) {
+    return { success: false, error: '本地配置正在备份并重置，请勿重复操作。' }
+  }
+
+  startupRecoveryInProgress = true
+  try {
+    const result = await confirmAndRecoverDataSource({ requirePendingFailure: true })
+    if (!result.success) return result
+    const retryScheduled = resolveStartupFailureAction('retry')
+    return { ...result, retryScheduled }
+  } catch (error) {
+    console.error('[Startup] Data source recovery failed:', error)
+    const message = error && error.message ? error.message : String(error)
+    if (lastStartupState?.status === 'error') {
+      emitStartupState(
+        lastStartupState.stage,
+        '本地配置备份或重置失败，应用不会继续启动。',
+        `${lastStartupState.detail}\n\n恢复失败: ${message}`,
+        'error',
+        'DATASOURCE_RECOVERY_FAILED',
+      )
+    }
+    return { success: false, error: message }
+  } finally {
+    startupRecoveryInProgress = false
+  }
+})
 
 ipcMain.handle('backend:port', () => backendPort)
 

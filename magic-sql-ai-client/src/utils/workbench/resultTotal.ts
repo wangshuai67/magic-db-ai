@@ -50,7 +50,8 @@ export function resolvePageTotal(
     return { totalRows: Number(res.totalRows), totalState: res.totalState }
   }
   if (res.totalState === 'unknown') {
-    // 后端明确说未知：不要在这里自己填数字，页脚要如实显示"总数未知"。
+    // 后端明确说未知：不要在这里自己填数字；页脚未知时只给「统计总数」按钮，
+    // 不拿已加载行数冒充总数。
     return { totalRows: undefined, totalState: 'unknown' }
   }
   if (res.totalRows != null) {

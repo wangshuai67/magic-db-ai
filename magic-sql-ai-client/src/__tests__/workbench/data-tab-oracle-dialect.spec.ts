@@ -26,10 +26,14 @@ vi.mock('../../api/metadata', () => ({
 vi.mock('../../api/sql', () => ({
   executeSelect: vi.fn(),
   executeSql: vi.fn(),
-  // DataTab 经 useResultTotalCount 引用这两个导出，工厂 mock 必须补齐。
+  queryResultPage: vi.fn(),
+  // DataTab 经 useResultTotalCount 引用这三个导出，工厂 mock 必须补齐。
   countSqlRows: vi.fn().mockResolvedValue({
     success: true, totalRows: 0, totalState: 'exact', status: 'success'
   }),
+  countResultRows: vi.fn().mockResolvedValue({ supported: true, result: {
+    success: true, totalRows: 0, totalState: 'exact', status: 'success'
+  } }),
   cancelSqlExecution: vi.fn().mockResolvedValue({ status: 'cancelled', found: true }),
 }))
 

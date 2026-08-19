@@ -139,6 +139,191 @@ export function getUserErrorMessage(code: ErrorCode): string {
  */
 /** 单次脱敏输入上限，防止超长文本上的正则回溯卡住 UI 线程。 */
 const MAX_REDACT_CHARS = 20000;
+const MAX_SANITIZE_DEPTH = 12;
+const MAX_SANITIZE_ITEMS = 200;
+const REDACTED_VALUE = "***";
+
+/**
+ * 对象字段名采用归一化后的子串匹配，覆盖 camelCase、snake_case 与 kebab-case。
+ * `tlsSkipVerify` 等非凭据开关不含这些片段，因此会原样保留用于诊断。
+ */
+const SENSITIVE_NORMALIZED_KEY_PARTS = [
+  "password",
+  "passwd",
+  "pwd",
+  "token",
+  "secret",
+  "credential",
+  "apikey",
+  "privatekey",
+  "passphrase",
+  "cookie",
+  "authorization",
+  "accesskey",
+  "secretkey",
+] as const;
+
+const SENSITIVE_TEXT_KEY_FRAGMENT =
+  "password|passwd|pwd|token|secret|credential|api[_-]?key|private[_-]?key|passphrase|cookie|authorization|access[_-]?key|secret[_-]?key";
+const SENSITIVE_TEXT_KEY =
+  `(?:[A-Za-z0-9_.-]*(?:${SENSITIVE_TEXT_KEY_FRAGMENT})[A-Za-z0-9_.-]*|auth|set-cookie|session[_-]?id|oauthpvtkey)`;
+
+export function isSensitiveDiagnosticKey(key: PropertyKey): boolean {
+  const normalized = String(key).replace(/[^a-z0-9]/gi, "").toLowerCase();
+  return normalized === "oauthpvtkey" ||
+    SENSITIVE_NORMALIZED_KEY_PARTS.some((part) => normalized.includes(part));
+}
+
+/**
+ * 递归复制并脱敏诊断值。不会修改原对象，也不会读取敏感字段的 getter。
+ * 循环引用、访问器、FormData 与二进制内容只记录安全占位符。
+ */
+export function sanitizeDiagnosticValue(value: unknown): unknown {
+  const seen = new WeakSet<object>();
+
+  const visit = (current: unknown, key: PropertyKey | undefined, depth: number): unknown => {
+    if (key !== undefined && isSensitiveDiagnosticKey(key)) return REDACTED_VALUE;
+    if (current === null || typeof current === "number" || typeof current === "boolean") {
+      return current;
+    }
+    if (typeof current === "string") return sanitizeDiagnosticText(current);
+    if (typeof current === "bigint") return current.toString();
+    if (typeof current === "undefined") return "[undefined]";
+    if (typeof current === "symbol") return `[Symbol ${current.description || ""}]`;
+    if (typeof current === "function") return `[Function ${current.name || "anonymous"}]`;
+    if (typeof current !== "object") return String(current);
+    if (depth >= MAX_SANITIZE_DEPTH) return "[MaxDepth]";
+
+    try {
+      if (typeof FormData !== "undefined" && current instanceof FormData) {
+        return "[FormData]";
+      }
+      if (typeof Blob !== "undefined" && current instanceof Blob) {
+        const fileName = typeof File !== "undefined" && current instanceof File
+          ? ` name=${JSON.stringify(current.name)}`
+          : "";
+        return `[${typeof File !== "undefined" && current instanceof File ? "File" : "Blob"}${fileName} type=${current.type || "unknown"} size=${current.size}]`;
+      }
+      if (typeof ArrayBuffer !== "undefined" && current instanceof ArrayBuffer) {
+        return `[ArrayBuffer ${current.byteLength} bytes]`;
+      }
+      if (typeof ArrayBuffer !== "undefined" && ArrayBuffer.isView(current)) {
+        return `[${current.constructor?.name || "TypedArray"} ${current.byteLength} bytes]`;
+      }
+      if (current instanceof Date) {
+        return Number.isNaN(current.getTime()) ? "Invalid Date" : current.toISOString();
+      }
+      if (typeof URLSearchParams !== "undefined" && current instanceof URLSearchParams) {
+        const result: Record<string, unknown> = {};
+        let count = 0;
+        for (const [entryKey, entryValue] of current.entries()) {
+          if (count++ >= MAX_SANITIZE_ITEMS) {
+            result["…"] = "[Truncated]";
+            break;
+          }
+          const safeValue = visit(entryValue, entryKey, depth + 1);
+          const existing = result[entryKey];
+          result[entryKey] = existing === undefined
+            ? safeValue
+            : Array.isArray(existing)
+              ? [...existing, safeValue]
+              : [existing, safeValue];
+        }
+        return result;
+      }
+
+      if (seen.has(current)) return "[Circular]";
+      seen.add(current);
+
+      if (current instanceof Error) {
+        return {
+          name: current.name,
+          message: sanitizeDiagnosticText(current.message),
+          stack: current.stack ? sanitizeDiagnosticText(current.stack) : undefined,
+        };
+      }
+      if (current instanceof Map) {
+        const entries: unknown[] = [];
+        let count = 0;
+        for (const [entryKey, entryValue] of current.entries()) {
+          if (count++ >= MAX_SANITIZE_ITEMS) {
+            entries.push("[Truncated]");
+            break;
+          }
+          const keyText = typeof entryKey === "string" ? entryKey : undefined;
+          entries.push([
+            visit(entryKey, undefined, depth + 1),
+            visit(entryValue, keyText, depth + 1),
+          ]);
+        }
+        return { "[Map]": entries };
+      }
+      if (current instanceof Set) {
+        const entries: unknown[] = [];
+        let count = 0;
+        for (const entryValue of current.values()) {
+          if (count++ >= MAX_SANITIZE_ITEMS) {
+            entries.push("[Truncated]");
+            break;
+          }
+          entries.push(visit(entryValue, undefined, depth + 1));
+        }
+        return { "[Set]": entries };
+      }
+      if (Array.isArray(current)) {
+        const result: unknown[] = [];
+        const length = Math.min(current.length, MAX_SANITIZE_ITEMS);
+        for (let index = 0; index < length; index += 1) {
+          const descriptor = Object.getOwnPropertyDescriptor(current, String(index));
+          result.push(
+            descriptor && "value" in descriptor
+              ? visit(descriptor.value, String(index), depth + 1)
+              : "[Accessor]",
+          );
+        }
+        if (current.length > length) result.push("[Truncated]");
+        return result;
+      }
+
+      const result: Record<string, unknown> = {};
+      const keys = Object.keys(current).slice(0, MAX_SANITIZE_ITEMS);
+      for (const entryKey of keys) {
+        if (isSensitiveDiagnosticKey(entryKey)) {
+          result[entryKey] = REDACTED_VALUE;
+          continue;
+        }
+        try {
+          const descriptor = Object.getOwnPropertyDescriptor(current, entryKey);
+          result[entryKey] = descriptor && "value" in descriptor
+            ? visit(descriptor.value, entryKey, depth + 1)
+            : "[Accessor]";
+        } catch {
+          result[entryKey] = "[Unreadable]";
+        }
+      }
+      if (Object.keys(current).length > keys.length) result["…"] = "[Truncated]";
+      return result;
+    } catch {
+      return "[Unserializable]";
+    }
+  };
+
+  try {
+    return visit(value, undefined, 0);
+  } catch {
+    return "[Unserializable]";
+  }
+}
+
+/** 安全序列化供请求日志与复制诊断共用；任何输入都不会向调用方抛错。 */
+export function stringifyDiagnosticValue(value: unknown): string {
+  try {
+    const serialized = JSON.stringify(sanitizeDiagnosticValue(value));
+    return serialized === undefined ? "" : serialized;
+  } catch {
+    return JSON.stringify("[Unserializable]");
+  }
+}
 
 export function sanitizeDiagnosticText(text: string): string {
   if (!text) return text;
@@ -161,15 +346,23 @@ export function sanitizeDiagnosticText(text: string): string {
     "$1***$3",
   );
 
-  // 3) key=value / "key":"value" 形式的敏感字段（值可能是 a=b 链，如 Cookie=JSESSIONID=x）
-  const SENSITIVE_KEYS =
-    "password|passwd|pwd|token|access[_-]?token|refresh[_-]?token|api[_-]?key|apikey|secret|authorization|auth|cookie|set-cookie|session[_-]?id";
+  // 3) 先处理完整的 JSON 引号值，避免带空格的密钥值只脱敏一部分。
   out = out.replace(
-    new RegExp(`\\b(${SENSITIVE_KEYS})\\b(\\s*[:=]\\s*)("?)([^\\s",;}]+(?:=[^\\s",;}]+)*)`, "gi"),
-    (_m, key, sep, quote) => `${key}${sep}${quote}***`,
+    new RegExp(`("${SENSITIVE_TEXT_KEY}"\\s*[:=]\\s*)"(?:\\\\.|[^"\\\\])*"`, "gi"),
+    '$1"***"',
+  );
+  out = out.replace(
+    new RegExp(`('${SENSITIVE_TEXT_KEY}'\\s*[:=]\\s*)'(?:\\\\.|[^'\\\\])*'`, "gi"),
+    "$1'***'",
   );
 
-  // 4) 裸 AI Key（sk-...），无字段名可依附时规则 3 抓不到
+  // 4) key=value / key:value（值可能是 a=b 链，如 Cookie=JSESSIONID=x）。
+  out = out.replace(
+    new RegExp(`\\b(${SENSITIVE_TEXT_KEY})\\b("?\\s*[:=]\\s*)("?)([^\\s",;}]+(?:=[^\\s",;}]+)*)`, "gi"),
+    (_m, key, sep, quote) => `${key}${sep}${quote}${REDACTED_VALUE}`,
+  );
+
+  // 5) 裸 AI Key（sk-...），无字段名可依附时规则 4 抓不到
   out = out.replace(/\bsk-[A-Za-z0-9_-]{16,}/g, "sk-***");
 
   return out;
@@ -240,9 +433,9 @@ export function buildDiagnosticInfo(err: AppError): string {
   const parts = [
     `错误码: ${err.errorCode}`,
     err.technicalMessage ? `技术信息: ${sanitizeDiagnosticText(err.technicalMessage)}` : null,
-    err.requestPath ? `请求: ${err.requestPath}` : null,
+    err.requestPath ? `请求: ${sanitizeDiagnosticText(err.requestPath)}` : null,
     err.httpStatus ? `状态: ${err.httpStatus}` : null,
-    err.traceId ? `问题编号(TraceId): ${err.traceId}` : null,
+    err.traceId ? `问题编号(TraceId): ${sanitizeDiagnosticText(err.traceId)}` : null,
     `时间: ${new Date().toLocaleString()}`,
     typeof navigator !== "undefined" ? `用户代理: ${navigator.userAgent}` : null,
   ].filter(Boolean);

@@ -4,7 +4,11 @@ import com.magicsqlai.config.DynamicDataSource;
 import com.magicsqlai.config.mongo.MongoConnectionManager;
 import com.magicsqlai.config.redis.RedisConnectionManager;
 import com.magicsqlai.kafka.config.KafkaConnectionManager;
+import com.magicsqlai.pulsar.config.PulsarConnectionManager;
+import com.magicsqlai.rabbitmq.config.RabbitMqConnectionManager;
+import com.magicsqlai.rocketmq.config.RocketMqConnectionManager;
 import com.magicsqlai.service.DataSourceResourceCleanupService;
+import com.magicsqlai.zookeeper.config.ZooKeeperConnectionManager;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -17,6 +21,10 @@ public class DataSourceResourceCleanupServiceImpl implements DataSourceResourceC
     private final MongoConnectionManager mongoConnectionManager;
     private final RedisConnectionManager redisConnectionManager;
     private final KafkaConnectionManager kafkaConnectionManager;
+    private final ZooKeeperConnectionManager zooKeeperConnectionManager;
+    private final RabbitMqConnectionManager rabbitMqConnectionManager;
+    private final RocketMqConnectionManager rocketMqConnectionManager;
+    private final PulsarConnectionManager pulsarConnectionManager;
 
     @Override
     public void cleanup(Long dataSourceId) {
@@ -24,6 +32,10 @@ public class DataSourceResourceCleanupServiceImpl implements DataSourceResourceC
         cleanupQuietly(dataSourceId, "MongoDB", () -> mongoConnectionManager.removeClient(dataSourceId));
         cleanupQuietly(dataSourceId, "Redis", () -> redisConnectionManager.removeConnection(dataSourceId));
         cleanupQuietly(dataSourceId, "Kafka", () -> kafkaConnectionManager.removeConnection(dataSourceId));
+        cleanupQuietly(dataSourceId, "ZooKeeper", () -> zooKeeperConnectionManager.removeConnection(dataSourceId));
+        cleanupQuietly(dataSourceId, "RabbitMQ", () -> rabbitMqConnectionManager.removeConnection(dataSourceId));
+        cleanupQuietly(dataSourceId, "RocketMQ", () -> rocketMqConnectionManager.removeConnection(dataSourceId));
+        cleanupQuietly(dataSourceId, "Pulsar", () -> pulsarConnectionManager.removeConnection(dataSourceId));
     }
 
     private void cleanupQuietly(Long dataSourceId, String resource, Runnable action) {

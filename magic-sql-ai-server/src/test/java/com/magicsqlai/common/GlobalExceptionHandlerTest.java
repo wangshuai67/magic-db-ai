@@ -1,6 +1,8 @@
 package com.magicsqlai.common;
 
 import org.junit.jupiter.api.Test;
+import org.springframework.http.ResponseEntity;
+import com.magicsqlai.driver.registry.DriverRegistryChangedException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 import java.sql.SQLException;
@@ -196,6 +198,17 @@ class GlobalExceptionHandlerTest {
     }
 
     @Test
+    void registryChangedUsesHttp409AndStableCode() {
+        ResponseEntity<Result<Void>> response = handler
+                .handleDriverRegistryChanged(new DriverRegistryChangedException());
+
+        assertEquals(409, response.getStatusCode().value());
+        assertNotNull(response.getBody());
+        assertEquals(409, response.getBody().getCode());
+        assertEquals("REGISTRY_CHANGED", response.getBody().getMessage());
+    }
+
+    @Test
     void businessExceptionMessagePreserved() {
         BusinessException e = new BusinessException(404, "表不存在，请检查表名");
         Result<Void> r = handler.handleBusinessException(e);
@@ -209,8 +222,11 @@ class GlobalExceptionHandlerTest {
         // Spring 6.1+ 未匹配路径抛 NoResourceFoundException，应返回 404 而非落入通用 500 兜底
         NoResourceFoundException e = new NoResourceFoundException(
                 org.springframework.http.HttpMethod.POST, "/api/ai/inline-completion");
-        Result<Void> r = handler.handleNoResourceFound(e);
+        ResponseEntity<Result<Void>> response = handler.handleNoResourceFound(e);
+        Result<Void> r = response.getBody();
 
+        assertEquals(404, response.getStatusCode().value());
+        assertNotNull(r);
         assertEquals(404, r.getCode());
         assertNotNull(r.getMessage());
         assertTrue(r.getMessage().contains("接口不存在"));

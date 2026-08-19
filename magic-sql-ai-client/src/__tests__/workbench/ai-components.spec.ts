@@ -192,7 +192,7 @@ describe('AiPromptBar', () => {
     vi.clearAllMocks()
   })
 
-  it('renders AI entry prompt context and warns when no data source is selected', async () => {
+  it('hides prompt context and warns when no data source is selected', async () => {
     const wrapper = mount(AiPromptBar, {
       props: {
         visible: true,
@@ -209,8 +209,8 @@ describe('AiPromptBar', () => {
     await wrapper.find('textarea.ai-prompt-input').setValue('list all users')
     await wrapper.find('button.ai-prompt-submit').trigger('click')
 
-    expect(wrapper.text()).toContain('MYSQL')
-    expect(wrapper.text()).toContain('local')
+    expect(wrapper.text()).not.toContain('MYSQL')
+    expect(wrapper.text()).not.toContain('local')
     expect(mocks.messageWarningMock).toHaveBeenCalledOnce()
     expect(mocks.generateSqlStreamMock).not.toHaveBeenCalled()
   })
@@ -256,7 +256,7 @@ describe('AiPromptBar', () => {
     expect(wrapper.find('.ai-response-card-stub').text()).not.toContain('fallback sql')
   })
 
-  it('submits with Enter and shows the shortcut on the generate button', async () => {
+  it('submits with Enter without showing a shortcut on the generate button', async () => {
     mocks.generateSqlStreamMock.mockReturnValue({ abort: vi.fn() })
 
     const wrapper = mount(AiPromptBar, {
@@ -270,7 +270,7 @@ describe('AiPromptBar', () => {
 
     const input = wrapper.find('textarea.ai-prompt-input')
     await input.setValue('list active users')
-    expect(wrapper.find('button.ai-prompt-submit').text()).toContain('Enter')
+    expect(wrapper.find('button.ai-prompt-submit').text()).toBe('生成')
     await input.trigger('keydown', { key: 'Enter' })
 
     expect(mocks.generateSqlStreamMock).toHaveBeenCalledWith(

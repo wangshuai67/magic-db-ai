@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 // 按 scripts/jre-recipe.json 在本机原生 JDK 21 上 jlink 出裁剪运行时到 jre-<arch>/。
 //
 // 存在意义：四台机器（Windows / mac x64 / mac arm64 / Linux）要产出**行为一致**的运行时。
@@ -28,7 +27,9 @@ import {
   KNOWN_ARCHES,
   clientRoot,
   ensureSourceJdk,
+  jdkMatchesRecipe,
   loadRecipe,
+  normalizeJdkHome,
   readReleaseKey,
 } from './lib/jre-runtime.mjs'
 
@@ -39,9 +40,10 @@ function log(msg) { console.log(`[build-jre] ${msg}`) }
 function fail(msg) { console.error(`[build-jre] 失败: ${msg}`); process.exit(1) }
 
 function parseArgs(rawArgs, env) {
-  const parsed = { force: false, jdk: null, arch: null, out: null, noDownload: false }
+  const parsed = { force: false, jdk: null, linkerJdk: null, arch: null, out: null, noDownload: false }
   if (env.npm_config_force === 'true') parsed.force = true
   if (env.npm_config_jdk) parsed.jdk = env.npm_config_jdk
+  if (env.npm_config_linker_jdk) parsed.linkerJdk = env.npm_config_linker_jdk
   if (env.npm_config_out) parsed.out = env.npm_config_out
   if (env.npm_config_no_download === 'true') parsed.noDownload = true
 
@@ -49,20 +51,21 @@ function parseArgs(rawArgs, env) {
     const token = rawArgs[i]
     if (token === '--force') { parsed.force = true; continue }
     if (token === '--no-download') { parsed.noDownload = true; continue }
-    if (token === '--jdk' || token === '--arch' || token === '--out') {
+    if (token === '--jdk' || token === '--linker-jdk' || token === '--arch' || token === '--out') {
       const value = rawArgs[i + 1]
       if (!value) throw new Error(`${token} 需要跟一个值`)
       if (token === '--arch' && !KNOWN_ARCHES.includes(value)) {
         throw new Error(`--arch 需要 ${KNOWN_ARCHES.join(' / ')}，收到: ${value}`)
       }
-      parsed[token.slice(2)] = value
+      const key = token === '--linker-jdk' ? 'linkerJdk' : token.slice(2)
+      parsed[key] = value
       i += 1
       continue
     }
     if (KNOWN_ARCHES.includes(token)) { parsed.arch = token; continue }
     throw new Error(
       `无法识别的参数: ${token}\n` +
-      `  用法: node scripts/build-jre.mjs [x64|arm64] [--jdk <path>] [--force] [--out <dir>] [--no-download]`,
+      `  用法: node scripts/build-jre.mjs [x64|arm64] [--jdk <target-jdk>] [--linker-jdk <host-jdk>] [--force] [--out <dir>] [--no-download]`,
     )
   }
   return parsed
@@ -92,17 +95,21 @@ function verifyJmods(jdkHome) {
   log(`jmods/ 校验通过：${jmods.length} 个 jmod，recipe 的 ${recipe.modules.length} 个模块全部齐备`)
 }
 
-function runJlink(jdkHome, outDir) {
-  const jlink = path.join(jdkHome, 'bin', process.platform === 'win32' ? 'jlink.exe' : 'jlink')
+function runJlink(targetJdkHome, linkerJdkHome, outDir) {
+  const jlink = path.join(linkerJdkHome, 'bin', process.platform === 'win32' ? 'jlink.exe' : 'jlink')
   if (!fs.existsSync(jlink)) fail(`未找到 jlink: ${jlink}`)
 
   // 模块顺序取 recipe 原序（recipe 里按字母排好），避免不同机器传入顺序不同。
   const args = [
+    '--module-path', path.join(targetJdkHome, 'jmods'),
     '--add-modules', recipe.modules.join(','),
     ...recipe.flags,
     '--output', outDir,
   ]
   log(`jlink → ${outDir}`)
+  if (targetJdkHome !== linkerJdkHome) {
+    log(`  交叉链接：host jlink=${linkerJdkHome}，target jmods=${targetJdkHome}`)
+  }
   log(`  模块 ${recipe.modules.length} 个，flags: ${recipe.flags.join(' ')}`)
   const started = Date.now()
   execFileSync(jlink, args, { stdio: 'inherit' })
@@ -182,6 +189,16 @@ async function main() {
   log(`  ${recipe.sourceJdk.distribution} ${readReleaseKey(jdkHome, 'IMPLEMENTOR_VERSION')}（构建号校验通过）`)
   verifyJmods(jdkHome)
 
+  let linkerJdkHome = jdkHome
+  if (parsed.linkerJdk) {
+    linkerJdkHome = normalizeJdkHome(parsed.linkerJdk)
+    const verdict = jdkMatchesRecipe(linkerJdkHome, recipe)
+    if (!verdict.ok) fail(`host linker JDK 不符合 recipe: ${verdict.detail}（${parsed.linkerJdk}）`)
+    const jlink = path.join(linkerJdkHome, 'bin', process.platform === 'win32' ? 'jlink.exe' : 'jlink')
+    if (!fs.existsSync(jlink)) fail(`host linker JDK 缺少 jlink: ${jlink}`)
+    log(`host linker JDK: ${linkerJdkHome}（${verdict.detail}）`)
+  }
+
   const outDir = path.resolve(clientRoot, parsed.out || `jre-${targetArch}`)
   if (fs.existsSync(outDir)) {
     if (!parsed.force) {
@@ -191,7 +208,7 @@ async function main() {
     fs.rmSync(outDir, { recursive: true, force: true })
   }
 
-  const elapsed = runJlink(jdkHome, outDir)
+  const elapsed = runJlink(jdkHome, linkerJdkHome, outDir)
   verifyOutput(outDir, targetArch)
 
   log(`完成：${path.basename(outDir)}/ 用时 ${elapsed}s`)
