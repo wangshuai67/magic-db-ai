@@ -12,6 +12,8 @@ export default defineConfig({
     '42-ai-askdata-dashboard-persistence.spec.ts',
     '43-migration-assess-execute-validate.spec.ts',
     '45-network-proxy-persistence-rollback.spec.ts',
+    '48-vector-database-connection-ui.spec.ts',
+    '49-all-database-connection-ui.spec.ts',
   ],
   fullyParallel: false,
   forbidOnly: true,

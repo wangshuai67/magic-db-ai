@@ -12,14 +12,14 @@
 // 校验项（每个 .app）：
 //   1. Electron 主二进制架构 == 产物声明架构
 //   2. 内嵌 JRE 架构 == 产物声明架构
-//   3. 后端 app.jar 存在
-//   4. codesign --verify --deep --strict 通过
-//   5. spctl -a -t exec 通过（Gatekeeper 实际判定）
+//   3. codesign --verify --deep --strict 通过
+//   4. spctl -a -t exec 通过（Gatekeeper 实际判定）
 //
 // 跨平台校验项（每个产物的 resources 目录，Windows/Linux 也会跑）：
-//   6. resources/mcp-bridge/mcp-stdio.cjs 存在且不在 app.asar 内
+//   5. resources/mcp-bridge/mcp-stdio.cjs 存在且不在 app.asar 内
+//   6. resources/backend/runtime 解包完整（classpath.idx 列出的每个 jar 都在）
 //
-// 4/5 在没有签名身份的开发机上必然失败。用 --allow-unsigned 可降级为警告，
+// 3/4 在没有签名身份的开发机上必然失败。用 --allow-unsigned 可降级为警告，
 // 便于本地迭代；CI / 正式发布必须**不带**该参数，让未签名成为硬失败。
 
 import { execFile } from 'node:child_process'
@@ -133,6 +133,65 @@ function verifyMcpBridge(resourcesDir, label) {
   }
 }
 
+/**
+ * 校验后端解包产物（resources/backend/runtime）。
+ *
+ * 安装版用摊平 classpath 启动后端（比 -jar 快约 2.4s，见 electron/backendLaunch.cjs）。
+ * 这种布局的失效模式是"少了几个 jar 但目录还在"——运行时会退化成难查的
+ * NoClassDefFoundError，或静默回退 -jar 让优化白做。因此这里逐项核对
+ * classpath.idx 列出的每个 jar 是否真的存在，而不是只看目录在不在。
+ */
+function verifyBackendRuntime(resourcesDir, label) {
+  const runtimeDir = path.join(resourcesDir, 'backend', 'runtime')
+  const indexPath = path.join(runtimeDir, 'BOOT-INF', 'classpath.idx')
+  const classesDir = path.join(runtimeDir, 'BOOT-INF', 'classes')
+
+  if (!fs.existsSync(runtimeDir)) {
+    record('FAIL', label, 'backend runtime', '缺少 resources/backend/runtime，后端无法启动')
+    return
+  }
+  if (!fs.existsSync(classesDir)) {
+    record('FAIL', label, 'backend runtime', '缺少 BOOT-INF/classes（应用类与 application.yml）')
+    return
+  }
+  if (!fs.existsSync(indexPath)) {
+    record('FAIL', label, 'backend runtime',
+      '缺少 BOOT-INF/classpath.idx，运行时只能回退 -jar，启动优化失效')
+    return
+  }
+
+  const entries = fs.readFileSync(indexPath, 'utf8')
+    .split(/\r?\n/)
+    .map((line) => /^-\s*"?([^"]+?)"?$/.exec(line.trim()))
+    .filter(Boolean)
+    .map((m) => m[1])
+  if (entries.length === 0) {
+    record('FAIL', label, 'backend runtime', 'classpath.idx 为空或无法解析')
+    return
+  }
+
+  const missing = entries.filter((rel) => !fs.existsSync(path.join(runtimeDir, ...rel.split('/'))))
+  if (missing.length > 0) {
+    record('FAIL', label, 'backend runtime',
+      `classpath.idx 列出 ${entries.length} 个依赖，缺少 ${missing.length} 个（如 ${missing.slice(0, 3).join(', ')}）`)
+    return
+  }
+
+  // 应用类必须真的在，空的 classes 目录同样起不来。
+  const appClass = path.join(classesDir, 'com', 'magicsqlai', 'MagicSqlAiServerApplication.class')
+  if (!fs.existsSync(appClass)) {
+    record('FAIL', label, 'backend runtime', '缺少 MagicSqlAiServerApplication.class')
+    return
+  }
+
+  record('PASS', label, 'backend runtime', `${entries.length} 个依赖 jar + BOOT-INF/classes 完整`)
+
+  // 解包版已经够用，再装一份 183MB 的 app.jar 纯属浪费安装体积。
+  if (fs.existsSync(path.join(resourcesDir, 'backend', 'app.jar'))) {
+    record('WARN', label, 'backend runtime', '同时打进了 app.jar，安装包多出约 183MB')
+  }
+}
+
 /** 扫描 dist-electron 下所有产物的 resources 目录（win-unpacked / linux-unpacked / *.app）。 */
 function findResourceDirs() {
   const dirs = []
@@ -197,16 +256,10 @@ async function verifyAppBundle(appPath, expectedArch) {
     }
   }
 
-  // --- 3. 后端 jar ---
-  const jarPath = path.join(contents, 'Resources', 'backend', 'app.jar')
-  if (!fs.existsSync(jarPath)) {
-    record('FAIL', label, 'backend jar', '缺少 Contents/Resources/backend/app.jar')
-  } else {
-    const sizeMb = (fs.statSync(jarPath).size / 1024 / 1024).toFixed(1)
-    record('PASS', label, 'backend jar', `${sizeMb} MB`)
-  }
+  // 后端产物完整性由跨平台的 verifyBackendRuntime 统一校验（mac 的 Contents/Resources
+  // 也在 findResourceDirs 的扫描范围内），这里不再单独查后端产物。
 
-  // --- 4. 代码签名完整性 ---
+  // --- 3. 代码签名完整性 ---
   const signLevel = allowUnsigned ? 'WARN' : 'FAIL'
   const verify = await run('codesign', ['--verify', '--deep', '--strict', appPath])
   if (verify.ok) {
@@ -262,6 +315,7 @@ async function main() {
   } else {
     for (const { label, resourcesDir } of resourceDirs) {
       verifyMcpBridge(resourcesDir, label)
+      verifyBackendRuntime(resourcesDir, label)
     }
   }
 

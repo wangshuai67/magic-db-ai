@@ -267,7 +267,10 @@ class DbTypeEnumTest {
                 DbTypeEnum.RABBITMQ,
                 DbTypeEnum.ROCKETMQ,
                 DbTypeEnum.PULSAR,
-                DbTypeEnum.QDRANT
+                DbTypeEnum.QDRANT,
+                DbTypeEnum.MILVUS,
+                DbTypeEnum.WEAVIATE,
+                DbTypeEnum.CHROMA
         );
 
         for (DbTypeEnum dbType : DbTypeEnum.values()) {
@@ -296,6 +299,9 @@ class DbTypeEnumTest {
         assertEquals("", DbTypeEnum.ROCKETMQ.buildUrl("host", 9876, null));
         assertEquals("", DbTypeEnum.PULSAR.buildUrl("host", 8080, null));
         assertEquals("", DbTypeEnum.QDRANT.buildUrl("host", 6333, null));
+        assertEquals("", DbTypeEnum.MILVUS.buildUrl("host", 19530, null));
+        assertEquals("", DbTypeEnum.WEAVIATE.buildUrl("host", 8080, null));
+        assertEquals("", DbTypeEnum.CHROMA.buildUrl("host", 8000, null));
         assertEquals("jdbc:neo4j://host:7687/neo4j",
                 DbTypeEnum.NEO4J.buildUrl("host", 7687, "neo4j"));
         assertEquals("jdbc:cassandra://host:9042/keyspace",

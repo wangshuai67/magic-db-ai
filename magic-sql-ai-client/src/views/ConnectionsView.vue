@@ -406,7 +406,7 @@
                 ref="formRef"
                 :model="form"
                 :rules="formRules"
-                label-width="96px"
+                label-width="132px"
                 status-icon
                 hide-required-asterisk
               >
@@ -433,7 +433,7 @@
                   </el-alert>
                 </el-form-item>
                 <el-form-item :label="translateOr('connections.labelName', '名称')" prop="name">
-                  <el-input v-model="form.name" maxlength="64" show-word-limit :placeholder="translateOr('connections.formNamePlaceholder', '例如：生产主库-MySQL')" />
+                  <el-input v-model="form.name" maxlength="64" show-word-limit :placeholder="translateOr('connections.formNamePlaceholder', '例如：生产主库')" />
                 </el-form-item>
                 <el-form-item :label="translateOr('connections.labelEnvironment', '环境')" prop="environment">
                   <el-select v-model="environment" class="full">
@@ -446,44 +446,39 @@
                       <el-input v-model="form.host" :placeholder="translateOr('connections.formHostPlaceholder', '例如 192.0.2.10 或 db.example.com')" />
                       <div class="inline-two-port">
                         <span class="mini-label">{{ translateOr('connections.labelPort', '端口') }}</span>
-                        <el-input v-model="portText" placeholder="3306" />
+                        <el-input v-model="portText" :placeholder="portPlaceholder" />
                       </div>
                     </div>
                   </el-form-item>
                 </template>
                 <el-form-item v-if="form.dbType === 'H2'" :label="translateOr('connections.labelH2Mode', 'H2 模式')">
-                  <el-segmented v-model="form.h2Mode" :options="h2ModeOptions" />
+                  <el-segmented v-model="form.h2Mode" :options="h2ModeOptions" @change="onH2ModeChange" />
                 </el-form-item>
                 <el-form-item v-if="isFileDbType" :label="translateOr('connections.labelFilePath', '文件路径')" prop="filePath">
                   <el-input v-model="form.filePath" :placeholder="filePathPlaceholder" />
                 </el-form-item>
-                <template v-if="showAuthFields">
-                  <el-form-item v-if="showAuthMethod" :label="translateOr('connections.labelAuthMethod', '认证方式')">
-                    <el-select v-model="form.authMethod" class="full">
-                      <el-option label="数据库原生认证" value="native" />
-                      <el-option label="操作系统认证" value="os" />
-                      <el-option label="Kerberos" value="kerberos" />
-                      <el-option label="LDAP" value="ldap" />
-                    </el-select>
+                <template v-if="showAuthFields && form.dbType !== 'Kafka' && form.dbType !== 'Apache Pulsar'">
+                  <el-form-item v-if="showUsernameField" data-testid="generic-username-field" :label="usernameFieldLabel" prop="username">
+                    <el-input v-model="form.username" :placeholder="usernamePlaceholder" />
                   </el-form-item>
-                  <el-form-item v-if="form.dbType !== 'Qdrant'" data-testid="generic-username-field" :label="translateOr('connections.labelUsername', '用户名')" prop="username">
-                    <el-input v-model="form.username" />
-                  </el-form-item>
-                  <el-form-item data-testid="generic-password-field" :label="form.dbType === 'Qdrant' ? 'API Key' : translateOr('connections.labelPassword', '密码')" prop="password">
-                    <el-input v-model="form.password" type="password" show-password :placeholder="translateOr('connections.formPasswordPlaceholder', '留空则使用保存的密码')" />
+                  <el-form-item v-if="showPasswordField" data-testid="generic-password-field" :label="credentialLabel" prop="password">
+                    <el-input v-model="form.password" type="password" show-password :placeholder="passwordPlaceholder" />
                   </el-form-item>
                 </template>
                 <el-form-item v-if="showDatabaseNameField" :label="databaseNameLabel" prop="databaseName">
                   <el-input v-model="form.databaseName" :placeholder="databaseNamePlaceholder" />
                 </el-form-item>
-                <el-form-item v-if="showSchemaField" :label="translateOr('connections.labelSchema', 'Schema')">
-                  <el-input v-model="form.schema" :placeholder="translateOr('connections.formSchemaPlaceholder', '默认 public')" />
+                <el-form-item v-if="form.dbType === 'Databricks'" label="HTTP Path" prop="databricksHttpPath">
+                  <el-input v-model="form.databricksHttpPath" placeholder="例如 /sql/1.0/warehouses/<warehouse_id>" data-testid="databricks-http-path" />
                 </el-form-item>
-                <el-form-item v-if="form.dbType === 'Oracle' || form.dbType === 'OceanBase Oracle'" :label="translateOr('connections.labelServiceName', 'Service Name')" prop="serviceName">
-                  <el-input v-model="form.serviceName" :placeholder="translateOr('connections.formServiceNamePlaceholder', '优先使用 service name')" />
+                <el-form-item v-if="showSchemaField" :label="translateOr('connections.labelSchema', 'Schema')">
+                  <el-input v-model="form.schema" :placeholder="schemaPlaceholder" />
+                </el-form-item>
+                <el-form-item v-if="form.dbType === 'Oracle' || form.dbType === 'OceanBase Oracle' || form.dbType === 'Oracle Autonomous Database'" :label="translateOr('connections.labelServiceName', 'Service Name')" prop="serviceName">
+                  <el-input v-model="form.serviceName" :placeholder="translateOr('connections.formServiceNamePlaceholder', '请输入数据库服务名')" />
                 </el-form-item>
                 <el-form-item v-if="form.dbType === 'Oracle' || form.dbType === 'OceanBase Oracle'" :label="translateOr('connections.labelSid', 'SID')">
-                  <el-input v-model="form.sid" :placeholder="translateOr('connections.formSidPlaceholder', '可选，留空则走 service name')" />
+                  <el-input v-model="form.sid" :placeholder="translateOr('connections.formSidPlaceholder', '可选；Oracle 中填写 SID 后将优先使用 SID')" />
                 </el-form-item>
                 <el-form-item v-if="form.dbType === 'Oracle' || form.dbType === 'OceanBase Oracle'" :label="translateOr('connections.labelDriver', '驱动')">
                   <el-select v-model="form.oracleDriver" class="full">
@@ -521,7 +516,7 @@
                     <span style="margin-top:4px;color:var(--text-muted);font-size:12px;display:block">{{ translateOr('connections.kafkaClusterHint', '支持多 Broker 集群，多个地址请使用逗号分隔。') }}</span>
                   </el-form-item>
                   <el-form-item :label="translateOr('connections.labelSecurity', 'Security')">
-                    <el-select v-model="form.kafkaSecurityProtocol" class="full">
+                    <el-select v-model="form.kafkaSecurityProtocol" class="full" @change="onKafkaSecurityProtocolChange">
                       <el-option label="PLAINTEXT" value="PLAINTEXT" />
                       <el-option label="SSL" value="SSL" />
                       <el-option label="SASL_PLAINTEXT" value="SASL_PLAINTEXT" />
@@ -535,12 +530,86 @@
                       <el-option label="SCRAM-SHA-512" value="SCRAM-SHA-512" />
                     </el-select>
                   </el-form-item>
+                  <template v-if="showAuthFields">
+                    <el-form-item v-if="showUsernameField" data-testid="generic-username-field" :label="usernameFieldLabel" prop="username">
+                      <el-input v-model="form.username" :placeholder="usernamePlaceholder" />
+                    </el-form-item>
+                    <el-form-item v-if="showPasswordField" data-testid="generic-password-field" :label="credentialLabel" prop="password">
+                      <el-input v-model="form.password" type="password" show-password :placeholder="passwordPlaceholder" />
+                    </el-form-item>
+                  </template>
                 </template>
-                <template v-if="form.dbType === 'Qdrant'">
-                  <el-form-item :label="translateOr('connections.labelSsl', 'SSL')">
-                    <el-switch v-model="form.ssl" data-testid="qdrant-ssl-switch" />
-                    <span style="margin-left:8px;color:var(--text-muted);font-size:12px">{{ translateOr('connections.qdrantSslHint', '开启后使用 HTTPS 连接（Qdrant Cloud 通常需要）') }}</span>
+                <template v-if="form.dbType === 'RabbitMQ'">
+                  <el-form-item label="Virtual Host" prop="databaseName">
+                    <el-input v-model="form.databaseName" placeholder="默认 /" data-testid="rabbitmq-vhost" />
                   </el-form-item>
+                  <el-form-item label="地址列表" prop="nativeEndpoint">
+                    <el-input v-model="form.nativeEndpoint" type="textarea" :rows="2" placeholder="多个地址用逗号分隔，例如 mq1:5672,mq2:5672" data-testid="rabbitmq-addresses" />
+                  </el-form-item>
+                  <el-form-item label="Heartbeat (s)">
+                    <el-input-number v-model="form.rabbitMqRequestedHeartbeat" :min="0" :max="3600" data-testid="rabbitmq-heartbeat" />
+                  </el-form-item>
+                  <el-form-item label="Handshake Timeout (ms)">
+                    <el-input-number v-model="form.rabbitMqHandshakeTimeout" :min="1000" :max="120000" data-testid="rabbitmq-handshake-timeout" />
+                  </el-form-item>
+                  <el-form-item label="自动恢复">
+                    <el-switch v-model="form.rabbitMqAutomaticRecovery" data-testid="rabbitmq-automatic-recovery" />
+                  </el-form-item>
+                  <el-form-item label="拓扑恢复">
+                    <el-switch v-model="form.rabbitMqTopologyRecovery" data-testid="rabbitmq-topology-recovery" />
+                  </el-form-item>
+                  <el-form-item label="Network Recovery (ms)">
+                    <el-input-number v-model="form.rabbitMqNetworkRecoveryInterval" :min="100" :max="120000" data-testid="rabbitmq-network-recovery" />
+                  </el-form-item>
+                  <el-form-item label="TLS Protocol" prop="rabbitMqTlsProtocol">
+                    <el-input v-model="form.rabbitMqTlsProtocol" placeholder="例如 TLSv1.3" data-testid="rabbitmq-tls-protocol" />
+                  </el-form-item>
+                </template>
+                <template v-if="form.dbType === 'Apache RocketMQ'">
+                  <el-form-item label="NameServer" prop="nativeEndpoint">
+                    <el-input v-model="form.nativeEndpoint" type="textarea" :rows="2" placeholder="多个地址用分号分隔，例如 namesrv1:9876;namesrv2:9876" data-testid="rocketmq-nameservers" />
+                  </el-form-item>
+                  <el-form-item label="Request Timeout (s)">
+                    <el-input-number v-model="form.connectTimeout" :min="1" :max="120" data-testid="rocketmq-request-timeout" />
+                  </el-form-item>
+                  <span class="form-hint native-auth-hint">用户名/密码分别作为 AccessKey / SecretKey；不启用 ACL 时可留空。</span>
+                </template>
+                <template v-if="form.dbType === 'Apache Pulsar'">
+                  <el-form-item label="Admin URL" prop="nativeEndpoint">
+                    <el-input v-model="form.nativeEndpoint" placeholder="例如 http://localhost:8080" data-testid="pulsar-admin-url" />
+                  </el-form-item>
+                  <el-form-item label="认证方式">
+                    <el-select v-model="form.nativeAuthMode" class="full" data-testid="pulsar-auth-mode" @change="onPulsarAuthModeChange">
+                      <el-option label="无认证" value="NONE" />
+                      <el-option label="Basic" value="BASIC" />
+                      <el-option label="Bearer Token" value="BEARER" />
+                    </el-select>
+                  </el-form-item>
+                  <template v-if="showAuthFields">
+                    <el-form-item v-if="showUsernameField" data-testid="generic-username-field" :label="usernameFieldLabel" prop="username">
+                      <el-input v-model="form.username" :placeholder="usernamePlaceholder" />
+                    </el-form-item>
+                    <el-form-item v-if="showPasswordField" data-testid="generic-password-field" :label="credentialLabel" prop="password">
+                      <el-input v-model="form.password" type="password" show-password :placeholder="passwordPlaceholder" />
+                    </el-form-item>
+                  </template>
+                  <span v-if="form.nativeAuthMode === 'BASIC'" class="form-hint native-auth-hint">请输入用户名和密码。</span>
+                  <span v-else-if="form.nativeAuthMode === 'BEARER'" class="form-hint native-auth-hint">Token 使用上方密码字段保存，不写入高级属性。</span>
+                </template>
+                <template v-if="form.dbType === 'Apache ZooKeeper'">
+                  <el-form-item label="Connect String" prop="nativeEndpoint">
+                    <el-input v-model="form.nativeEndpoint" type="textarea" :rows="2" placeholder="多个节点用逗号分隔，例如 zk1:2181,zk2:2181" data-testid="zookeeper-connect-string" />
+                  </el-form-item>
+                  <el-form-item label="Retry Base Sleep (ms)">
+                    <el-input-number v-model="form.zooKeeperRetryBaseSleep" :min="1" :max="120000" data-testid="zookeeper-retry-base-sleep" />
+                  </el-form-item>
+                  <el-form-item label="Retry Count">
+                    <el-input-number v-model="form.zooKeeperRetryCount" :min="0" :max="20" data-testid="zookeeper-retry-count" />
+                  </el-form-item>
+                  <span class="form-hint native-auth-hint">用户名/密码用于 Digest 认证；当前运行时不支持 TLS。</span>
+                </template>
+                <template v-if="isVectorDbType">
+                  <span class="form-hint native-auth-hint">{{ translateOr('connections.vectorSslHint', 'SSL 设置请在 SSL 页签中配置。') }}</span>
                 </template>
                 <el-form-item v-if="form.dbType === 'MongoDB' || form.dbType === 'MongoDB Native'" :label="translateOr('connections.labelAuthDatabase', '认证库')">
                   <el-input v-model="form.authDatabase" placeholder="默认 admin" />
@@ -570,6 +639,23 @@
                   </el-form-item>
                   <el-form-item :label="translateOr('connections.labelDataset', 'Dataset')">
                     <el-input v-model="form.bigQueryDataset" :placeholder="translateOr('connections.bigQueryDatasetPlaceholder', '可选，例如 analytics')" />
+                  </el-form-item>
+                </template>
+                <template v-if="form.dbType === 'Amazon Athena'">
+                  <el-form-item label="Region" prop="athenaRegion">
+                    <el-input v-model="form.athenaRegion" placeholder="例如 us-east-1" data-testid="athena-region" />
+                  </el-form-item>
+                  <el-form-item label="WorkGroup" prop="athenaWorkGroup">
+                    <el-input v-model="form.athenaWorkGroup" placeholder="默认 primary" data-testid="athena-workgroup" />
+                  </el-form-item>
+                  <el-form-item label="Catalog">
+                    <el-input v-model="form.athenaCatalog" placeholder="默认 AwsDataCatalog" data-testid="athena-catalog" />
+                  </el-form-item>
+                  <el-form-item label="Database">
+                    <el-input v-model="form.databaseName" placeholder="可选，例如 analytics" data-testid="athena-database" />
+                  </el-form-item>
+                  <el-form-item label="Output Location">
+                    <el-input v-model="form.athenaOutputLocation" placeholder="可选，例如 s3://bucket/query-results/" data-testid="athena-output-location" />
                   </el-form-item>
                 </template>
                 <el-form-item v-if="form.dbType === 'ClickHouse'" :label="translateOr('connections.labelProtocol', '协议')">
@@ -613,7 +699,7 @@
                   <el-switch v-model="form.readOnly" />
                   <span style="margin-left:8px;color:var(--text-muted);font-size:12px">{{ translateOr('connections.readOnlyHint', '开启后禁止执行 DML/DDL') }}</span>
                 </el-form-item>
-                <el-form-item :label="translateOr('connections.labelAutoCommit', '自动提交')">
+                <el-form-item v-if="!isNativeNoSql" :label="translateOr('connections.labelAutoCommit', '自动提交')">
                   <el-switch v-model="form.autoCommit" />
                   <span style="margin-left:8px;color:var(--text-muted);font-size:12px">{{ translateOr('connections.autoCommitHint', '关闭后需手动提交事务') }}</span>
                 </el-form-item>
@@ -648,7 +734,7 @@
             <el-tab-pane :label="translateOr('connections.tabSsl', 'SSL')" name="ssl">
               <el-form-item :label="translateOr('connections.enableSsl', '启用 SSL')">
                 <el-switch v-model="form.ssl" :disabled="!supportsSsl" data-testid="ssl-switch" />
-                <span v-if="!supportsSsl" style="margin-left:8px;color:var(--text-muted);font-size:12px;">QuestDB 不支持 SSL 连接</span>
+                <span v-if="!supportsSsl" style="margin-left:8px;color:var(--text-muted);font-size:12px;">{{ form.dbType }} 当前运行时不支持 SSL 连接</span>
               </el-form-item>
               <template v-if="form.ssl && supportsSsl">
                 <el-form-item :label="translateOr('connections.sslSkipVerify', '跳过证书验证')">
@@ -657,7 +743,7 @@
                 </el-form-item>
               </template>
             </el-tab-pane>
-            <el-tab-pane :label="translateOr('connections.tabSsh', 'SSH')" name="ssh">
+            <el-tab-pane v-if="supportsSsh" :label="translateOr('connections.tabSsh', 'SSH')" name="ssh">
               <el-form-item :label="translateOr('connections.enableSshTunnel', '启用 SSH 隧道')">
                 <el-switch v-model="form.sshEnabled" :active-value="1" :inactive-value="0" data-testid="ssh-enabled-switch" />
               </el-form-item>
@@ -718,7 +804,7 @@
                 </template>
               </template>
             </el-tab-pane>
-            <el-tab-pane :label="translateOr('connections.tabHttp', 'HTTP')" name="http">
+            <el-tab-pane v-if="proxySupport.supported" :label="translateOr('connections.tabHttp', '代理')" name="http">
               <el-alert
                 v-if="!proxySupport.supported"
                 :type="proxyAlertMessage.type"
@@ -727,7 +813,7 @@
               >
                 {{ proxyAlertMessage.text }}
               </el-alert>
-              <el-form-item :label="translateOr('connections.enableHttpProxy', '启用 HTTP 代理')">
+              <el-form-item :label="translateOr('connections.enableHttpProxy', '启用连接代理')">
                 <div style="display:flex;align-items:center;gap:8px;">
                   <el-switch v-model="httpProxyEnabledBool" :disabled="!proxySupport.supported" />
                   <el-button
@@ -803,10 +889,6 @@
                     <el-option label="美西-俄勒冈 (us-west-2)" value="us-west-2" />
                     <el-option label="欧洲-爱尔兰 (eu-west-1)" value="eu-west-1" />
                   </el-select>
-                </el-form-item>
-                <el-form-item :label="translateOr('connections.awsIamAuth', 'IAM 认证')">
-                  <el-switch v-model="form.awsIamAuth" />
-                  <span style="margin-left:8px;color:var(--text-muted);font-size:12px;">{{ translateOr('connections.awsIamAuthHint', '使用 IAM Token 替代密码（需配置 AWS 凭证）') }}</span>
                 </el-form-item>
               </template>
               <el-alert v-if="form.cloudProvider" type="info" :closable="false" style="margin-top:8px">
@@ -997,8 +1079,18 @@ import {
   type DatabaseFacet,
   type DatabasePrimaryCategory
 } from '../catalog/databasePresentation'
+import {
+  mergeRequiredFrontendDbTypes,
+  FRONTEND_NATIVE_VECTOR_DB_TYPES,
+} from '../catalog/frontendBuiltinDbTypes'
 import { mongoTestConnection, redisTestConnection } from '../api/nosql'
 import { vectorTestConnection } from '../api/vector'
+import {
+  pulsarTestConnection,
+  rabbitMqTestConnection,
+  rocketMqTestConnection
+} from '../api/native'
+import { zooKeeperTestConnection } from '../modules/zookeeper/api'
 import { sshProfileApi, type SshProfile } from '../api/ssh-profile'
 import { kafkaTestConnection } from '../modules/kafka/api'
 import { explainSql } from '../api/ai'
@@ -1086,9 +1178,24 @@ interface ConnectionForm {
   kafkaBootstrapServers: string
   kafkaSecurityProtocol: string
   kafkaSaslMechanism: string
+  nativeEndpoint: string
+  nativeAuthMode: 'NONE' | 'BASIC' | 'BEARER'
   bigQueryDataset: string
   bigQueryAuthMode: 'adc' | 'service-account'
   bigQueryServiceAccountKeyPath: string
+  athenaRegion: string
+  athenaWorkGroup: string
+  athenaCatalog: string
+  athenaOutputLocation: string
+  rabbitMqRequestedHeartbeat: number
+  rabbitMqHandshakeTimeout: number
+  rabbitMqAutomaticRecovery: boolean
+  rabbitMqTopologyRecovery: boolean
+  rabbitMqNetworkRecoveryInterval: number
+  rabbitMqTlsProtocol: string
+  zooKeeperRetryBaseSleep: number
+  zooKeeperRetryCount: number
+  databricksHttpPath: string
   schema: string
   clickhouseProtocol: 'http' | 'native'
   ssl: boolean
@@ -1111,7 +1218,6 @@ interface ConnectionForm {
   httpProxyType: 'HTTP' | 'SOCKS4' | 'SOCKS5'
   cloudProvider: string
   awsRegion: string
-  awsIamAuth: boolean
   description: string
   color: string
   readOnly: boolean
@@ -1441,7 +1547,7 @@ const FALLBACK_DB_TYPE_META: readonly DbTypeMeta[] = Object.freeze([
   { name: 'ROCKETMQ', displayName: 'Apache RocketMQ', driverClass: '' },
   { name: 'ZOOKEEPER', displayName: 'Apache ZooKeeper', driverClass: '' },
   { name: 'PULSAR', displayName: 'Apache Pulsar', driverClass: '' },
-  { name: 'QDRANT', displayName: 'Qdrant', driverClass: '' }
+  ...FRONTEND_NATIVE_VECTOR_DB_TYPES
 ])
 
 interface DbTypeOption extends DbTypeMeta {
@@ -1469,16 +1575,7 @@ const dbFacetFilter = ref<DatabaseFacet | null>(null)
 const collapsedDbGroups = reactive<Record<string, boolean>>({})
 
 function mergeFrontendBuiltinDbTypes(items: DbTypeMeta[]): DbTypeMeta[] {
-  const merged = items.filter(item => item?.name && item?.displayName)
-  const hasGreenplum = merged.some(item => dbTypeLookupKey(item.name) === 'GREENPLUM'
-    || dbTypeLookupKey(item.displayName) === 'GREENPLUM')
-  if (!hasGreenplum) {
-    const greenplum = FALLBACK_DB_TYPE_META.find(item => item.name === 'GREENPLUM')!
-    const pgIndex = merged.findIndex(item => dbTypeLookupKey(item.name) === 'POSTGRESQL')
-    if (pgIndex >= 0) merged.splice(pgIndex + 1, 0, greenplum)
-    else merged.push(greenplum)
-  }
-  return merged
+  return mergeRequiredFrontendDbTypes(items)
 }
 
 function toDbTypeOption(meta: DbTypeMeta): DbTypeOption {
@@ -1546,57 +1643,71 @@ onMounted(async () => {
 })
 const DB_PRESETS: Record<string, DbTypePreset> = {
   MySQL: { port: 3306, databaseName: '', username: 'root' },
-  PostgreSQL: { port: 5432, databaseName: 'postgres', username: 'postgres' },
-  Greenplum: { port: 5432, databaseName: 'postgres', username: 'postgres' },
+  PostgreSQL: { port: 5432, databaseName: 'postgres', username: 'postgres', schema: 'public' },
+  Greenplum: { port: 5432, databaseName: 'postgres', username: 'postgres', schema: 'public' },
   Oracle: { port: 1521, databaseName: '', username: 'system' },
+  'Oracle Autonomous Database': { port: 1522, databaseName: '', username: 'admin' },
   SQLServer: { port: 1433, databaseName: 'master', username: 'sa' },
   'SQL Server': { port: 1433, databaseName: 'master', username: 'sa' },
+  'Azure SQL Database': { port: 1433, databaseName: 'master', username: 'sqladmin' },
+  'Azure Synapse Analytics': { port: 1433, databaseName: 'master', username: 'sqladmin' },
+  'Babelfish for Aurora PostgreSQL': { port: 1433, databaseName: 'postgres', username: 'postgres' },
   MariaDB: { port: 3306, databaseName: '', username: 'root' },
   DM: { port: 5236, databaseName: '', username: 'SYSDBA' },
   Presto: { port: 8080, databaseName: 'hive', username: 'presto' },
   Trino: { port: 8080, databaseName: 'hive', username: 'trino', schema: 'default' },
+  'Starburst Enterprise': { port: 8080, databaseName: 'hive', username: 'trino', schema: 'default' },
   'Apache Cloudberry': { port: 5432, databaseName: 'postgres', username: 'gpadmin', schema: 'public' },
   SelectDB: { port: 9030, databaseName: 'default', username: 'admin' },
   KWDB: { port: 26257, databaseName: 'defaultdb', username: 'root', schema: 'public' },
-  GoldenDB: { port: 3306, databaseName: 'mysql', username: 'root' },
-  TDSQL: { port: 3306, databaseName: 'mysql', username: 'root' },
-  PolarDB: { port: 3306, databaseName: 'mysql', username: 'root' },
-  GreatSQL: { port: 3306, databaseName: 'mysql', username: 'root' },
+  GoldenDB: { port: 3306, databaseName: '', username: 'root' },
+  TDSQL: { port: 3306, databaseName: '', username: 'root' },
+  PolarDB: { port: 3306, databaseName: '', username: 'root' },
+  GreatSQL: { port: 3306, databaseName: '', username: 'root' },
   QuestDB: { port: 8812, databaseName: 'qdb', username: 'admin' },
   'Manticore Search': { port: 9306, databaseName: '', username: '' },
   'Apache Spark': { port: 10000, databaseName: 'default', username: 'hive' },
+  'Apache Kyuubi': { port: 10009, databaseName: 'default', username: 'hive' },
   DB2: { port: 50000, databaseName: '', username: 'db2inst1' },
   OceanBase: { port: 2881, databaseName: '', username: 'root' },
   'OceanBase Oracle': { port: 2883, databaseName: '', username: 'system' },
   H2: { port: 9092, databaseName: '~/test', username: 'sa' },
   Hive: { port: 10000, databaseName: 'default', username: 'hive' },
-  Kingbase: { port: 54321, databaseName: '', username: 'system' },
+  Kingbase: { port: 54321, databaseName: '', username: 'system', schema: 'public' },
+  KingbaseES: { port: 54321, databaseName: '', username: 'system', schema: 'public' },
   Redis: { port: 6379, databaseName: '', username: '' },
   Kafka: { port: 9092, databaseName: '', username: '' },
+  'Apache ZooKeeper': { port: 2181, databaseName: '', username: '' },
+  RabbitMQ: { port: 5672, databaseName: '/', username: 'guest' },
+  'Apache RocketMQ': { port: 9876, databaseName: '', username: '' },
+  'Apache Pulsar': { port: 8080, databaseName: '', username: '' },
   Qdrant: { port: 6333, databaseName: '', username: '' },
-  openGauss: { port: 5432, databaseName: 'postgres', username: 'gaussdb' },
-  SUNDB: { port: 5432, databaseName: '', username: 'sundb' },
+  Milvus: { port: 19530, databaseName: '', username: '' },
+  Weaviate: { port: 8080, databaseName: '', username: '' },
+  ChromaDB: { port: 8000, databaseName: '', username: '' },
+  openGauss: { port: 5432, databaseName: 'postgres', username: 'gaussdb', schema: 'public' },
+  SUNDB: { port: 5432, databaseName: '', username: 'sundb', schema: 'public' },
   TiDB: { port: 4000, databaseName: '', username: 'root' },
-  CockroachDB: { port: 26257, databaseName: 'defaultdb', username: 'root' },
+  CockroachDB: { port: 26257, databaseName: 'defaultdb', username: 'root', schema: 'public' },
   'Apache Kylin': { port: 7070, databaseName: '', username: 'ADMIN' },
   xuguDB: { port: 5138, databaseName: '', username: 'SYSDBA' },
+  SQLite: { port: 0, databaseName: '', username: '' },
   DuckDB: { port: 0, databaseName: '', username: '' },
   Elasticsearch: { port: 9200, databaseName: '', username: 'elastic' },
   TDengine: { port: 6041, databaseName: '', username: 'root' },
   'Apache IoTDB': { port: 6667, databaseName: '', username: 'root' },
   BigQuery: { port: 443, databaseName: '', username: 'service_account' },
-  Redshift: { port: 5439, databaseName: 'dev', username: 'awsuser' },
+  Redshift: { port: 5439, databaseName: 'dev', username: 'awsuser', schema: 'public' },
   Informix: { port: 9088, databaseName: '', username: 'informix' },
   Doris: { port: 9030, databaseName: '', username: 'root' },
   StarRocks: { port: 9030, databaseName: '', username: 'root' },
-  GaussDB: { port: 5432, databaseName: 'postgres', username: 'gaussdb' },
-  KingbaseES: { port: 54321, databaseName: '', username: 'system' },
+  GaussDB: { port: 5432, databaseName: 'postgres', username: 'gaussdb', schema: 'public' },
   GBase8a: { port: 5258, databaseName: '', username: 'root' },
   GBase8s: { port: 9088, databaseName: '', username: 'gbasedbt' },
   ClickHouse: { port: 8123, databaseName: 'default', username: 'default' },
+  'ByConity': { port: 8123, databaseName: 'default', username: 'default' },
   MongoDB: { port: 27017, databaseName: 'admin', username: 'root' },
   'MongoDB Native': { port: 27017, databaseName: '', username: '' },
-  SQLite: { port: 0, databaseName: '', username: '' },
   YugabyteDB: { port: 5433, databaseName: 'yugabyte', username: 'yugabyte', schema: 'public' },
   AlloyDB: { port: 5432, databaseName: 'postgres', username: 'postgres', schema: 'public' },
   SingleStore: { port: 3306, databaseName: 'information_schema', username: 'root' },
@@ -1610,7 +1721,27 @@ const DB_PRESETS: Record<string, DbTypePreset> = {
   HighGo: { port: 5866, databaseName: 'highgo', username: 'highgo', schema: 'public' },
   Vastbase: { port: 5866, databaseName: 'highgo', username: 'highgo', schema: 'public' },
   Neo4j: { port: 7687, databaseName: 'neo4j', username: 'neo4j' },
-  OrientDB: { port: 2424, databaseName: 'demodb', username: 'admin' }
+  OrientDB: { port: 2424, databaseName: 'demodb', username: 'admin' },
+  Cassandra: { port: 9042, databaseName: '', username: 'cassandra' },
+  ScyllaDB: { port: 9042, databaseName: '', username: 'cassandra' },
+  Databend: { port: 8000, databaseName: 'default', username: 'databend' },
+  Databricks: { port: 443, databaseName: '', username: 'token' },
+  YashanDB: { port: 1688, databaseName: '', username: 'SYS' },
+  'InterSystems IRIS': { port: 1972, databaseName: 'USER', username: '_system' },
+  'Microsoft Access': { port: 0, databaseName: '', username: '' },
+  'Amazon Athena': { port: 443, databaseName: '', username: '' },
+  TimescaleDB: { port: 5432, databaseName: 'postgres', username: 'postgres', schema: 'public' },
+  'EDB Postgres Advanced Server': { port: 5444, databaseName: 'edb', username: 'enterprisedb', schema: 'public' },
+  Neon: { port: 5432, databaseName: 'neondb', username: 'neon', schema: 'public' },
+  Supabase: { port: 5432, databaseName: 'postgres', username: 'postgres', schema: 'public' },
+  RisingWave: { port: 4566, databaseName: 'dev', username: 'root', schema: 'public' },
+  Materialize: { port: 6875, databaseName: 'materialize', username: 'materialize', schema: 'public' },
+  CrateDB: { port: 5432, databaseName: 'doc', username: 'crate', schema: 'doc' },
+  'Amazon Aurora PostgreSQL': { port: 5432, databaseName: 'postgres', username: 'postgres', schema: 'public' },
+  'Percona Server for MySQL': { port: 3306, databaseName: '', username: 'root' },
+  MatrixOne: { port: 6001, databaseName: 'system', username: 'dump' },
+  GreptimeDB: { port: 4002, databaseName: 'public', username: 'greptime' },
+  'Amazon Aurora MySQL': { port: 3306, databaseName: '', username: 'admin' }
 }
 const form = reactive<ConnectionForm>({
   id: 0,
@@ -1622,7 +1753,7 @@ const form = reactive<ConnectionForm>({
   username: 'root',
   password: '',
   status: 'unknown',
-  serviceName: 'orcl',
+  serviceName: '',
   sid: '',
   oracleDriver: 'thin',
   instanceName: '',
@@ -1638,9 +1769,24 @@ const form = reactive<ConnectionForm>({
   kafkaBootstrapServers: 'localhost:9092',
   kafkaSecurityProtocol: 'PLAINTEXT',
   kafkaSaslMechanism: 'PLAIN',
+  nativeEndpoint: '',
+  nativeAuthMode: 'NONE',
   bigQueryDataset: '',
   bigQueryAuthMode: 'adc',
   bigQueryServiceAccountKeyPath: '',
+  athenaRegion: 'us-east-1',
+  athenaWorkGroup: 'primary',
+  athenaCatalog: 'AwsDataCatalog',
+  athenaOutputLocation: '',
+  rabbitMqRequestedHeartbeat: 30,
+  rabbitMqHandshakeTimeout: 10000,
+  rabbitMqAutomaticRecovery: true,
+  rabbitMqTopologyRecovery: true,
+  rabbitMqNetworkRecoveryInterval: 5000,
+  rabbitMqTlsProtocol: '',
+  zooKeeperRetryBaseSleep: 1000,
+  zooKeeperRetryCount: 3,
+  databricksHttpPath: '',
   schema: 'public',
   clickhouseProtocol: 'http',
   ssl: false,
@@ -1663,7 +1809,6 @@ const form = reactive<ConnectionForm>({
   httpProxyType: 'HTTP',
   cloudProvider: '',
   awsRegion: 'ap-northeast-1',
-  awsIamAuth: false,
   description: '',
   color: '',
   readOnly: false,
@@ -1771,59 +1916,53 @@ const aiConnectionDiagnosisLoading = ref(false)
 const aiConnectionDiagnosisText = ref('')
 const aiConnectionDiagnosisContext = ref<AiConnectionDiagnosisContext | null>(null)
 
-const FILE_DB_TYPES = new Set(['SQLite', 'DuckDB'])
-const POSTGRES_FAMILY = new Set(['PostgreSQL', 'GaussDB', 'Kingbase', 'KingbaseES', 'openGauss', 'SUNDB', 'CockroachDB', 'Redshift', 'Apache Cloudberry'])
-const SCHEMA_FIELD_TYPES = new Set([...POSTGRES_FAMILY, 'Trino', 'KWDB'])
-const OPTIONAL_USERNAME_TYPES = new Set(['Manticore Search'])
+const FILE_DB_TYPES = new Set(['SQLite', 'DuckDB', 'Microsoft Access'])
+const POSTGRES_FAMILY = new Set([
+  'PostgreSQL', 'Greenplum', 'GaussDB', 'openGauss', 'SUNDB', 'CockroachDB',
+  'Apache Cloudberry', 'QuestDB', 'YugabyteDB', 'AlloyDB', 'TimescaleDB',
+  'EDB Postgres Advanced Server', 'Neon', 'Supabase', 'RisingWave', 'Materialize',
+  'CrateDB', 'Amazon Aurora PostgreSQL'
+])
+const MYSQL_COMPATIBLE_TYPES = new Set([
+  'MySQL', 'TiDB', 'Doris', 'StarRocks', 'OceanBase', 'SelectDB', 'GoldenDB',
+  'TDSQL', 'PolarDB', 'GreatSQL', 'SingleStore', 'Percona Server for MySQL',
+  'MatrixOne', 'GreptimeDB', 'Amazon Aurora MySQL'
+])
+const SQLSERVER_COMPATIBLE_TYPES = new Set([
+  'SQL Server', 'Azure SQL Database', 'Azure Synapse Analytics', 'Babelfish for Aurora PostgreSQL'
+])
+const SCHEMA_FIELD_TYPES = new Set([
+  ...POSTGRES_FAMILY, 'Trino', 'Starburst Enterprise', 'KWDB', 'Snowflake',
+  'Vertica', 'SingleStore', 'Azure SQL Database', 'Azure Synapse Analytics',
+  'Babelfish for Aurora PostgreSQL'
+])
+const OPTIONAL_USERNAME_TYPES = new Set(['Manticore Search', 'Snowflake', 'Amazon Athena'])
+const NATIVE_ENDPOINT_TYPES = new Set(['RabbitMQ', 'Apache RocketMQ', 'Apache Pulsar', 'Apache ZooKeeper'])
 const REQUIRED_DATABASE_TYPES = new Set([
-  'PostgreSQL',
-  'openGauss',
-  'GaussDB',
-  'Kingbase',
-  'KingbaseES',
-  'SUNDB',
-  'CockroachDB',
-  'Redshift',
-  'DB2',
-  'GBase8s',
-  'Informix',
-  'Presto',
-  'Trino',
-  'Apache Cloudberry',
-  'QuestDB',
-  'Apache Spark',
-  'Apache Kylin',
-  'BigQuery',
-  'Neo4j',
-  'OrientDB'
+  'PostgreSQL', 'Greenplum', 'openGauss', 'GaussDB', 'Kingbase', 'KingbaseES', 'SUNDB',
+  'CockroachDB', 'Redshift', 'DB2', 'GBase8s', 'Informix', 'Presto', 'Trino',
+  'Starburst Enterprise', 'Apache Cloudberry', 'QuestDB', 'Apache Spark', 'Apache Kyuubi', 'Apache Kylin',
+  'BigQuery', 'Neo4j', 'OrientDB', 'YugabyteDB', 'AlloyDB', 'Snowflake', 'Firebird',
+  'Sybase ASE', 'SAP HANA', 'Vertica', 'Teradata', 'Exasol', 'HighGo', 'Vastbase',
+  'Cassandra', 'ScyllaDB', 'Databend', 'YashanDB', 'InterSystems IRIS',
+  'TimescaleDB', 'EDB Postgres Advanced Server', 'Neon', 'Supabase',
+  'RisingWave', 'Materialize', 'CrateDB', 'Amazon Aurora PostgreSQL', 'Percona Server for MySQL',
+  'MatrixOne', 'GreptimeDB', 'Amazon Aurora MySQL'
 ])
 const OPTIONAL_DATABASE_TYPES = new Set([
-  'MySQL',
-  'MariaDB',
-  'TiDB',
-  'OceanBase',
-  'Doris',
-  'StarRocks',
-  'SQL Server',
-  'DM',
-  'GBase8a',
-  'ClickHouse',
-  'Hive',
-  'xuguDB',
-  'TDengine',
-  'Apache IoTDB',
-  'SelectDB',
-  'KWDB',
-  'GoldenDB',
-  'TDSQL',
-  'PolarDB',
-  'GreatSQL',
-  'Manticore Search',
-  'Elasticsearch',
-  'MongoDB',
-  'MongoDB Native'
+  'MySQL', 'MariaDB', 'TiDB', 'OceanBase', 'Doris', 'StarRocks', 'SQL Server',
+  'Azure SQL Database', 'Azure Synapse Analytics', 'Babelfish for Aurora PostgreSQL', 'DM',
+  'GBase8a', 'ClickHouse', 'ByConity', 'Hive', 'xuguDB', 'TDengine', 'Apache IoTDB',
+  'SelectDB', 'KWDB', 'GoldenDB', 'TDSQL', 'PolarDB', 'GreatSQL', 'Manticore Search',
+  'Elasticsearch', 'MongoDB', 'MongoDB Native', 'SingleStore'
 ])
-const NO_SQL_TYPES = new Set(['Redis', 'MongoDB Native', 'Kafka', 'Qdrant'])
+const VECTOR_DB_TYPES = new Set(['Qdrant', 'Milvus', 'Weaviate', 'ChromaDB'])
+const VECTOR_TOKEN_TYPES = new Set(['Qdrant', 'Weaviate', 'ChromaDB'])
+const NATIVE_NO_SQL_TYPES = new Set([
+  'Redis', 'MongoDB Native', 'Kafka', 'Apache ZooKeeper', 'RabbitMQ',
+  'Apache RocketMQ', 'Apache Pulsar', ...VECTOR_DB_TYPES
+])
+const NO_SQL_TYPES = NATIVE_NO_SQL_TYPES
 const h2ModeOptions = [
   { label: 'Server', value: 'server' },
   { label: 'File', value: 'file' },
@@ -1834,11 +1973,80 @@ const isH2MemoryMode = computed(() => form.dbType === 'H2' && form.h2Mode === 'm
 const isFileDbType = computed(() => FILE_DB_TYPES.has(form.dbType) || isH2FileMode.value)
 const isPostgresFamily = computed(() => POSTGRES_FAMILY.has(form.dbType))
 const showSchemaField = computed(() => SCHEMA_FIELD_TYPES.has(form.dbType))
-const supportsSsl = computed(() => form.dbType !== 'QuestDB')
+const supportsSsl = computed(() => {
+  if (isFileDbType.value || isH2MemoryMode.value) return false
+  if (form.dbType === 'Apache ZooKeeper') return false
+  if (form.dbType === 'Apache Pulsar') return false
+  if (form.dbType === 'Kafka') return false
+  if (form.dbType === 'Redis') return false
+  if (form.dbType === 'MongoDB Native') return false
+  // QuestDB 开源版的 PG wire 协议不提供 TLS（TLS 属企业版），开着开关只会让连接静默失败
+  if (form.dbType === 'QuestDB') return false
+  return true
+})
 const isNativeNoSql = computed(() => NO_SQL_TYPES.has(form.dbType))
-const requiresHost = computed(() => !isFileDbType.value && !isH2MemoryMode.value && form.dbType !== 'BigQuery' && form.dbType !== 'Kafka')
-const showAuthFields = computed(() => !isFileDbType.value && !isH2MemoryMode.value && form.dbType !== 'BigQuery')
-const showAuthMethod = computed(() => showAuthFields.value && !isNativeNoSql.value)
+const supportsSsh = computed(() => !isFileDbType.value && !isNativeNoSql.value && form.dbType !== 'BigQuery' && form.dbType !== 'Amazon Athena')
+const isVectorDbType = computed(() => VECTOR_DB_TYPES.has(form.dbType))
+const showUsernameField = computed(() => {
+  if (isFileDbType.value || isH2MemoryMode.value || form.dbType === 'BigQuery' || form.dbType === 'Amazon Athena') return false
+  if (form.dbType === 'Redis' || VECTOR_TOKEN_TYPES.has(form.dbType)) return false
+  if (form.dbType === 'Kafka') return form.kafkaSecurityProtocol.startsWith('SASL')
+  if (form.dbType === 'Apache Pulsar') return form.nativeAuthMode === 'BASIC'
+  return true
+})
+const showPasswordField = computed(() => {
+  if (isFileDbType.value || isH2MemoryMode.value || form.dbType === 'BigQuery' || form.dbType === 'Amazon Athena') return false
+  if (form.dbType === 'Kafka') return form.kafkaSecurityProtocol.startsWith('SASL')
+  if (form.dbType === 'Apache Pulsar') return form.nativeAuthMode !== 'NONE'
+  return true
+})
+const showAuthFields = computed(() => showUsernameField.value || showPasswordField.value)
+
+function onKafkaSecurityProtocolChange(protocol: string) {
+  if (protocol.startsWith('SASL')) return
+  form.username = ''
+  form.password = ''
+}
+
+function onPulsarAuthModeChange(mode: ConnectionForm['nativeAuthMode']) {
+  if (mode === 'NONE' || mode === 'BEARER') form.username = ''
+  if (mode === 'NONE' || mode === 'BASIC') form.password = ''
+}
+
+function onH2ModeChange(mode: ConnectionForm['h2Mode']) {
+  if (mode === 'server') {
+    form.host ||= 'localhost'
+    form.port ||= DB_PRESETS.H2.port
+    form.username ||= DB_PRESETS.H2.username
+    return
+  }
+  form.username = ''
+  form.password = ''
+  if (mode === 'file') form.filePath ||= 'C:\\data\\demo'
+}
+
+const usernameFieldLabel = computed(() => {
+  if (form.dbType === 'Apache RocketMQ') return 'AccessKey'
+  if (form.dbType === 'Apache ZooKeeper') return 'Digest 用户名'
+  return translateOr('connections.labelUsername', '用户名')
+})
+const credentialLabel = computed(() => {
+  if (form.dbType === 'Qdrant') return 'API Key'
+  if (form.dbType === 'Weaviate' || form.dbType === 'ChromaDB') return 'API Token'
+  if (form.dbType === 'Apache RocketMQ') return 'SecretKey'
+  if (form.dbType === 'Apache Pulsar' && form.nativeAuthMode === 'BEARER') return 'Bearer Token'
+  if (form.dbType === 'Databricks') return 'Personal Access Token'
+  return translateOr('connections.labelPassword', '密码')
+})
+const usernamePlaceholder = computed(() => form.dbType === 'Databricks' ? '通常为 token' : '')
+const passwordPlaceholder = computed(() => {
+  if (editing.value) return translateOr('connections.formPasswordEditPlaceholder', '留空则保留已保存的凭据')
+  if (form.dbType === 'Redis' || VECTOR_TOKEN_TYPES.has(form.dbType) || form.dbType === 'Apache Pulsar' || form.dbType === 'Apache RocketMQ' || form.dbType === 'Apache ZooKeeper' || form.dbType === 'MongoDB Native' || form.dbType === 'Milvus') {
+    return translateOr('connections.formCredentialOptionalPlaceholder', '未启用认证时可留空')
+  }
+  return translateOr('connections.formPasswordCreatePlaceholder', '请输入连接凭据')
+})
+const requiresHost = computed(() => !isFileDbType.value && !isH2MemoryMode.value && form.dbType !== 'BigQuery' && form.dbType !== 'Kafka' && form.dbType !== 'Apache Pulsar' && form.dbType !== 'Apache ZooKeeper' && form.dbType !== 'RabbitMQ' && form.dbType !== 'Apache RocketMQ')
 
 /* ============ 行右键菜单 ============ */
 interface ConnCtxMenuState {
@@ -1912,10 +2120,28 @@ function buildFormFromRow(row: Row): Partial<ConnectionForm> {
     redisSentinelMaster: props.sentinelMaster || 'mymaster',
     redisSentinelNodes: props.sentinelNodes || '',
     redisClusterNodes: props.clusterNodes || '',
+    kafkaBootstrapServers: props.bootstrapServers || '',
+    kafkaSecurityProtocol: props.securityProtocol || 'PLAINTEXT',
+    kafkaSaslMechanism: props.saslMechanism || 'PLAIN',
+    nativeEndpoint: props.addresses || props.nameServers || props.connectString || props.adminUrl || '',
+    nativeAuthMode: props.authMode === 'BASIC' || props.authMode === 'BEARER' ? props.authMode : 'NONE',
     bigQueryDataset: props.bigQueryDataset || '',
     bigQueryAuthMode: props.bigQueryAuthMode === 'service-account' ? 'service-account' : 'adc',
     bigQueryServiceAccountKeyPath: props.bigQueryServiceAccountKeyPath || '',
-    schema: props.schema || DB_PRESETS[normalizedType]?.schema || 'public',
+    athenaRegion: props.athenaRegion || 'us-east-1',
+    athenaWorkGroup: props.athenaWorkGroup || 'primary',
+    athenaCatalog: props.athenaCatalog || 'AwsDataCatalog',
+    athenaOutputLocation: props.athenaOutputLocation || '',
+    rabbitMqRequestedHeartbeat: Number(props.requestedHeartbeat ?? 30),
+    rabbitMqHandshakeTimeout: Number(props.handshakeTimeoutMs ?? 10000),
+    rabbitMqAutomaticRecovery: props.automaticRecovery !== false,
+    rabbitMqTopologyRecovery: props.topologyRecovery !== false,
+    rabbitMqNetworkRecoveryInterval: Number(props.networkRecoveryIntervalMs ?? 5000),
+    rabbitMqTlsProtocol: props.tlsProtocol || '',
+    zooKeeperRetryBaseSleep: Number(props.retryBaseSleepMs ?? 1000),
+    zooKeeperRetryCount: Number(props.retryCount ?? 3),
+    databricksHttpPath: props.databricksHttpPath || '',
+    schema: props.schema || DB_PRESETS[normalizedType]?.schema || '',
     clickhouseProtocol: props.clickhouseProtocol || 'http',
     ssl: !!props.ssl,
     sslSkipVerify: !!props.sslSkipVerify,
@@ -1932,7 +2158,6 @@ function buildFormFromRow(row: Row): Partial<ConnectionForm> {
     sshProfileId: row.sshProfileId ?? null,
     cloudProvider: props.cloudProvider || '',
     awsRegion: props.awsRegion || 'ap-northeast-1',
-    awsIamAuth: !!props.awsIamAuth,
   }
 }
 
@@ -2000,11 +2225,48 @@ const formRules: FormRules = {
       trigger: 'blur'
     }
   ],
+  nativeEndpoint: [
+    {
+      validator: (_r, value: string, cb) => {
+        if (!NATIVE_ENDPOINT_TYPES.has(form.dbType)) return cb()
+        if (!value?.trim()) return cb(new Error('请输入服务地址'))
+        cb()
+      },
+      trigger: 'blur'
+    }
+  ],
   username: [
     {
       validator: (_r, _v, cb) => {
-        if (!showAuthFields.value || isNativeNoSql.value || form.dbType === 'BigQuery' || OPTIONAL_USERNAME_TYPES.has(form.dbType)) return cb()
+        if (!showAuthFields.value || !showUsernameField.value || OPTIONAL_USERNAME_TYPES.has(form.dbType)) return cb()
+        if (form.dbType === 'RabbitMQ' && !form.username?.trim()) return cb(new Error('请输入用户名'))
+        if (form.dbType === 'Apache Pulsar' && form.nativeAuthMode === 'BASIC' && !form.username?.trim()) return cb(new Error('Basic 认证需要用户名'))
+        if (form.dbType === 'Kafka' && form.kafkaSecurityProtocol.startsWith('SASL') && !form.username?.trim()) return cb(new Error('SASL 认证需要用户名'))
+        if (form.dbType === 'Milvus' && (!!form.username?.trim() !== !!form.password)) return cb(new Error('Milvus 用户名和密码必须同时填写'))
+        if (form.dbType === 'MongoDB Native' || form.dbType === 'Apache RocketMQ' || form.dbType === 'Apache ZooKeeper') {
+          if (!!form.username?.trim() !== !!form.password) return cb(new Error('用户名和密码必须同时填写或同时留空'))
+          return cb()
+        }
+        if (isNativeNoSql.value) return cb()
         if (!form.username?.trim()) return cb(new Error('请输入用户名'))
+        cb()
+      },
+      trigger: 'blur'
+    }
+  ],
+  password: [
+    {
+      validator: (_r, _v, cb) => {
+        if (!showPasswordField.value) return cb()
+        if (form.dbType === 'RabbitMQ' && !form.password) return cb(new Error('请输入密码'))
+        if (form.dbType === 'Apache Pulsar' && form.nativeAuthMode !== 'NONE' && !form.password) {
+          return cb(new Error(form.nativeAuthMode === 'BEARER' ? '请输入 Bearer Token' : 'Basic 认证需要密码'))
+        }
+        if (form.dbType === 'Kafka' && form.kafkaSecurityProtocol.startsWith('SASL') && !form.password) return cb(new Error('SASL 认证需要密码'))
+        if (form.dbType === 'Milvus' && (!!form.username?.trim() !== !!form.password)) return cb(new Error('Milvus 用户名和密码必须同时填写'))
+        if (form.dbType === 'MongoDB Native' || form.dbType === 'Apache RocketMQ' || form.dbType === 'Apache ZooKeeper') {
+          if (!!form.username?.trim() !== !!form.password) return cb(new Error('用户名和密码必须同时填写或同时留空'))
+        }
         cb()
       },
       trigger: 'blur'
@@ -2022,10 +2284,46 @@ const formRules: FormRules = {
       trigger: 'blur'
     }
   ],
+  databricksHttpPath: [
+    {
+      validator: (_r, _v, cb) => {
+        if (form.dbType !== 'Databricks') return cb()
+        if (!form.databricksHttpPath.trim()) return cb(new Error('请输入 HTTP Path'))
+        if (!form.databricksHttpPath.trim().startsWith('/')) return cb(new Error('HTTP Path 必须以 / 开头'))
+        cb()
+      },
+      trigger: 'blur'
+    }
+  ],
+  athenaOutputLocation: [
+    {
+      validator: (_r, value: string, cb) => {
+        if (form.dbType !== 'Amazon Athena' || !value?.trim()) return cb()
+        if (!/^s3:\/\/[^\s/]+(?:\/.*)?$/i.test(value.trim())) return cb(new Error('Output Location 必须是有效的 s3:// 路径'))
+        cb()
+      },
+      trigger: 'blur'
+    }
+  ],
+  rabbitMqTlsProtocol: [
+    {
+      validator: (_r, _v, cb) => {
+        if (form.dbType === 'RabbitMQ' && form.ssl && !form.rabbitMqTlsProtocol.trim()) {
+          return cb(new Error('启用 RabbitMQ TLS 时必须填写 TLS Protocol'))
+        }
+        if (form.dbType === 'RabbitMQ' && form.rabbitMqTopologyRecovery && !form.rabbitMqAutomaticRecovery) {
+          return cb(new Error('启用拓扑恢复时必须同时启用自动恢复'))
+        }
+        cb()
+      },
+      trigger: 'blur'
+    }
+  ],
   serviceName: [
     {
       validator: (_r, _v, cb) => {
-        if (form.dbType !== 'Oracle' && form.dbType !== 'OceanBase Oracle') return cb()
+        if (form.dbType !== 'Oracle' && form.dbType !== 'OceanBase Oracle' && form.dbType !== 'Oracle Autonomous Database') return cb()
+        if (form.dbType === 'Oracle Autonomous Database' && !form.serviceName?.trim()) return cb(new Error('请输入 Service Name'))
         if (!form.serviceName?.trim() && !form.sid?.trim()) return cb(new Error('请输入 Service Name 或 SID'))
         cb()
       },
@@ -2141,7 +2439,7 @@ const proxyAlertMessage = computed(() => {
 })
 
 const showDatabaseNameField = computed(() => {
-  if (form.dbType === 'Oracle' || form.dbType === 'OceanBase Oracle' || form.dbType === 'Redis' || form.dbType === 'Kafka') return false
+  if (form.dbType === 'Oracle' || form.dbType === 'OceanBase Oracle' || form.dbType === 'Redis' || form.dbType === 'Kafka' || form.dbType === 'RabbitMQ') return false
   if (isFileDbType.value) return false
   if (form.dbType === 'H2' && form.h2Mode === 'server') return true
   if (form.dbType === 'H2' && form.h2Mode === 'memory') return true
@@ -2151,6 +2449,7 @@ const showDatabaseNameField = computed(() => {
 const databaseNameLabel = computed(() => {
   switch (form.dbType) {
     case 'PostgreSQL':
+    case 'Greenplum':
     case 'openGauss':
     case 'GaussDB':
     case 'Kingbase':
@@ -2160,12 +2459,26 @@ const databaseNameLabel = computed(() => {
     case 'Redshift':
     case 'Apache Cloudberry':
     case 'QuestDB':
+    case 'YugabyteDB':
+    case 'AlloyDB':
+    case 'HighGo':
+    case 'Vastbase':
+    case 'TimescaleDB':
+    case 'EDB Postgres Advanced Server':
+    case 'Neon':
+    case 'Supabase':
+    case 'RisingWave':
+    case 'Materialize':
+    case 'CrateDB':
+    case 'Amazon Aurora PostgreSQL':
     case 'DB2':
     case 'GBase8s':
     case 'Informix':
       return '连接数据库'
     case 'Presto':
     case 'Trino':
+    case 'Starburst Enterprise':
+    case 'Apache Kyuubi':
       return 'Catalog'
     case 'Apache Kylin':
       return 'Project'
@@ -2205,10 +2518,10 @@ function getDatabaseNamePlaceholder(dbType: string, h2Mode?: string): string {
     'Apache Cloudberry': '默认 postgres',
     SelectDB: '默认 default',
     KWDB: '默认 defaultdb',
-    GoldenDB: '默认 mysql',
-    TDSQL: '默认 mysql',
-    PolarDB: '默认 mysql',
-    GreatSQL: '默认 mysql',
+    GoldenDB: '可留空，例如业务库',
+    TDSQL: '可留空，例如业务库',
+    PolarDB: '可留空，例如业务库',
+    GreatSQL: '可留空，例如业务库',
     QuestDB: '默认 qdb',
     'Manticore Search': '可留空',
     'Apache Spark': '默认 default',
@@ -2231,7 +2544,16 @@ function getDatabaseNamePlaceholder(dbType: string, h2Mode?: string): string {
 }
 
 const databaseNamePlaceholder = computed(() => getDatabaseNamePlaceholder(form.dbType, form.h2Mode))
-
+const schemaPlaceholder = computed(() => {
+  // KWDB 是 CockroachDB 血统，默认 schema 同样是 public（预设里已带 schema: 'public'）
+  if (POSTGRES_FAMILY.has(form.dbType) || form.dbType === 'Kingbase' || form.dbType === 'KingbaseES' || form.dbType === 'KWDB') return translateOr('connections.formSchemaPlaceholder', '默认 public')
+  if (form.dbType === 'Trino' || form.dbType === 'Presto' || form.dbType === 'Starburst Enterprise') return '例如 default'
+  return translateOr('connections.formSchemaGenericPlaceholder', '按数据库默认 Schema')
+})
+const portPlaceholder = computed(() => {
+  const port = DB_PRESETS[form.dbType]?.port
+  return port ? String(port) : translateOr('connections.formPortPlaceholder', '按数据库类型填写')
+})
 const filePathPlaceholder = computed(() => {
   if (form.dbType === 'DuckDB') return '例如 C:\\data\\demo.duckdb，或 :memory:'
   if (form.dbType === 'H2') return '例如 C:\\data\\demo'
@@ -2385,17 +2707,37 @@ function buildJdbcUrl(formLike: ConnectionForm): string {
   const params = allExtraParams(formLike)
   const db = formLike.databaseName.trim()
   const path = db ? `/${db}` : ''
+  if (MYSQL_COMPATIBLE_TYPES.has(formLike.dbType)) {
+    return appendQuery(`jdbc:mysql://${formLike.host}:${formLike.port}${path}?${mysqlDefaultParams(formLike)}`, params)
+  }
+  if (SQLSERVER_COMPATIBLE_TYPES.has(formLike.dbType) && formLike.dbType !== 'SQL Server') {
+    const base = `jdbc:sqlserver://${formLike.host}:${formLike.port}${db ? `;databaseName=${db}` : ''};encrypt=${formLike.ssl}`
+    return appendSemicolonParams(base, params)
+  }
   switch (formLike.dbType) {
     case 'MySQL':
       return appendQuery(`jdbc:mysql://${formLike.host}:${formLike.port}${path}?${mysqlDefaultParams(formLike)}`, params)
     case 'MariaDB':
       return appendQuery(`jdbc:mariadb://${formLike.host}:${formLike.port}${path}`, params)
     case 'PostgreSQL':
+    case 'Greenplum':
     case 'GaussDB':
     case 'openGauss':
     case 'SUNDB':
     case 'CockroachDB':
     case 'Apache Cloudberry':
+    case 'YugabyteDB':
+    case 'AlloyDB':
+    case 'HighGo':
+    case 'Vastbase':
+    case 'TimescaleDB':
+    case 'EDB Postgres Advanced Server':
+    case 'Neon':
+    case 'Supabase':
+    case 'RisingWave':
+    case 'Materialize':
+    case 'CrateDB':
+    case 'Amazon Aurora PostgreSQL':
       return appendQuery(`jdbc:postgresql://${formLike.host}:${formLike.port}/${db || getDatabaseNamePlaceholder(formLike.dbType, formLike.h2Mode)}?ssl=${formLike.ssl}${formLike.ssl && formLike.sslSkipVerify ? '&sslfactory=org.postgresql.ssl.NonValidatingFactory' : ''}`, params)
     case 'QuestDB':
       return appendQuery(`jdbc:postgresql://${formLike.host}:${formLike.port}/${db || 'qdb'}`, params)
@@ -2426,16 +2768,6 @@ function buildJdbcUrl(formLike: ConnectionForm): string {
       return `kafka://${formLike.kafkaBootstrapServers || 'localhost:9092'}`
     case 'Elasticsearch':
       return `jdbc:es://${formLike.host}:${formLike.port}`
-    case 'TiDB':
-    case 'OceanBase':
-    case 'Doris':
-    case 'StarRocks':
-    case 'SelectDB':
-    case 'GoldenDB':
-    case 'TDSQL':
-    case 'PolarDB':
-    case 'GreatSQL':
-      return appendQuery(`jdbc:mysql://${formLike.host}:${formLike.port}${path}?${mysqlDefaultParams(formLike)}`, params)
     case 'Manticore Search':
       return appendQuery(`jdbc:mysql://${formLike.host}:${formLike.port}${path}?characterEncoding=utf8&maxAllowedPacket=512000&serverTimezone=UTC`, params)
     case 'Kingbase':
@@ -2455,6 +2787,26 @@ function buildJdbcUrl(formLike: ConnectionForm): string {
       return appendQuery(`jdbc:kaiwudb://${formLike.host}:${formLike.port}/${db || 'defaultdb'}`, params)
     case 'Snowflake':
       return appendQuery(`jdbc:snowflake://${formLike.host}:${formLike.port}${path}`, params)
+    case 'Databend':
+      return appendQuery(`jdbc:databend://${formLike.host}:${formLike.port}${path}`, params)
+    case 'Databricks':
+      return appendSemicolonParams(`jdbc:databricks://${formLike.host}:${formLike.port};httpPath=${formLike.databricksHttpPath.trim() || '/sql/1.0/warehouses/<warehouse_id>'}`, params)
+    case 'YashanDB':
+      return appendQuery(`jdbc:yasdb://${formLike.host}:${formLike.port}${path}`, params)
+    case 'InterSystems IRIS':
+      return appendQuery(`jdbc:IRIS://${formLike.host}:${formLike.port}${path}`, params)
+    case 'Firebird':
+      return appendQuery(`jdbc:firebirdsql://${formLike.host}:${formLike.port}${path}`, params)
+    case 'Sybase ASE':
+      return appendQuery(`jdbc:jtds:sybase://${formLike.host}:${formLike.port}${path}`, params)
+    case 'SAP HANA':
+      return appendQuery(`jdbc:sap://${formLike.host}:${formLike.port}/${db ? `?databaseName=${db}` : ''}`, params)
+    case 'Vertica':
+      return appendQuery(`jdbc:vertica://${formLike.host}:${formLike.port}${path}`, params)
+    case 'Teradata':
+      return appendSemicolonParams(`jdbc:teradata://${formLike.host}/DATABASE=${db || '<database>'},DBS_PORT=${formLike.port}`, params)
+    case 'Exasol':
+      return appendSemicolonParams(`jdbc:exa:${formLike.host}:${formLike.port};schema=${db || '<schema>'}`, params)
     case 'DB2':
       return `jdbc:db2://${formLike.host}:${formLike.port}/${db || '<database>'}`
     case 'Informix':
@@ -2467,14 +2819,29 @@ function buildJdbcUrl(formLike: ConnectionForm): string {
       return `jdbc:TAOS-RS://${formLike.host}:${formLike.port}${path}`
     case 'Apache IoTDB':
       return appendQuery(`jdbc:iotdb://${formLike.host}:${formLike.port}/`, params)
+    case 'Cassandra':
+    case 'ScyllaDB':
+      return appendQuery(`jdbc:cassandra://${formLike.host}:${formLike.port}${path}`, params)
+    case 'Amazon Athena':
+      return appendSemicolonParams(
+        `jdbc:athena://Region=${formLike.athenaRegion.trim() || 'us-east-1'};WorkGroup=${formLike.athenaWorkGroup.trim() || 'primary'};Catalog=${formLike.athenaCatalog.trim() || 'AwsDataCatalog'}${db ? `;Database=${db}` : ''}${formLike.athenaOutputLocation.trim() ? `;S3OutputLocation=${formLike.athenaOutputLocation.trim()}` : ''}`,
+        params
+      )
     case 'H2':
       if (formLike.h2Mode === 'file') return `jdbc:h2:file:${formLike.filePath || '<h2_file>'}`
       if (formLike.h2Mode === 'memory') return `jdbc:h2:mem:${db || 'test'}`
       return `jdbc:h2:tcp://${formLike.host}:${formLike.port}/${db || '~/test'}`
     case 'Hive':
+    case 'Apache Kyuubi':
       return appendQuery(`jdbc:hive2://${formLike.host}:${formLike.port}/${db || 'default'}`, params)
     case 'Apache Spark':
       return appendQuery(`jdbc:hive2://${formLike.host}:${formLike.port}/${db || 'default'}${formLike.ssl ? ';ssl=true' : ''}`, params)
+    case 'Starburst Enterprise':
+      return appendQuery(`jdbc:trino://${formLike.host}:${formLike.port}/${db || '<catalog>'}${formLike.schema ? `/${formLike.schema}` : ''}`, params)
+    case 'ByConity':
+      return appendQuery(`jdbc:clickhouse://${formLike.host}:${formLike.port}/${db || 'default'}?protocol=${formLike.clickhouseProtocol}&ssl=${formLike.ssl}`, params)
+    case 'Oracle Autonomous Database':
+      return appendQuery(`jdbc:oracle:thin:@//${formLike.host}:${formLike.port}/${formLike.serviceName.trim() || '<service_name>'}`, params)
     case 'OceanBase Oracle': {
       const service = formLike.serviceName.trim()
       const sid = formLike.sid.trim()
@@ -2489,8 +2856,24 @@ function buildJdbcUrl(formLike: ConnectionForm): string {
       return appendQuery(`jdbc:neo4j://${formLike.host}:${formLike.port}/${db || 'neo4j'}`, params)
     case 'OrientDB':
       return appendQuery(`jdbc:orient:remote:${formLike.host}:${formLike.port}/${db || 'demodb'}`, params)
+    case 'Microsoft Access':
+      return `jdbc:ucanaccess://${formLike.filePath || '<access_file>'}`
     case 'SQLite':
       return `jdbc:sqlite:${formLike.filePath || '<sqlite_file>'}`
+    case 'RabbitMQ':
+      return `amqp${formLike.ssl ? 's' : ''}://${formLike.nativeEndpoint || `${formLike.host}:${formLike.port}`}${formLike.databaseName || '/'}`
+    case 'Apache RocketMQ':
+      return `rocketmq://${formLike.nativeEndpoint || `${formLike.host}:${formLike.port}`}`
+    case 'Apache Pulsar':
+      return formLike.nativeEndpoint || `http://${formLike.host}:${formLike.port}`
+    case 'Apache ZooKeeper':
+      return `zookeeper://${formLike.nativeEndpoint || `${formLike.host}:${formLike.port}`}`
+    case 'Qdrant':
+    case 'Weaviate':
+    case 'ChromaDB':
+      return `http${formLike.ssl ? 's' : ''}://${formLike.host}:${formLike.port}`
+    case 'Milvus':
+      return `milvus://${formLike.host}:${formLike.port}`
     default:
       return ''
   }
@@ -2499,17 +2882,18 @@ function buildJdbcUrl(formLike: ConnectionForm): string {
 const jdbcUrlPreview = computed(() => buildJdbcUrl(form))
 
 function applyDbPreset(dbType: DbType) {
-  const preset = DB_PRESETS[dbType] || { port: 3306, databaseName: '', username: 'root' }
+  const preset = DB_PRESETS[dbType]
   form.dbType = dbType
-  form.port = preset.port
-  form.username = preset.username
-  form.databaseName = preset.databaseName || ''
-  if (preset.schema !== undefined) form.schema = preset.schema
-  if (dbType === 'QuestDB') {
+  form.port = preset?.port ?? 0
+  form.username = preset?.username ?? ''
+  form.password = ''
+  form.databaseName = preset?.databaseName || ''
+  form.schema = preset?.schema || ''
+  if (!supportsSsl.value) {
     form.ssl = false
     form.sslSkipVerify = false
   }
-  if (dbType === 'Oracle' || dbType === 'OceanBase Oracle') {
+  if (dbType === 'Oracle' || dbType === 'OceanBase Oracle' || dbType === 'Oracle Autonomous Database') {
     form.serviceName = ''
     form.sid = ''
   }
@@ -2525,6 +2909,27 @@ function applyDbPreset(dbType: DbType) {
     form.kafkaSecurityProtocol = form.kafkaSecurityProtocol || 'PLAINTEXT'
     form.kafkaSaslMechanism = form.kafkaSaslMechanism || 'PLAIN'
   }
+  // Native endpoint/auth belongs to the selected product; never carry it across types.
+  form.nativeEndpoint = ''
+  form.nativeAuthMode = 'NONE'
+  if (!supportsSsh.value) {
+    form.sshEnabled = 0
+    form.sshProfileId = null
+    form.sshHost = ''
+    form.sshUsername = ''
+    form.sshPassword = ''
+    form.sshPrivateKey = ''
+    form.sshPassphrase = ''
+  }
+  if (dbType === 'RabbitMQ') {
+    form.databaseName = form.databaseName || '/'
+  }
+  if (dbType === 'Apache Pulsar') {
+    form.nativeEndpoint = `http://${form.host || 'localhost'}:${form.port || 8080}`
+  }
+  if (dbType === 'Apache ZooKeeper') {
+    form.nativeEndpoint = `${form.host || 'localhost'}:${form.port || 2181}`
+  }
   if (dbType === 'H2') {
     form.h2Mode = 'server'
   }
@@ -2536,14 +2941,35 @@ function applyDbPreset(dbType: DbType) {
   } else if (!form.host) {
     form.host = 'localhost'
   }
-  if (dbType === 'BigQuery') {
+  if (dbType === 'RabbitMQ') {
+    form.nativeEndpoint = form.nativeEndpoint || `${form.host}:${form.port || 5672}`
+  }
+  if (dbType === 'Apache RocketMQ') {
+    form.nativeEndpoint = form.nativeEndpoint || `${form.host}:${form.port || 9876}`
+  }
+  if (form.dbType === 'BigQuery') {
     form.host = ''
     form.username = ''
     form.password = ''
     form.bigQueryAuthMode = 'adc'
     form.bigQueryServiceAccountKeyPath = ''
   }
-  // 代理类型适配：切换数据库类型时，确保 httpProxyType 在新类型的支持范围内
+  if (dbType === 'Databricks') {
+    form.host = !form.host || form.host === 'localhost' ? 'dbc.example.cloud.databricks.com' : form.host
+    form.databricksHttpPath = '/sql/1.0/warehouses/<warehouse_id>'
+  } else {
+    form.databricksHttpPath = ''
+  }
+  if ((dbType === 'Kafka' && !form.kafkaSecurityProtocol.startsWith('SASL')) || (dbType === 'Apache Pulsar' && form.nativeAuthMode === 'NONE') || !showUsernameField.value) {
+    form.username = ''
+  }
+  if (!showPasswordField.value) form.password = ''
+  // Native/JDBC 参数不跨类型残留；凭据始终只保留在表单 password 链路。
+  if (dbType !== 'Apache Pulsar' && dbType !== 'Kafka') {
+    form.kafkaSecurityProtocol = 'PLAINTEXT'
+    form.kafkaSaslMechanism = 'PLAIN'
+  }
+  // 代理只对已声明的 JDBC driver family 生效。
   if (form.httpProxyEnabled === 1) {
     const newSupport = MYSQL_FAMILY_DBS.includes(dbType)
       ? { types: ['SOCKS4', 'SOCKS5'] }
@@ -2621,9 +3047,6 @@ function applyAiConnectionDefaults() {
   if ((dbType === 'MongoDB' || dbType === 'MongoDB Native') && !form.authDatabase) form.authDatabase = 'admin'
   if (dbType === 'Kafka' && !form.kafkaBootstrapServers) form.kafkaBootstrapServers = 'localhost:9092'
   if (dbType === 'ClickHouse') form.clickhouseProtocol = form.clickhouseProtocol || 'http'
-  if ((dbType === 'Oracle' || dbType === 'OceanBase Oracle') && !form.serviceName && !form.sid) {
-    form.serviceName = 'orcl'
-  }
   if (FILE_DB_TYPES.has(dbType) && !form.filePath) {
     form.filePath = dbType === 'DuckDB' ? 'C:\\data\\demo.duckdb' : 'C:\\data\\demo.db'
   }
@@ -2642,16 +3065,16 @@ function buildCurrentDiagnosisContext(failureMessage?: string): AiConnectionDiag
     host: form.dbType === 'Kafka' ? kafkaEndpoint.host : (requiresHost.value ? form.host : undefined),
     port: form.dbType === 'Kafka' ? kafkaEndpoint.port : (requiresHost.value ? Number(form.port || 0) : undefined),
     databaseName: isFileDbType.value ? undefined : form.databaseName,
-    username: showAuthFields.value ? form.username : undefined,
+    username: showUsernameField.value ? form.username : undefined,
     filePath: isFileDbType.value ? form.filePath : undefined,
     schema: showSchemaField.value ? form.schema : undefined,
     authMethod: form.authMethod,
-    ssl: form.ssl,
-    sslSkipVerify: form.sslSkipVerify,
-    sshEnabled: form.sshEnabled === 1,
-    sshHost: form.sshEnabled === 1 && sshConfigMode.value !== 'profile' ? form.sshHost : undefined,
-    sshPort: form.sshEnabled === 1 && sshConfigMode.value !== 'profile' ? form.sshPort : undefined,
-    sshProfileId: form.sshEnabled === 1 && sshConfigMode.value === 'profile' ? (form.sshProfileId ?? undefined) : undefined,
+    ssl: supportsSsl.value && form.ssl,
+    sslSkipVerify: supportsSsl.value && form.sslSkipVerify,
+    sshEnabled: supportsSsh.value && form.sshEnabled === 1,
+    sshHost: supportsSsh.value && form.sshEnabled === 1 && sshConfigMode.value !== 'profile' ? form.sshHost : undefined,
+    sshPort: supportsSsh.value && form.sshEnabled === 1 && sshConfigMode.value !== 'profile' ? form.sshPort : undefined,
+    sshProfileId: supportsSsh.value && form.sshEnabled === 1 && sshConfigMode.value === 'profile' ? (form.sshProfileId ?? undefined) : undefined,
     cloudProvider: form.cloudProvider || undefined,
     jdbcUrl: jdbcUrlPreview.value,
     failureMessage
@@ -2660,6 +3083,20 @@ function buildCurrentDiagnosisContext(failureMessage?: string): AiConnectionDiag
 
 function buildRowDiagnosisContext(row: Row, failureMessage?: string): AiConnectionDiagnosisContext {
   const props = parseProperties(row.properties)
+  const normalizedType = normalizeDbType(row.dbType)
+  const h2Mode = props.h2Mode || (normalizedType === 'H2' && row.databaseName?.startsWith('mem:') ? 'memory' : 'server')
+  const rowIsFileDb = FILE_DB_TYPES.has(normalizedType) || (normalizedType === 'H2' && h2Mode === 'file')
+  const rowSupportsSsh = !rowIsFileDb
+    && !NO_SQL_TYPES.has(normalizedType)
+    && normalizedType !== 'BigQuery'
+    && normalizedType !== 'Amazon Athena'
+  const rowSupportsSsl = !rowIsFileDb
+    && !(normalizedType === 'H2' && h2Mode === 'memory')
+    && normalizedType !== 'Apache ZooKeeper'
+    && normalizedType !== 'Apache Pulsar'
+    && normalizedType !== 'Kafka'
+    && normalizedType !== 'Redis'
+    && normalizedType !== 'MongoDB Native'
   return {
     name: row.name,
     dbType: row.dbType,
@@ -2669,12 +3106,12 @@ function buildRowDiagnosisContext(row: Row, failureMessage?: string): AiConnecti
     username: row.username,
     schema: props.schema,
     authMethod: props.authMethod,
-    ssl: !!props.ssl,
-    sslSkipVerify: !!props.sslSkipVerify,
-    sshEnabled: row.sshEnabled === 1,
-    sshHost: row.sshEnabled === 1 && !row.sshProfileId ? row.sshHost : undefined,
-    sshPort: row.sshEnabled === 1 && !row.sshProfileId ? row.sshPort : undefined,
-    sshProfileId: row.sshEnabled === 1 ? row.sshProfileId : undefined,
+    ssl: rowSupportsSsl && !!props.ssl,
+    sslSkipVerify: rowSupportsSsl && !!props.sslSkipVerify,
+    sshEnabled: rowSupportsSsh && row.sshEnabled === 1,
+    sshHost: rowSupportsSsh && row.sshEnabled === 1 && !row.sshProfileId ? row.sshHost : undefined,
+    sshPort: rowSupportsSsh && row.sshEnabled === 1 && !row.sshProfileId ? row.sshPort : undefined,
+    sshProfileId: rowSupportsSsh && row.sshEnabled === 1 ? row.sshProfileId : undefined,
     cloudProvider: props.cloudProvider,
     failureMessage
   }
@@ -2765,15 +3202,41 @@ function buildConnectionProperties() {
   return {
     ssl: supportsSsl.value && form.ssl,
     sslSkipVerify: supportsSsl.value && form.sslSkipVerify,
-    serviceName: (form.dbType === 'Oracle' || form.dbType === 'OceanBase Oracle') ? form.serviceName || undefined : undefined,
+    serviceName: (form.dbType === 'Oracle' || form.dbType === 'OceanBase Oracle' || form.dbType === 'Oracle Autonomous Database') ? form.serviceName || undefined : undefined,
     sid: (form.dbType === 'Oracle' || form.dbType === 'OceanBase Oracle') ? form.sid || undefined : undefined,
-    oracleDriver: (form.dbType === 'Oracle' || form.dbType === 'OceanBase Oracle') ? form.oracleDriver : undefined,
+    oracleDriver: (form.dbType === 'Oracle' || form.dbType === 'OceanBase Oracle' || form.dbType === 'Oracle Autonomous Database') ? form.oracleDriver : undefined,
     instanceName: form.dbType === 'SQL Server' ? form.instanceName || undefined : undefined,
     authDatabase: (form.dbType === 'MongoDB' || form.dbType === 'MongoDB Native') ? form.authDatabase || 'admin' : undefined,
     allowWrite: (form.dbType === 'MongoDB' || form.dbType === 'MongoDB Native') ? form.allowWrite || undefined : undefined,
+    tlsEnabled: form.dbType === 'RabbitMQ' ? form.ssl : undefined,
+    tlsSkipVerify: form.dbType === 'RabbitMQ' ? form.sslSkipVerify : undefined,
+    tls: form.dbType === 'Apache RocketMQ' ? form.ssl : undefined,
+    requestedHeartbeat: form.dbType === 'RabbitMQ' ? Math.max(0, Math.round(form.rabbitMqRequestedHeartbeat)) : undefined,
+    handshakeTimeoutMs: form.dbType === 'RabbitMQ' ? Math.max(100, Math.round(form.rabbitMqHandshakeTimeout)) : undefined,
+    automaticRecovery: form.dbType === 'RabbitMQ' ? form.rabbitMqAutomaticRecovery : undefined,
+    topologyRecovery: form.dbType === 'RabbitMQ' ? form.rabbitMqTopologyRecovery && form.rabbitMqAutomaticRecovery : undefined,
+    networkRecoveryIntervalMs: form.dbType === 'RabbitMQ' ? Math.max(100, Math.round(form.rabbitMqNetworkRecoveryInterval)) : undefined,
+    tlsProtocol: form.dbType === 'RabbitMQ' ? form.rabbitMqTlsProtocol.trim() || 'TLS' : undefined,
+    retryBaseSleepMs: form.dbType === 'Apache ZooKeeper' ? Math.max(1, Math.round(form.zooKeeperRetryBaseSleep)) : undefined,
+    retryCount: form.dbType === 'Apache ZooKeeper' ? Math.max(0, Math.round(form.zooKeeperRetryCount)) : undefined,
+    requestTimeoutMs: NATIVE_ENDPOINT_TYPES.has(form.dbType)
+      ? Math.min(120000, Math.max(1000, Math.round(form.connectTimeout * 1000)))
+      : undefined,
+    sessionTimeoutMs: form.dbType === 'Apache ZooKeeper'
+      ? Math.max(1000, Math.round(form.connectTimeout * 1000))
+      : undefined,
+    connectionTimeoutMs: form.dbType === 'RabbitMQ' || form.dbType === 'Apache ZooKeeper'
+      ? Math.max(1000, Math.round(form.connectTimeout * 1000))
+      : undefined,
     schema: showSchemaField.value || form.dbType === 'Presto' ? form.schema || undefined : undefined,
-    clickhouseProtocol: form.dbType === 'ClickHouse' ? form.clickhouseProtocol : undefined,
+    clickhouseProtocol: form.dbType === 'ClickHouse' || form.dbType === 'ByConity' ? form.clickhouseProtocol : undefined,
+    databricksHttpPath: form.dbType === 'Databricks' ? form.databricksHttpPath.trim() || undefined : undefined,
     h2Mode: form.dbType === 'H2' ? form.h2Mode : undefined,
+    addresses: form.dbType === 'RabbitMQ' ? form.nativeEndpoint || undefined : undefined,
+    nameServers: form.dbType === 'Apache RocketMQ' ? form.nativeEndpoint || undefined : undefined,
+    adminUrl: form.dbType === 'Apache Pulsar' ? form.nativeEndpoint || undefined : undefined,
+    authMode: form.dbType === 'Apache Pulsar' ? form.nativeAuthMode : undefined,
+    connectString: form.dbType === 'Apache ZooKeeper' ? form.nativeEndpoint || undefined : undefined,
     redisMode: form.dbType === 'Redis' ? form.redisMode : undefined,
     defaultDb: form.dbType === 'Redis' ? form.redisDatabase : undefined,
     sentinelMaster: form.dbType === 'Redis' && form.redisMode === 'sentinel' ? form.redisSentinelMaster || 'mymaster' : undefined,
@@ -2788,14 +3251,17 @@ function buildConnectionProperties() {
     bigQueryServiceAccountKeyPath: form.dbType === 'BigQuery' && form.bigQueryAuthMode === 'service-account'
       ? form.bigQueryServiceAccountKeyPath || undefined
       : undefined,
+    athenaRegion: form.dbType === 'Amazon Athena' ? form.athenaRegion.trim() || 'us-east-1' : undefined,
+    athenaWorkGroup: form.dbType === 'Amazon Athena' ? form.athenaWorkGroup.trim() || 'primary' : undefined,
+    athenaCatalog: form.dbType === 'Amazon Athena' ? form.athenaCatalog.trim() || 'AwsDataCatalog' : undefined,
+    athenaOutputLocation: form.dbType === 'Amazon Athena' ? form.athenaOutputLocation.trim() || undefined : undefined,
     extraParams: extraParams || undefined,
     cloudProvider: form.cloudProvider || undefined,
     awsRegion: form.cloudProvider?.startsWith('aws-') ? form.awsRegion : undefined,
-    awsIamAuth: form.cloudProvider?.startsWith('aws-') ? form.awsIamAuth : undefined,
     description: form.description || undefined,
     color: form.color || undefined,
     readOnly: form.readOnly || undefined,
-    autoCommit: form.autoCommit,
+    autoCommit: isNativeNoSql.value ? undefined : form.autoCommit,
     connectTimeout: form.connectTimeout,
     authMethod: form.authMethod,
     driverProps: form.driverProps.length ? form.driverProps.filter(p => p.key.trim()) : undefined,
@@ -2803,9 +3269,11 @@ function buildConnectionProperties() {
 }
 
 function shouldSendPreviewUrl() {
-  // inline 与共享 SSH 配置（profile）模式都经 SSH 隧道，预览 URL 对后端不可用，一律不发
+  if (form.dbType === 'Databricks') return true
   if (form.sshEnabled === 1) return false
+  if (isNativeNoSql.value) return false
   if (form.dbType === 'BigQuery') return true
+  if (form.dbType === 'Amazon Athena') return true
   if (form.dbType === 'H2' && (form.h2Mode === 'file' || form.h2Mode === 'memory')) return true
   return !!allExtraParams()
 }
@@ -2814,34 +3282,38 @@ function buildDataSourcePayload(includeSecrets = true) {
   const dbType = form.dbType
   const kafkaEndpoint = kafkaBootstrapEndpoint()
   // profile 模式只传 sshProfileId，inline SSH 字段不再发送；inline 模式行为与现状一致
-  const useSshProfile = form.sshEnabled === 1 && sshConfigMode.value === 'profile'
+  const useSsh = supportsSsh.value && form.sshEnabled === 1
+  const useSshProfile = useSsh && sshConfigMode.value === 'profile'
   const databaseName =
     isFileDbType.value
       ? form.filePath.trim()
       : form.databaseName.trim()
+  const nativeEndpointHost = ['RabbitMQ', 'Apache RocketMQ', 'Apache ZooKeeper'].includes(dbType)
+    ? form.nativeEndpoint.split(/[,;]/).map(item => item.trim()).find(Boolean)?.replace(/^\[([^\]]+)](?::\d+)?$/, '$1').replace(/:\d+$/, '')
+    : undefined
   const payload: any = {
     name: form.name || form.host || '当前连接',
     dbType,
-    host: dbType === 'Kafka' ? kafkaEndpoint.host : (requiresHost.value ? form.host : undefined),
-    port: dbType === 'Kafka' ? kafkaEndpoint.port : (requiresHost.value ? Number(form.port || 0) : undefined),
+    host: dbType === 'Kafka' ? kafkaEndpoint.host : (requiresHost.value ? form.host : nativeEndpointHost),
+    port: dbType === 'Kafka' ? kafkaEndpoint.port : (requiresHost.value ? Number(form.port || 0) : Number(form.port || 0) || undefined),
     databaseName,
     environment: environment.value,
-    username: showAuthFields.value ? (form.username || undefined) : undefined,
-    password: showAuthFields.value && includeSecrets ? (form.password || undefined) : undefined,
-    sshEnabled: form.sshEnabled,
+    username: showUsernameField.value ? (form.username || undefined) : undefined,
+    password: showPasswordField.value && includeSecrets ? (form.password || undefined) : undefined,
+    sshEnabled: useSsh ? 1 : 0,
     sshProfileId: useSshProfile ? (form.sshProfileId ?? null) : null,
-    sshHost: form.sshEnabled === 1 && !useSshProfile ? form.sshHost : undefined,
-    sshPort: form.sshEnabled === 1 && !useSshProfile ? form.sshPort : undefined,
-    sshUsername: form.sshEnabled === 1 && !useSshProfile ? form.sshUsername : undefined,
-    sshPassword: form.sshEnabled === 1 && !useSshProfile && form.sshAuthType === 'password' && includeSecrets ? form.sshPassword : undefined,
-    sshPrivateKey: form.sshEnabled === 1 && !useSshProfile && form.sshAuthType === 'key' && includeSecrets ? form.sshPrivateKey : undefined,
-    sshPassphrase: form.sshEnabled === 1 && !useSshProfile && form.sshAuthType === 'key' && includeSecrets ? form.sshPassphrase : undefined,
-    httpProxyEnabled: form.httpProxyEnabled,
-    httpProxyHost: form.httpProxyEnabled === 1 ? form.httpProxyHost : undefined,
-    httpProxyPort: form.httpProxyEnabled === 1 ? form.httpProxyPort : undefined,
-    httpProxyUsername: form.httpProxyEnabled === 1 && includeSecrets ? form.httpProxyUsername : undefined,
-    httpProxyPassword: form.httpProxyEnabled === 1 && includeSecrets ? form.httpProxyPassword : undefined,
-    httpProxyType: form.httpProxyEnabled === 1 ? form.httpProxyType : undefined,
+    sshHost: useSsh && !useSshProfile ? form.sshHost : undefined,
+    sshPort: useSsh && !useSshProfile ? form.sshPort : undefined,
+    sshUsername: useSsh && !useSshProfile ? form.sshUsername : undefined,
+    sshPassword: useSsh && !useSshProfile && form.sshAuthType === 'password' && includeSecrets ? form.sshPassword : undefined,
+    sshPrivateKey: useSsh && !useSshProfile && form.sshAuthType === 'key' && includeSecrets ? form.sshPrivateKey : undefined,
+    sshPassphrase: useSsh && !useSshProfile && form.sshAuthType === 'key' && includeSecrets ? form.sshPassphrase : undefined,
+    httpProxyEnabled: proxySupport.value.supported ? form.httpProxyEnabled : 0,
+    httpProxyHost: proxySupport.value.supported && form.httpProxyEnabled === 1 ? form.httpProxyHost : undefined,
+    httpProxyPort: proxySupport.value.supported && form.httpProxyEnabled === 1 ? form.httpProxyPort : undefined,
+    httpProxyUsername: proxySupport.value.supported && form.httpProxyEnabled === 1 && includeSecrets ? form.httpProxyUsername : undefined,
+    httpProxyPassword: proxySupport.value.supported && form.httpProxyEnabled === 1 && includeSecrets ? form.httpProxyPassword : undefined,
+    httpProxyType: proxySupport.value.supported && form.httpProxyEnabled === 1 ? form.httpProxyType : undefined,
     properties: JSON.stringify(buildConnectionProperties()),
   }
   if (shouldSendPreviewUrl()) {
@@ -2854,7 +3326,11 @@ async function testConnectionPayload(payload: any) {
   if (payload.dbType === 'Redis') return redisTestConnection(payload)
   if (payload.dbType === 'MongoDB Native') return mongoTestConnection(payload)
   if (payload.dbType === 'Kafka') return kafkaTestConnection(payload)
-  if (payload.dbType === 'Qdrant') return vectorTestConnection(payload)
+  if (payload.dbType === 'RabbitMQ') return rabbitMqTestConnection(payload)
+  if (payload.dbType === 'Apache RocketMQ') return rocketMqTestConnection(payload)
+  if (payload.dbType === 'Apache Pulsar') return pulsarTestConnection(payload)
+  if (payload.dbType === 'Apache ZooKeeper') return zooKeeperTestConnection(payload as Parameters<typeof zooKeeperTestConnection>[0])
+  if (VECTOR_DB_TYPES.has(payload.dbType)) return vectorTestConnection(payload)
   return testConnectionWithoutSave(payload)
 }
 
@@ -2910,17 +3386,31 @@ function openDialog(row?: Row) {
       kafkaBootstrapServers: props.bootstrapServers || '',
       kafkaSecurityProtocol: props.securityProtocol || 'PLAINTEXT',
       kafkaSaslMechanism: props.saslMechanism || 'PLAIN',
+      nativeEndpoint: props.addresses || props.nameServers || props.connectString || props.adminUrl || '',
+      nativeAuthMode: props.authMode === 'BASIC' || props.authMode === 'BEARER' ? props.authMode : 'NONE',
       bigQueryDataset: props.bigQueryDataset || '',
       bigQueryAuthMode: props.bigQueryAuthMode === 'service-account' ? 'service-account' : 'adc',
       bigQueryServiceAccountKeyPath: props.bigQueryServiceAccountKeyPath || '',
-      schema: props.schema || DB_PRESETS[normalizedType]?.schema || 'public',
+      athenaRegion: props.athenaRegion || 'us-east-1',
+      athenaWorkGroup: props.athenaWorkGroup || 'primary',
+      athenaCatalog: props.athenaCatalog || 'AwsDataCatalog',
+      athenaOutputLocation: props.athenaOutputLocation || '',
+      rabbitMqRequestedHeartbeat: Number(props.requestedHeartbeat ?? 30),
+      rabbitMqHandshakeTimeout: Number(props.handshakeTimeoutMs ?? 10000),
+      rabbitMqAutomaticRecovery: props.automaticRecovery !== false,
+      rabbitMqTopologyRecovery: props.topologyRecovery !== false,
+      rabbitMqNetworkRecoveryInterval: Number(props.networkRecoveryIntervalMs ?? 5000),
+      rabbitMqTlsProtocol: props.tlsProtocol || '',
+      zooKeeperRetryBaseSleep: Number(props.retryBaseSleepMs ?? 1000),
+      zooKeeperRetryCount: Number(props.retryCount ?? 3),
+      databricksHttpPath: props.databricksHttpPath || '',
+      schema: props.schema || DB_PRESETS[normalizedType]?.schema || '',
       clickhouseProtocol: props.clickhouseProtocol || 'http',
-      ssl: normalizedType === 'QuestDB' ? false : !!props.ssl,
-      sslSkipVerify: normalizedType === 'QuestDB' ? false : !!props.sslSkipVerify,
+      ssl: supportsSsl.value ? !!props.ssl : false,
+      sslSkipVerify: supportsSsl.value ? !!props.sslSkipVerify : false,
       extraParams: props.extraParams || '',
       cloudProvider: props.cloudProvider || '',
       awsRegion: props.awsRegion || 'ap-northeast-1',
-      awsIamAuth: !!props.awsIamAuth,
       sshEnabled: (row as any).sshEnabled ?? 0,
       sshHost: (row as any).sshHost || '',
       sshPort: (row as any).sshPort || 22,
@@ -2973,9 +3463,24 @@ function openDialog(row?: Row) {
       kafkaBootstrapServers: 'localhost:9092',
       kafkaSecurityProtocol: 'PLAINTEXT',
       kafkaSaslMechanism: 'PLAIN',
+      nativeEndpoint: '',
+      nativeAuthMode: 'NONE',
       bigQueryDataset: '',
       bigQueryAuthMode: 'adc',
       bigQueryServiceAccountKeyPath: '',
+      athenaRegion: 'us-east-1',
+      athenaWorkGroup: 'primary',
+      athenaCatalog: 'AwsDataCatalog',
+      athenaOutputLocation: '',
+      rabbitMqRequestedHeartbeat: 30,
+      rabbitMqHandshakeTimeout: 10000,
+      rabbitMqAutomaticRecovery: true,
+      rabbitMqTopologyRecovery: true,
+      rabbitMqNetworkRecoveryInterval: 5000,
+      rabbitMqTlsProtocol: '',
+      zooKeeperRetryBaseSleep: 1000,
+      zooKeeperRetryCount: 3,
+      databricksHttpPath: '',
       schema: 'public',
       clickhouseProtocol: 'http',
       ssl: false,
@@ -2995,7 +3500,6 @@ function openDialog(row?: Row) {
       httpProxyType: 'HTTP' as const,
       cloudProvider: '',
       awsRegion: 'ap-northeast-1',
-      awsIamAuth: false,
       description: '',
       color: '',
       readOnly: false,
@@ -3050,15 +3554,24 @@ async function testConn(row: Row) {
   if (await blockIfDriverMissing(row.dbType)) return
   testingIds.value = new Set([...testingIds.value, row.id])
   try {
+    const rowPayload = { id: row.id, name: row.name, dbType: row.dbType }
     const ok = row.dbType === 'Redis'
-      ? await redisTestConnection({ id: row.id, name: row.name, dbType: row.dbType })
+      ? await redisTestConnection(rowPayload)
       : row.dbType === 'MongoDB Native'
-        ? await mongoTestConnection({ id: row.id, name: row.name, dbType: row.dbType })
+        ? await mongoTestConnection(rowPayload)
         : row.dbType === 'Kafka'
-          ? await kafkaTestConnection({ id: row.id, name: row.name, dbType: row.dbType })
-          : row.dbType === 'Qdrant'
-            ? await vectorTestConnection({ id: row.id, name: row.name, dbType: row.dbType })
-            : await testConnection(row.id)
+          ? await kafkaTestConnection(rowPayload)
+          : row.dbType === 'RabbitMQ'
+            ? await rabbitMqTestConnection(rowPayload)
+            : row.dbType === 'Apache RocketMQ'
+              ? await rocketMqTestConnection(rowPayload)
+              : row.dbType === 'Apache Pulsar'
+                ? await pulsarTestConnection(rowPayload)
+                : row.dbType === 'Apache ZooKeeper'
+                  ? await zooKeeperTestConnection({ ...rowPayload, host: row.host, port: row.port, databaseName: row.databaseName })
+                  : VECTOR_DB_TYPES.has(row.dbType)
+                    ? await vectorTestConnection(rowPayload)
+                    : await testConnection(row.id)
     if (ok) {
       row.status = 'online'
       dsStore.setConnectionStatus(row.id, row.status)
@@ -3654,7 +4167,9 @@ async function applyImportUrl() {
     Object.assign(form, {
       dbType,
       host: isFileConnection || dbType === 'BigQuery' ? '' : (p.host ?? 'localhost'),
-      port: p.port ?? (isFileConnection ? 0 : preset.port),
+      // BigQuery 的 :443 属于固定 Google endpoint，不是可配置端口；host 已清空，
+      // 端口再留着会发出「无 host 但有 port」的半截端点
+      port: dbType === 'BigQuery' ? 0 : (p.port ?? (isFileConnection ? 0 : preset.port)),
       databaseName: p.databaseName ?? preset.databaseName ?? '',
       username: isFileConnection || dbType === 'BigQuery' ? '' : (p.username ?? preset.username),
       password: dbType === 'BigQuery' ? '' : (p.password ?? ''),
@@ -4539,8 +5054,14 @@ onUnmounted(() => {
   margin-bottom: 24px;
 }
 .form-area :deep(.el-form-item__label) {
-  height: 30px;
-  line-height: 30px;
+  min-height: 30px;
+  height: auto;
+  line-height: 1.35;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  white-space: normal;
+  overflow-wrap: anywhere;
   font-size: 12px;
   padding-right: 8px;
 }

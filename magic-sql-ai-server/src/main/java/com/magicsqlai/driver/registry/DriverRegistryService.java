@@ -42,7 +42,10 @@ public class DriverRegistryService {
             Map.entry("rabbitmq", "NATIVE"),
             Map.entry("rocketmq", "NATIVE"),
             Map.entry("pulsar", "NATIVE"),
-            Map.entry("qdrant", "NATIVE"));
+            Map.entry("qdrant", "NATIVE"),
+            Map.entry("milvus", "NATIVE"),
+            Map.entry("weaviate", "NATIVE"),
+            Map.entry("chroma", "NATIVE"));
 
     private final DriverRegistry registry;
     private final Map<String, RegistryDriver> driversByLookup;

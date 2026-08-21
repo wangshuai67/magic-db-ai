@@ -27,12 +27,17 @@ const BACKEND_DB_TYPES = [
   'IOTDB', 'CLOUDBERRY', 'SELECTDB', 'KWDB', 'GOLDENDB', 'TDSQL', 'POLARDB', 'GREATSQL',
   'QUESTDB', 'MANTICORE', 'TRINO', 'SPARK', 'YUGABYTEDB', 'ALLOYDB', 'SINGLESTORE',
   'SNOWFLAKE', 'FIREBIRD', 'SYBASE', 'SAP_HANA', 'VERTICA', 'TERADATA', 'EXASOL', 'HIGHGO',
-  'VASTBASE', 'NEO4J', 'ORIENTDB',
+  'VASTBASE', 'NEO4J', 'ORIENTDB', 'CASSANDRA', 'DATABEND', 'DATABRICKS', 'YASHANDB', 'IRIS',
+  'ACCESS', 'ATHENA', 'TIMESCALEDB', 'EDB', 'NEON', 'SUPABASE', 'RISINGWAVE', 'MATERIALIZE',
+  'CRATEDB', 'AURORA_POSTGRESQL', 'PERCONA', 'MATRIXONE', 'GREPTIMEDB', 'AURORA_MYSQL',
+  'AZURE_SQL', 'AZURE_SYNAPSE', 'BABELFISH', 'ORACLE_AUTONOMOUS', 'SCYLLADB', 'KYUUBI',
+  'STARBURST', 'BYCONITY', 'ZOOKEEPER', 'RABBITMQ', 'ROCKETMQ', 'PULSAR', 'QDRANT', 'MILVUS',
+  'WEAVIATE', 'CHROMA',
 ] as const
 
 describe('database presentation catalog', () => {
-  it('provides a non-generic stable icon identity for all 64 backend database types', () => {
-    expect(BACKEND_DB_TYPES).toHaveLength(64)
+  it('provides a non-generic stable icon identity for all 99 backend database types', () => {
+    expect(BACKEND_DB_TYPES).toHaveLength(99)
 
     for (const dbType of BACKEND_DB_TYPES) {
       const item = resolveDatabasePresentation(dbType)
@@ -121,7 +126,7 @@ describe('database presentation catalog', () => {
       .toBe(DATABASE_PRESENTATIONS.length)
   })
 
-  it('validates all 64 live backend identities and reports concrete completeness failures', () => {
+  it('validates all 99 live backend identities and reports concrete completeness failures', () => {
     const complete = validateDatabasePresentationCatalog(BACKEND_DB_TYPES.map(name => ({ name })))
     expect(complete).toEqual({
       complete: true,

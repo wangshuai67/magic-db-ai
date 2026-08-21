@@ -106,7 +106,10 @@ public enum DbTypeEnum {
     RABBITMQ("RabbitMQ", "", "", SchemaStrategy.FLAT, RuntimeKind.NATIVE),
     ROCKETMQ("Apache RocketMQ", "", "", SchemaStrategy.FLAT, RuntimeKind.NATIVE),
     PULSAR("Apache Pulsar", "", "", SchemaStrategy.FLAT, RuntimeKind.NATIVE),
-    QDRANT("Qdrant", "", "", SchemaStrategy.FLAT, RuntimeKind.NATIVE);
+    QDRANT("Qdrant", "", "", SchemaStrategy.FLAT, RuntimeKind.NATIVE),
+    MILVUS("Milvus", "", "", SchemaStrategy.FLAT, RuntimeKind.NATIVE),
+    WEAVIATE("Weaviate", "", "", SchemaStrategy.FLAT, RuntimeKind.NATIVE),
+    CHROMA("ChromaDB", "", "", SchemaStrategy.FLAT, RuntimeKind.NATIVE);
 
     private final String displayName;
     private final String driverClass;

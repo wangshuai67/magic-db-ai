@@ -19,6 +19,7 @@ import com.magicsqlai.service.DataSourceService;
 import com.magicsqlai.vo.DataSourceBatchItemVO;
 import com.magicsqlai.vo.DataSourceBatchResultVO;
 import com.magicsqlai.vo.DataSourceVO;
+import com.magicsqlai.vector.service.VectorService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.BeanUtils;
 import org.springframework.stereotype.Service;
@@ -50,6 +51,7 @@ public class DataSourceBatchServiceImpl implements DataSourceBatchService {
     private final MongoConnectionManager mongoConnectionManager;
     private final RedisConnectionManager redisConnectionManager;
     private final KafkaConnectionManager kafkaConnectionManager;
+    private final VectorService vectorService;
 
     @Override
     public DataSourceVO duplicate(Long id) {
@@ -172,6 +174,7 @@ public class DataSourceBatchServiceImpl implements DataSourceBatchService {
                 case MONGODB_NATIVE -> mongoConnectionManager.testConnection(withDecryptedSecrets(entity));
                 case REDIS -> redisConnectionManager.testConnection(withDecryptedSecrets(entity));
                 case KAFKA -> kafkaConnectionManager.testConnection(withDecryptedSecrets(entity));
+                case QDRANT, MILVUS, WEAVIATE, CHROMA -> vectorService.testConnection(id);
                 default -> dataSourceService.testConnection(id);
             };
             return connected

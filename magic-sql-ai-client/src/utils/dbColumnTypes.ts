@@ -355,6 +355,15 @@ const DB_CATEGORIES: Record<string, DbTypeCategory> = {
   MANTICORE_SEARCH: { label: 'Manticore Search', types: MANTICORE_TYPES, hasSize: () => false, hasPrecision: () => false },
   XUGUDB: { label: 'XuguDB', types: XUGU_TYPES, hasSize, hasPrecision },
   ELASTICSEARCH: { label: 'Elasticsearch', types: GENERIC_SQL_TYPES, hasSize, hasPrecision },
+  NEO4J: { label: 'Neo4j', types: GENERIC_SQL_TYPES, hasSize, hasPrecision },
+  ORIENTDB: { label: 'OrientDB', types: GENERIC_SQL_TYPES, hasSize, hasPrecision },
+  CASSANDRA: { label: 'Cassandra', types: GENERIC_SQL_TYPES, hasSize, hasPrecision },
+  DATABEND: { label: 'Databend', types: GENERIC_SQL_TYPES, hasSize, hasPrecision },
+  DATABRICKS: { label: 'Databricks', types: GENERIC_SQL_TYPES, hasSize, hasPrecision },
+  YASHANDB: { label: 'YashanDB', types: ORACLE_TYPES, hasSize: oracleHasSize, hasPrecision: oracleHasPrecision },
+  IRIS: { label: 'InterSystems IRIS', types: GENERIC_SQL_TYPES, hasSize, hasPrecision },
+  ACCESS: { label: 'Microsoft Access', types: GENERIC_SQL_TYPES, hasSize, hasPrecision },
+  ATHENA: { label: 'Amazon Athena', types: GENERIC_SQL_TYPES, hasSize, hasPrecision },
   // Kylin exposes a Calcite/ANSI type surface, not MySQL's — it previously fell through to the
   // MySQL default and offered TINYINT/BLOB/ENUM options the engine does not accept.
   APACHE_KYLIN: { label: 'Apache Kylin', types: KYLIN_TYPES, hasSize, hasPrecision },

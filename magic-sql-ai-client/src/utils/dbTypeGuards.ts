@@ -8,6 +8,10 @@ const NON_RELATIONAL_TOOL_TYPES = new Set([
   'NEO4J',
   'ARANGODB',
   'QDRANT',
+  'MILVUS',
+  'WEAVIATE',
+  'CHROMA',
+  'CHROMADB',
 ])
 
 export function normalizeDbTypeName(dbType?: string): string {

@@ -8,7 +8,12 @@ const hoisted = vi.hoisted(() => ({
   fetchDataSourcesMock: vi.fn(),
   getConnectionStateMock: vi.fn(() => ({ status: 'unknown' })),
   getDbTypesMock: vi.fn(),
-  markUsedMock: vi.fn()
+  markUsedMock: vi.fn(),
+  vectorTestConnectionMock: vi.fn(),
+  rabbitMqTestConnectionMock: vi.fn(),
+  rocketMqTestConnectionMock: vi.fn(),
+  pulsarTestConnectionMock: vi.fn(),
+  zooKeeperTestConnectionMock: vi.fn()
 }))
 
 const routeMock = reactive<{ path: string; query: Record<string, string> }>({
@@ -60,8 +65,15 @@ vi.mock('../api/nosql', () => ({
   mongoTestConnection: vi.fn(),
   redisTestConnection: vi.fn()
 }))
+vi.mock('../api/vector', () => ({ vectorTestConnection: hoisted.vectorTestConnectionMock }))
 
 vi.mock('../modules/kafka/api', () => ({ kafkaTestConnection: vi.fn() }))
+vi.mock('../api/native', () => ({
+  rabbitMqTestConnection: hoisted.rabbitMqTestConnectionMock,
+  rocketMqTestConnection: hoisted.rocketMqTestConnectionMock,
+  pulsarTestConnection: hoisted.pulsarTestConnectionMock
+}))
+vi.mock('../modules/zookeeper/api', () => ({ zooKeeperTestConnection: hoisted.zooKeeperTestConnectionMock }))
 vi.mock('../api/ai', () => ({ explainSql: vi.fn() }))
 vi.mock('../utils/fileDownload', () => ({ saveBlob: vi.fn(), textBlob: vi.fn() }))
 vi.mock('../composables/useDriverInstallStatus', () => ({
@@ -91,8 +103,13 @@ const ElInputStub = defineComponent({
   name: 'ElInput',
   inheritAttrs: false,
   props: ['modelValue', 'value'],
-  setup(props, { attrs }) {
-    return () => h('input', { ...attrs, value: props.value ?? props.modelValue ?? '' })
+  emits: ['update:modelValue'],
+  setup(props, { attrs, emit }) {
+    return () => h('input', {
+      ...attrs,
+      value: props.value ?? props.modelValue ?? '',
+      onInput: (event: Event) => emit('update:modelValue', (event.target as HTMLInputElement).value)
+    })
   }
 })
 
@@ -162,6 +179,20 @@ const dbTypes = [
   { name: 'OPENGAUSS', displayName: 'openGauss', driverClass: 'org.opengauss.Driver' },
   { name: 'NEO4J', displayName: 'Neo4j', driverClass: 'org.neo4j.jdbc.Neo4jDriver' },
   { name: 'ORIENTDB', displayName: 'OrientDB', driverClass: 'com.orientechnologies.orient.jdbc.OrientJdbcDriver' },
+  { name: 'DATABRICKS', displayName: 'Databricks', driverClass: 'com.databricks.client.jdbc.Driver' },
+  { name: 'MILVUS', displayName: 'Milvus', driverClass: '' },
+  { name: 'WEAVIATE', displayName: 'Weaviate', driverClass: '' },
+  { name: 'CHROMA', displayName: 'ChromaDB', driverClass: '' },
+  { name: 'RABBITMQ', displayName: 'RabbitMQ', driverClass: '' },
+  { name: 'ROCKETMQ', displayName: 'Apache RocketMQ', driverClass: '' },
+  { name: 'PULSAR', displayName: 'Apache Pulsar', driverClass: '' },
+  { name: 'ATHENA', displayName: 'Amazon Athena', driverClass: 'com.amazon.athena.jdbc.AthenaDriver' },
+  { name: 'KAFKA', displayName: 'Kafka', driverClass: '' },
+  { name: 'REDIS', displayName: 'Redis', driverClass: '' },
+  { name: 'MONGODB_NATIVE', displayName: 'MongoDB Native', driverClass: '' },
+  { name: 'SQLITE', displayName: 'SQLite', driverClass: 'org.sqlite.JDBC' },
+  { name: 'H2', displayName: 'H2', driverClass: 'org.h2.Driver' },
+  { name: 'ZOOKEEPER', displayName: 'Apache ZooKeeper', driverClass: '' },
   { name: 'FUTURE_VECTOR', displayName: 'Future Vector', driverClass: 'example.FutureDriver' }
 ]
 
@@ -175,6 +206,11 @@ describe('ConnectionsView database selector catalog', () => {
     hoisted.fetchDataSourcesMock.mockResolvedValue([])
     hoisted.getDbTypesMock.mockResolvedValue(dbTypes)
     hoisted.createMock.mockResolvedValue({ id: 1 })
+    hoisted.vectorTestConnectionMock.mockResolvedValue(true)
+    hoisted.rabbitMqTestConnectionMock.mockResolvedValue(true)
+    hoisted.rocketMqTestConnectionMock.mockResolvedValue(true)
+    hoisted.pulsarTestConnectionMock.mockResolvedValue(true)
+    hoisted.zooKeeperTestConnectionMock.mockResolvedValue(true)
   })
 
   afterEach(() => {
@@ -196,6 +232,10 @@ describe('ConnectionsView database selector catalog', () => {
     const graph = wrapper.find('.db-type-group[data-category="graph"]')
     expect(graph.exists()).toBe(true)
     expect(graph.findAll('.db-type-item').map(item => item.attributes('data-db-type-name'))).toEqual(['NEO4J', 'ORIENTDB'])
+
+    const vector = wrapper.find('.db-type-group[data-category="vector"]')
+    expect(vector.findAll('.db-type-item').map(item => item.attributes('data-db-type-name')))
+      .toEqual(['MILVUS', 'WEAVIATE', 'CHROMA', 'QDRANT'])
 
     const unknown = wrapper.find('.db-type-group[data-category="other"] [data-db-type-name="FUTURE_VECTOR"]')
     expect(unknown.exists()).toBe(true)
@@ -221,6 +261,161 @@ describe('ConnectionsView database selector catalog', () => {
     expect(wrapper.find('.db-type-group').attributes('data-category')).toBe('relational')
   })
 
+  it('uses Databricks HTTP Path in the preview and saved JDBC URL', async () => {
+    const wrapper = await openCreateDialog()
+
+    await wrapper.find('[data-db-type-name="DATABRICKS"]').trigger('click')
+    expect((wrapper.vm as any).form).toMatchObject({
+      dbType: 'Databricks',
+      host: 'dbc.example.cloud.databricks.com',
+      port: 443,
+      databaseName: ''
+    })
+    expect((wrapper.vm as any).form.databricksHttpPath).toBe('/sql/1.0/warehouses/<warehouse_id>')
+    expect(wrapper.find('[data-testid="databricks-http-path"]').exists()).toBe(true)
+    expect(wrapper.find('.jdbc-input').attributes('value'))
+      .toBe('jdbc:databricks://dbc.example.cloud.databricks.com:443;httpPath=/sql/1.0/warehouses/<warehouse_id>')
+
+    const saveButton = wrapper.findAll('button').find(button => button.text() === '保存')
+    await saveButton!.trigger('click')
+    await flushPromises()
+    expect(hoisted.createMock).toHaveBeenCalledWith(expect.objectContaining({
+      dbType: 'Databricks',
+      databaseName: '',
+      url: 'jdbc:databricks://dbc.example.cloud.databricks.com:443;httpPath=/sql/1.0/warehouses/<warehouse_id>',
+      properties: expect.stringContaining('"databricksHttpPath":"/sql/1.0/warehouses/<warehouse_id>"')
+    }))
+  })
+
+  it('round-trips Athena parameters and includes the optional database in the JDBC URL', async () => {
+    const wrapper = await openCreateDialog()
+
+    await wrapper.find('[data-db-type-name="ATHENA"]').trigger('click')
+    expect((wrapper.vm as any).form).toMatchObject({
+      dbType: 'Amazon Athena',
+      athenaRegion: 'us-east-1',
+      athenaWorkGroup: 'primary',
+      athenaCatalog: 'AwsDataCatalog'
+    })
+    await wrapper.find('[data-testid="athena-region"]').setValue('eu-west-1')
+    await wrapper.find('[data-testid="athena-workgroup"]').setValue('analytics')
+    await wrapper.find('[data-testid="athena-catalog"]').setValue('CustomCatalog')
+    await wrapper.find('[data-testid="athena-database"]').setValue('warehouse')
+    await wrapper.find('[data-testid="athena-output-location"]').setValue('s3://bucket/results/')
+    await flushPromises()
+
+    expect(wrapper.find('.jdbc-input').attributes('value')).toContain('Region=eu-west-1;WorkGroup=analytics;Catalog=CustomCatalog;Database=warehouse;S3OutputLocation=s3://bucket/results/')
+    const saveButton = wrapper.findAll('button').find(button => button.text() === '保存')
+    await saveButton!.trigger('click')
+    await flushPromises()
+    expect(hoisted.createMock).toHaveBeenCalledWith(expect.objectContaining({
+      dbType: 'Amazon Athena',
+      databaseName: 'warehouse',
+      properties: expect.stringContaining('"athenaOutputLocation":"s3://bucket/results/"')
+    }))
+  })
+
+  it('rejects a non-S3 Athena output location during form validation', async () => {
+    const wrapper = await openCreateDialog()
+    await wrapper.find('[data-db-type-name="ATHENA"]').trigger('click')
+    const form = (wrapper.vm as any).form
+    form.athenaOutputLocation = 'https://bucket/results/'
+    const validator = (wrapper.vm as any).formRules.athenaOutputLocation[0].validator
+    await new Promise<void>((resolve, reject) => {
+      validator({}, form.athenaOutputLocation, (error?: Error) => {
+        try {
+          expect(error?.message).toBe('Output Location 必须是有效的 s3:// 路径')
+          resolve()
+        } catch (assertionError) {
+          reject(assertionError)
+        }
+      })
+    })
+  })
+  it('shows credentials only for the selected authentication shape', async () => {
+    const wrapper = await openCreateDialog()
+    const vm = wrapper.vm as any
+
+    await wrapper.find('[data-db-type-name="ATHENA"]').trigger('click')
+    expect(wrapper.find('[data-testid="ssh-enabled-switch"]').exists()).toBe(false)
+
+    await wrapper.find('[data-db-type-name="SQLITE"]').trigger('click')
+    expect(wrapper.find('[data-testid="ssl-switch"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.find('[data-testid="generic-username-field"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="generic-password-field"]').exists()).toBe(false)
+
+    await wrapper.find('[data-db-type-name="ATHENA"]').trigger('click')
+    expect(wrapper.find('[data-testid="generic-username-field"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="generic-password-field"]').exists()).toBe(false)
+
+    await wrapper.find('[data-db-type-name="REDIS"]').trigger('click')
+    expect(wrapper.find('[data-testid="ssl-switch"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.find('[data-testid="ssh-enabled-switch"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="generic-username-field"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="generic-password-field"]').exists()).toBe(true)
+
+    await wrapper.find('[data-db-type-name="KAFKA"]').trigger('click')
+    expect(wrapper.find('[data-testid="ssl-switch"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.find('[data-testid="ssh-enabled-switch"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="generic-password-field"]').exists()).toBe(false)
+    vm.form.kafkaSecurityProtocol = 'SASL_SSL'
+    await flushPromises()
+    expect(wrapper.find('[data-testid="generic-username-field"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="generic-password-field"]').exists()).toBe(true)
+    vm.form.username = 'kafka-user'
+    vm.form.password = 'kafka-secret'
+    vm.onKafkaSecurityProtocolChange('PLAINTEXT')
+    expect(vm.form.username).toBe('')
+    expect(vm.form.password).toBe('')
+
+    await wrapper.find('[data-db-type-name="PULSAR"]').trigger('click')
+    expect(wrapper.find('[data-testid="ssh-enabled-switch"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="generic-username-field"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="generic-password-field"]').exists()).toBe(false)
+    vm.form.nativeAuthMode = 'BASIC'
+    await flushPromises()
+    expect(wrapper.find('[data-testid="generic-username-field"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="generic-password-field"]').exists()).toBe(true)
+    vm.form.username = 'pulsar-user'
+    vm.form.password = 'pulsar-secret'
+    vm.onPulsarAuthModeChange('BEARER')
+    expect(vm.form.username).toBe('')
+    expect(vm.form.password).toBe('pulsar-secret')
+    vm.form.nativeAuthMode = 'BEARER'
+    await flushPromises()
+    expect(wrapper.find('[data-testid="generic-username-field"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="generic-password-field"]').exists()).toBe(true)
+    vm.onPulsarAuthModeChange('NONE')
+    expect(vm.form.password).toBe('')
+
+    await wrapper.find('[data-db-type-name="MONGODB_NATIVE"]').trigger('click')
+    expect(wrapper.find('[data-testid="ssl-switch"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.find('[data-testid="generic-username-field"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="generic-password-field"]').exists()).toBe(true)
+
+    await wrapper.find('[data-db-type-name="H2"]').trigger('click')
+    expect((wrapper.vm as any).supportsSsl).toBe(true)
+  })
+
+  it('keeps H2 credentials only in server mode and uses neutral unknown presets', async () => {
+    const wrapper = await openCreateDialog()
+    const vm = wrapper.vm as any
+
+    await wrapper.find('[data-db-type-name="H2"]').trigger('click')
+    vm.onH2ModeChange('file')
+    vm.form.h2Mode = 'file'
+    await flushPromises()
+    expect(vm.form.username).toBe('')
+    expect(vm.form.password).toBe('')
+    expect(wrapper.find('[data-testid="generic-username-field"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="generic-password-field"]').exists()).toBe(false)
+
+    await wrapper.find('[data-db-type-name="FUTURE_VECTOR"]').trigger('click')
+    expect(vm.form.port).toBe(0)
+    expect(vm.form.username).toBe('')
+    expect(vm.form.databaseName).toBe('')
+  })
+
   it('applies graph presets, previews vendor URLs, and saves displayName-compatible payloads', async () => {
     const wrapper = await openCreateDialog()
 
@@ -242,6 +437,48 @@ describe('ConnectionsView database selector catalog', () => {
       databaseName: 'neo4j',
       username: 'neo4j'
     }))
+  })
+
+
+  it('applies vector presets, authentication fields, and native test routing', async () => {
+    const wrapper = await openCreateDialog()
+
+    await wrapper.find('[data-db-type-name="MILVUS"]').trigger('click')
+    expect(wrapper.find('.jdbc-input').attributes('value')).toBe('milvus://localhost:19530')
+    expect((wrapper.vm as any).form).toMatchObject({ dbType: 'Milvus', port: 19530, username: '' })
+    expect(wrapper.find('[data-testid="generic-username-field"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="vector-ssl-switch"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="ssl-switch"]').exists()).toBe(true)
+
+    const testButton = wrapper.findAll('button').find(button => button.text() === '测试连接')
+    await testButton!.trigger('click')
+    await flushPromises()
+    expect(hoisted.vectorTestConnectionMock).toHaveBeenCalledWith(expect.objectContaining({
+      dbType: 'Milvus',
+      port: 19530
+    }))
+
+    await wrapper.find('[data-db-type-name="CHROMA"]').trigger('click')
+    expect((wrapper.vm as any).form).toMatchObject({ dbType: 'ChromaDB', port: 8000, username: '' })
+    expect(wrapper.find('[data-testid="generic-username-field"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="ssh-enabled-switch"]').exists()).toBe(false)
+    expect((wrapper.vm as any).credentialLabel).toBe('API Token')
+  })
+
+  it('routes native messaging and coordination types through their endpoints', async () => {
+    const wrapper = await openCreateDialog()
+    for (const [selector, mock] of [
+      ['RABBITMQ', hoisted.rabbitMqTestConnectionMock],
+      ['ROCKETMQ', hoisted.rocketMqTestConnectionMock],
+      ['PULSAR', hoisted.pulsarTestConnectionMock],
+      ['ZOOKEEPER', hoisted.zooKeeperTestConnectionMock]
+    ] as const) {
+      await wrapper.find(`[data-db-type-name="${selector}"]`).trigger('click')
+      const testButton = wrapper.findAll('button').find(button => button.text() === '测试连接')
+      await testButton!.trigger('click')
+      await flushPromises()
+      expect(mock).toHaveBeenCalledWith(expect.objectContaining({ dbType: (wrapper.vm as any).form.dbType }))
+    }
   })
 
   it('keeps an editable historical displayName visible when it is absent from /db-types', async () => {

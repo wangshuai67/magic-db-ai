@@ -50,10 +50,14 @@ function escapeRegExp(str: string): string {
 
 async function selectDbTypeInDialog(page: Page, dbType: string) {
   const dialog = page.locator('.conn-dialog')
-  const select = dialog.locator('.el-form-item').filter({ hasText: '数据库类型' }).first().locator('.el-select').first()
-  await select.click()
-  const option = page.locator('.el-select-dropdown__item').filter({ hasText: new RegExp(`^${escapeRegExp(dbType)}$`) }).last()
-  await option.click()
+  const item = dialog.locator('.db-type-item').filter({ hasText: new RegExp(`^${escapeRegExp(dbType)}$`) }).first()
+  if (await item.count()) {
+    await item.click()
+  } else {
+    await dialog.locator('[data-testid="db-type-search"]').fill(dbType)
+    await dialog.locator('.db-type-item').filter({ hasText: new RegExp(`^${escapeRegExp(dbType)}$`) }).first().click()
+    await dialog.locator('[data-testid="db-type-search"]').fill('')
+  }
   await page.waitForTimeout(300)
 }
 

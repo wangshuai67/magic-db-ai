@@ -167,6 +167,11 @@ test('MANUAL 持久化后 DIRECT 业务失败保留编辑态，刷新从 GET 恢
       await fulfillJson(route, apiEnvelope(200, 'success', '{}'))
       return
     }
+    // app shell 在 main.ts 里无条件拉一次能力清单，与代理无关，给空数组即可
+    if (method === 'GET' && path === '/api/db-types/capabilities') {
+      await fulfillJson(route, apiEnvelope(200, 'success', []))
+      return
+    }
     if (method === 'GET' && path === '/api/users/bootstrap') {
       await fulfillJson(route, apiEnvelope(200, 'success', {
         initialized: true,
@@ -300,6 +305,7 @@ test('MANUAL 持久化后 DIRECT 业务失败保留编辑态，刷新从 GET 恢
   expect(normalizeConcurrentProbeOrder(calls)).toEqual([
     { method: 'GET', path: '/api/settings?key=global', payload: null },
     { method: 'GET', path: '/api/settings?key=shortcuts', payload: null },
+    { method: 'GET', path: '/api/db-types/capabilities', payload: null },
     { method: 'GET', path: '/api/users/bootstrap', payload: null },
     { method: 'GET', path: '/api/import/tasks?limit=20', payload: null },
     { method: 'GET', path: '/api/drivers/download-tasks?limit=20', payload: null },
@@ -313,6 +319,7 @@ test('MANUAL 持久化后 DIRECT 业务失败保留编辑态，刷新从 GET 恢
     { method: 'GET', path: '/api/network-proxy/effective', payload: null },
     { method: 'GET', path: '/api/settings?key=global', payload: null },
     { method: 'GET', path: '/api/settings?key=shortcuts', payload: null },
+    { method: 'GET', path: '/api/db-types/capabilities', payload: null },
     { method: 'GET', path: '/api/users/bootstrap', payload: null },
     { method: 'GET', path: '/api/import/tasks?limit=20', payload: null },
     { method: 'GET', path: '/api/drivers/download-tasks?limit=20', payload: null },
@@ -325,6 +332,7 @@ test('MANUAL 持久化后 DIRECT 业务失败保留编辑态，刷新从 GET 恢
     { method: 'PUT', path: '/api/network-proxy/config', payload: DIRECT_CONFIG },
     { method: 'GET', path: '/api/settings?key=global', payload: null },
     { method: 'GET', path: '/api/settings?key=shortcuts', payload: null },
+    { method: 'GET', path: '/api/db-types/capabilities', payload: null },
     { method: 'GET', path: '/api/users/bootstrap', payload: null },
     { method: 'GET', path: '/api/import/tasks?limit=20', payload: null },
     { method: 'GET', path: '/api/drivers/download-tasks?limit=20', payload: null },
@@ -341,6 +349,7 @@ test('MANUAL 持久化后 DIRECT 业务失败保留编辑态，刷新从 GET 恢
   )).toEqual({
     'GET /api/settings?key=global': 3,
     'GET /api/settings?key=shortcuts': 3,
+    'GET /api/db-types/capabilities': 3,
     'GET /api/users/bootstrap': 3,
     'GET /api/import/tasks?limit=20': 3,
     'GET /api/drivers/download-tasks?limit=20': 3,

@@ -31,7 +31,7 @@ export type NodeKind = 'conn' | 'database' | 'schema' | 'folder' | 'table' | 'me
 export type SchemaMetaKey = 'columns' | 'indexes' | 'foreign keys' | 'partitions'
 // 与 WorkbenchView.vue 里的定义保持逐字一致：这两个别名是树节点判定的依据，
 // 放宽成 string 会让 treeIcon / treeIconClass 里的 objectKind 比较失去类型检查。
-export type ObjectKind = DbObjectKind | 'key' | 'kafkaCluster' | 'kafkaTopic' | 'kafkaConsumerGroup'
+export type ObjectKind = DbObjectKind | 'key' | 'kafkaCluster' | 'kafkaTopic' | 'kafkaConsumerGroup' | 'vectorCollection'
 export type FolderKind = DbObjectFolderKind | 'kafka'
 
 export interface NavNode {
@@ -63,6 +63,8 @@ export interface NavNode {
   tableBatchSize?: number
   redisCursor?: number
   redisLoadedKeys?: string[]
+  /** 向量 collection 节点的维度（null = 未知，不显示徽标） */
+  vectorDimension?: number | null
 }
 
 export interface WorkbenchConn {
@@ -81,7 +83,7 @@ export interface WorkbenchConn {
  */
 export function isTreeLeaf(data: NavNode): boolean {
   if (data.nodeKind === 'folder' && data.folderKind && data.folderKind !== 'tables') return false
-  return data.nodeKind === 'meta' || data.nodeKind === 'dbObject' || data.nodeKind === 'loadMore' || !!data.isLeaf
+  return (data.nodeKind === 'meta' && data.metaKey !== 'partitions') || data.nodeKind === 'dbObject' || data.nodeKind === 'loadMore' || !!data.isLeaf
 }
 
 /**

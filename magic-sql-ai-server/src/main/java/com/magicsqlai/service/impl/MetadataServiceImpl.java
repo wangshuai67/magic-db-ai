@@ -195,6 +195,16 @@ public class MetadataServiceImpl implements MetadataService {
             if (dbType == DbTypeEnum.QUESTDB) {
                 return QuestDbMetadataSupport.listDatabases(conn);
             }
+            if (dbType == DbTypeEnum.NEO4J) {
+                String catalog = conn.getCatalog();
+                if (!StringUtils.hasText(catalog)) {
+                    catalog = config.getDatabaseName();
+                }
+                if (StringUtils.hasText(catalog)) {
+                    result.add(catalog);
+                }
+                return result;
+            }
             DatabaseMetaData metaData = conn.getMetaData();
 
             switch (strategy) {

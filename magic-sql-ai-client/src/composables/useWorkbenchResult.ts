@@ -5,7 +5,6 @@
  * 业务副作用（展开输出区）由调用方注入，避免改变原执行流程。
  */
 import { computed } from 'vue'
-import { ElMessage } from 'element-plus'
 import type { WorkbenchBrowserResult } from '../types/workbench'
 import { useTabStore } from '../stores/tabs'
 import { injectVirtualPk } from '../utils/dmlGenerator'
@@ -21,8 +20,6 @@ export function useWorkbenchResult(deps: WorkbenchResultDeps) {
   const resultState = computed(() => tabStore.activeTab?.resultState ?? emptyResult())
   const resultSets = computed(() => tabStore.activeTab?.resultSets ?? [])
   const activeResultSetIndex = computed(() => tabStore.activeTab?.activeResultSetIndex ?? 0)
-  const resultRuns = computed(() => tabStore.activeTab?.resultRuns ?? [])
-  const activeResultRunId = computed(() => tabStore.activeTab?.activeResultRunId)
   const activeResultTab = computed({
     get: () => {
       const tab = tabStore.activeTab?.activeResultTab ?? 'data'
@@ -85,40 +82,7 @@ export function useWorkbenchResult(deps: WorkbenchResultDeps) {
   function onActiveResultSetChange(index: number) {
     const tab = tabStore.activeTab
     if (!tab || !tab.resultSets?.[index]) return
-    // 多语句的「结果 1/2/3」属于同一个结果运行内部，切换不新建运行
     tabStore.setActiveResultSetIndex(tab.id, index)
-  }
-
-  function onActiveResultRunChange(runId: string) {
-    const tab = tabStore.activeTab
-    if (!tab) return
-    tabStore.setActiveResultRun(tab.id, runId)
-  }
-
-  function onCloseResultRun(runId: string) {
-    const tab = tabStore.activeTab
-    if (!tab) return
-    if (!tabStore.removeResultRun(tab.id, runId)) {
-      ElMessage.warning('执行中的结果标签不能关闭，请先停止执行')
-    }
-  }
-
-  function onCloseOtherResultRuns(runId: string) {
-    const tab = tabStore.activeTab
-    if (!tab) return
-    tabStore.removeOtherResultRuns(tab.id, runId)
-  }
-
-  function onCloseRightResultRuns(runId: string) {
-    const tab = tabStore.activeTab
-    if (!tab) return
-    tabStore.removeRightResultRuns(tab.id, runId)
-  }
-
-  function onToggleResultRunPinned(runId: string) {
-    const tab = tabStore.activeTab
-    if (!tab) return
-    tabStore.toggleResultRunPinned(tab.id, runId)
   }
 
   function applyBrowserResult(targetTabId: string, r: WorkbenchBrowserResult, sets?: WorkbenchBrowserResult[]) {
@@ -150,8 +114,6 @@ export function useWorkbenchResult(deps: WorkbenchResultDeps) {
     resultState,
     resultSets,
     activeResultSetIndex,
-    resultRuns,
-    activeResultRunId,
     activeResultTab,
     dataViewMode,
     resultSearch,
@@ -162,11 +124,6 @@ export function useWorkbenchResult(deps: WorkbenchResultDeps) {
     showTableListTab,
     resultHasContent,
     onActiveResultSetChange,
-    onActiveResultRunChange,
-    onCloseResultRun,
-    onCloseOtherResultRuns,
-    onCloseRightResultRuns,
-    onToggleResultRunPinned,
     applyBrowserResult
   }
 }

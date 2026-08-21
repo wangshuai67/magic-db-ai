@@ -30,15 +30,18 @@ const BACKEND_DB_TYPES = [
   'QUESTDB', 'MANTICORE', 'TRINO', 'SPARK',
   'YUGABYTEDB', 'ALLOYDB', 'SINGLESTORE', 'SNOWFLAKE', 'FIREBIRD', 'SYBASE', 'SAP_HANA',
   'VERTICA', 'TERADATA', 'EXASOL', 'HIGHGO', 'VASTBASE',
+  'NEO4J', 'ORIENTDB', 'CASSANDRA', 'DATABEND', 'DATABRICKS', 'YASHANDB', 'IRIS', 'ACCESS', 'ATHENA',
   // Protocol-compatible aliases batch (2026-08-18): 62 → 82.
   'TIMESCALEDB', 'EDB', 'NEON', 'SUPABASE', 'RISINGWAVE', 'MATERIALIZE', 'CRATEDB',
   'AURORA_POSTGRESQL', 'PERCONA', 'MATRIXONE', 'GREPTIMEDB', 'AURORA_MYSQL',
   'AZURE_SQL', 'AZURE_SYNAPSE', 'BABELFISH', 'ORACLE_AUTONOMOUS',
   'SCYLLADB', 'KYUUBI', 'STARBURST', 'BYCONITY',
+  'ZOOKEEPER', 'RABBITMQ', 'ROCKETMQ', 'PULSAR', 'QDRANT', 'MILVUS', 'WEAVIATE', 'CHROMA',
 ] as const
 
 /** Non-SQL data sources deliberately opt out of dialect/column-type resolution. */
-const NON_SQL_TYPES = new Set(['MONGODB', 'MONGODB_NATIVE', 'REDIS', 'KAFKA', 'ELASTICSEARCH'])
+const NON_SQL_TYPES = new Set(['MONGODB', 'MONGODB_NATIVE', 'REDIS', 'KAFKA', 'ELASTICSEARCH', 'NEO4J',
+  'ZOOKEEPER', 'RABBITMQ', 'ROCKETMQ', 'PULSAR', 'QDRANT', 'MILVUS', 'WEAVIATE', 'CHROMA'])
 
 /** Types the backend enum marks CATALOG_THEN_SCHEMA / SCHEMA_ONLY / FLAT. */
 const EXPECTED_STRATEGY: Record<string, string> = {
@@ -56,15 +59,15 @@ const EXPECTED_STRATEGY: Record<string, string> = {
   EXASOL: 'SCHEMA_ONLY',
 }
 
-describe('db62 database support coverage', () => {
-  it('registers 62 backend database types', () => {
-    expect(BACKEND_DB_TYPES).toHaveLength(62)
-    expect(new Set(BACKEND_DB_TYPES).size).toBe(62)
+describe('database support coverage', () => {
+  it('registers every backend database type exactly once', () => {
+    expect(BACKEND_DB_TYPES).toHaveLength(99)
+    expect(new Set(BACKEND_DB_TYPES).size).toBe(99)
   })
 
   it('resolves a schema strategy for every type', () => {
     for (const dbType of BACKEND_DB_TYPES) {
-      expect(['CATALOG_ONLY', 'CATALOG_THEN_SCHEMA', 'SCHEMA_ONLY', 'FLAT'])
+        expect(['CATALOG_ONLY', 'CATALOG_THEN_SCHEMA', 'SCHEMA_ONLY', 'FLAT'])
         .toContain(getSchemaStrategy(dbType))
     }
   })
@@ -106,6 +109,7 @@ describe('db62 database support coverage', () => {
   it('resolves a formatter language and split dialect for every type', () => {
     for (const dbType of BACKEND_DB_TYPES) {
       expect(sqlLanguageForDbType(dbType), dbType).toBeTruthy()
+      if (NON_SQL_TYPES.has(dbType)) continue
       expect(resolveSplitDialect(dbType).dbType, dbType).toBe(dbType.toUpperCase())
     }
   })

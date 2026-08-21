@@ -28,6 +28,7 @@ export const definitions: ShortcutDefinition[] = [
   { id: 'sql.format', group: 'SQL 编辑器', label: '格式化', defaultBinding: { ctrlKey: true, shiftKey: true, key: 'F' }, scope: 'monaco' },
   { id: 'sql.duplicateLine', group: 'SQL 编辑器', label: '复制当前行', defaultBinding: { ctrlKey: true, key: 'D' }, scope: 'monaco' },
   { id: 'ai.inlineGenerate', group: 'AI 助手', label: 'AI 生成 SQL', defaultBinding: { ctrlKey: true, key: 'K' }, scope: 'monaco' },
+  { id: 'workbench.switchRecentTab', group: '工作台', label: '切换最近标签', defaultBinding: { ctrlKey: true, key: 'Tab' }, scope: 'global' },
   // 注意：这里曾有 { id: 'global.commandPalette', defaultBinding: Ctrl+K }。命令面板
   // 从未实现（MainLayout.vue 里的注册仍是注释），却和 'ai.inlineGenerate' 抢同一个键：
   // 设置页把 Ctrl+K 标成「命令面板」（与编辑器里的实际行为矛盾），

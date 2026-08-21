@@ -903,7 +903,10 @@ class DriverOfflinePackageServiceTest {
                 bundled("rabbitmq", "NATIVE", "RABBITMQ", ""),
                 bundled("rocketmq", "NATIVE", "ROCKETMQ", ""),
                 bundled("pulsar", "NATIVE", "PULSAR", ""),
-                bundled("qdrant", "NATIVE", "QDRANT", ""));
+                bundled("qdrant", "NATIVE", "QDRANT", ""),
+                bundled("milvus", "NATIVE", "MILVUS", ""),
+                bundled("weaviate", "NATIVE", "WEAVIATE", ""),
+                bundled("chroma", "NATIVE", "CHROMA", ""));
     }
 
     private static RegistryDriver bundled(String id, String runtimeKind, String dbType, String driverClass) {

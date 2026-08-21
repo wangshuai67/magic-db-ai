@@ -7,8 +7,10 @@ function normalizeDbType(dbType?: string): string {
   return String(dbType || '').trim().toUpperCase().replace(/[\s_-]+/g, '')
 }
 
+const VECTOR_DB_TYPES = new Set(['QDRANT', 'MILVUS', 'WEAVIATE', 'CHROMA', 'CHROMADB'])
+
 export function isVectorDbType(dbType?: string): boolean {
-  return normalizeDbType(dbType) === 'QDRANT'
+  return VECTOR_DB_TYPES.has(normalizeDbType(dbType))
 }
 
 /**
@@ -34,7 +36,7 @@ export async function loadVectorConnectionNode(data: NavNode, resolve: (data: Na
     resolve(children)
     return true
   } catch (e: any) {
-    ElMessage.error(translateOr('vector.tree.loadFailed', 'Qdrant 加载 Collections 失败') + `: ${e?.message || '未知错误'}`)
+    ElMessage.error(translateOr('vector.tree.loadFailed', '向量数据库加载 Collections 失败') + `: ${e?.message || '未知错误'}`)
     resolve([])
     return false
   }

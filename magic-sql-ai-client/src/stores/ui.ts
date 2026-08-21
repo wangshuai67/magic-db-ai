@@ -4,10 +4,10 @@ import { getSettings, updateSettings } from '../api/settings'
 import { DEFAULT_LOCALE, normalizeLocale, setI18nLocale, type AppLocale } from '../i18n'
 import {
   DEFAULT_SETTINGS,
-  QUERY_TIMEOUT_SEC_MAX,
-  QUERY_TIMEOUT_SEC_MIN,
   MAX_RESULT_RUNS_MAX,
   MAX_RESULT_RUNS_MIN,
+  QUERY_TIMEOUT_SEC_MAX,
+  QUERY_TIMEOUT_SEC_MIN,
   RESULT_ROW_LIMIT_MAX,
   RESULT_ROW_LIMIT_MIN,
   SUPPORTED_ACCENT_COLORS,

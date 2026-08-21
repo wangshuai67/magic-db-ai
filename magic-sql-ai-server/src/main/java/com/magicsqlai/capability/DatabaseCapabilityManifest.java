@@ -158,6 +158,9 @@ public final class DatabaseCapabilityManifest {
         register(result, DbTypeEnum.ROCKETMQ, DatabaseCapabilityDialectFamily.NOSQL, DatabaseCapabilityIdentifierQuote.NONE, DatabaseCapabilityIdentifierCase.PRESERVE, false, false, false, false, false, false, false, false, false, false);
         register(result, DbTypeEnum.PULSAR, DatabaseCapabilityDialectFamily.NOSQL, DatabaseCapabilityIdentifierQuote.NONE, DatabaseCapabilityIdentifierCase.PRESERVE, false, false, false, false, false, false, false, false, false, false);
         register(result, DbTypeEnum.QDRANT, DatabaseCapabilityDialectFamily.NOSQL, DatabaseCapabilityIdentifierQuote.NONE, DatabaseCapabilityIdentifierCase.PRESERVE, false, false, false, false, false, false, false, false, false, false);
+        register(result, DbTypeEnum.MILVUS, DatabaseCapabilityDialectFamily.NOSQL, DatabaseCapabilityIdentifierQuote.NONE, DatabaseCapabilityIdentifierCase.PRESERVE, false, false, false, false, false, false, false, false, false, false);
+        register(result, DbTypeEnum.WEAVIATE, DatabaseCapabilityDialectFamily.NOSQL, DatabaseCapabilityIdentifierQuote.NONE, DatabaseCapabilityIdentifierCase.PRESERVE, false, false, false, false, false, false, false, false, false, false);
+        register(result, DbTypeEnum.CHROMA, DatabaseCapabilityDialectFamily.NOSQL, DatabaseCapabilityIdentifierQuote.NONE, DatabaseCapabilityIdentifierCase.PRESERVE, false, false, false, false, false, false, false, false, false, false);
 
         // Protocol-compatible aliases reusing existing drivers; none have a live handshake yet,
         // so each follows the most conservative profile of its driver family.

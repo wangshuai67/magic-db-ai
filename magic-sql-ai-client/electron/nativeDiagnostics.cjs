@@ -306,7 +306,7 @@ function buildDefaultFileTargets({ execPath, resourcesPath, systemRoot }) {
   const targets = [
     { label: 'electronExecutable', path: execPath, hash: false },
     { label: 'appAsar', path: path.join(resourcesPath, 'app.asar'), hash: false },
-    { label: 'backendJar', path: path.join(resourcesPath, 'backend', 'app.jar'), hash: false },
+    { label: 'backendClasspathIndex', path: path.join(resourcesPath, 'backend', 'runtime', 'BOOT-INF', 'classpath.idx'), hash: false },
     { label: 'bundledJava', path: path.join(resourcesPath, 'jre', 'bin', 'java.exe'), hash: false },
   ]
   for (const name of PACKAGED_RUNTIME_FILES) targets.push({ label: `install:${name}`, path: path.join(installDir, name), hash: true })

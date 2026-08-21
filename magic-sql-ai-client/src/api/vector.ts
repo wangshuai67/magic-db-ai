@@ -4,7 +4,7 @@ import type { NoSqlResult } from './nosql'
 
 // ==================== 向量数据库（Qdrant，REST 旁路） ====================
 // 后端契约见 docs/vector-db-support/qdrant接入方案-2026-08-19.md：
-// 全部 POST + Result 包装；集合/查询 body 用 { id } 而不是 NoSQL 的 { dataSourceId }。
+// 全部 POST + Result 包装；集合/查询 body 与 NoSQL 一致用 { dataSourceId }（后端 VectorBaseRequest）。
 
 export interface VectorCollection {
   name: string
@@ -25,14 +25,14 @@ export function vectorTestConnection(data: Partial<DataSource>) {
 }
 
 export function vectorCollections(dataSourceId: number) {
-  return request.post<VectorCollection[]>('/vector/collections', { id: dataSourceId })
+  return request.post<VectorCollection[]>('/vector/collections', { dataSourceId })
 }
 
 export function vectorCollectionDetail(dataSourceId: number, collection: string) {
-  return request.post<VectorCollectionDetail>('/vector/collection-detail', { id: dataSourceId, collection })
+  return request.post<VectorCollectionDetail>('/vector/collection-detail', { dataSourceId, collection })
 }
 
 /** query 为"REST 语句"文本：第一行 `METHOD /path`，后续为可选 JSON body */
 export function vectorQuery(dataSourceId: number, query: string) {
-  return request.post<VectorQueryResult>('/vector/query', { id: dataSourceId, query })
+  return request.post<VectorQueryResult>('/vector/query', { dataSourceId, query })
 }

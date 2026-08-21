@@ -124,21 +124,38 @@
       </div>
     </aside>
 
-    <!-- Dock 按钮（可拖动、位置记忆、闲置淡化） -->
-    <button
-      v-if="collapsed"
-      type="button"
+    <!-- 纵向 Dock（可拖动、位置记忆、闲置淡化） -->
+    <div
       class="ai-floating-dock"
       :class="{ dimmed: dimmed && !dragging, dragging }"
       :style="dockStyle"
-      title="AI 入口（点击打开，可拖动）"
+      title="工作台入口（可拖动）"
       @pointerdown="onDockPointerDown"
-      @click="onDockClick"
       @pointerenter="wake"
     >
-      <el-icon :size="20"><ChatDotRound /></el-icon>
-      <span>AI</span>
-    </button>
+      <button
+        type="button"
+        class="ai-dock-button ai-dock-button-ai"
+        :class="{ active: !collapsed }"
+        data-testid="ai-dock-button"
+        title="AI 入口"
+        @click.stop="onDockClick"
+      >
+        <el-icon :size="19"><ChatDotRound /></el-icon>
+        <span>AI</span>
+      </button>
+      <button
+        type="button"
+        class="ai-dock-button ai-dock-button-sql"
+        :class="{ active: sqlFilesActive }"
+        data-testid="sql-files-dock-button"
+        title="SQL 文件"
+        @click.stop="onSqlFilesClick"
+      >
+        <el-icon :size="19"><Document /></el-icon>
+        <span>SQL</span>
+      </button>
+    </div>
 
     <!-- 悬浮球点击后的居中入口弹窗：AI SQL 助手 / AI 问数 -->
     <teleport to="body">
@@ -168,7 +185,7 @@
 <script setup lang="ts">
 import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import { useRouter } from 'vue-router'
-import { ChatDotRound, Close, DataAnalysis, Fold, Expand, Clock, Download, MoreFilled, Plus, TrendCharts } from '@element-plus/icons-vue'
+import { ChatDotRound, Close, DataAnalysis, Document, Fold, Expand, Clock, Download, MoreFilled, Plus, TrendCharts } from '@element-plus/icons-vue'
 import AiSessionList from './AiSessionList.vue'
 import AiChatMain from './AiChatMain.vue'
 import AiContextPanel from './AiContextPanel.vue'
@@ -218,6 +235,7 @@ const props = defineProps<{
   prompt: string
   generating: boolean
   showUsage?: boolean
+  sqlFilesActive?: boolean
   contextPanelCollapsed: boolean
   connection?: { name: string; dbType: string }
   database?: string
@@ -234,6 +252,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   'resize': [event: MouseEvent]
   'toggle': []
+  'toggle-sql-files': []
   'close': []
   'new-session': []
   'load-session': [id: string]
@@ -300,7 +319,8 @@ const router = useRouter()
 const sessionPopoverVisible = ref(false)
 
 // ---- 悬浮 Dock：可拖动 + 位置记忆 + 闲置淡化 ----
-const DOCK_SIZE = 52
+const DOCK_WIDTH = 52
+const DOCK_HEIGHT = 108
 const STORAGE_KEY = 'ai-floating-dock-pos'
 const IDLE_MS = 2000
 const DRAG_THRESHOLD = 4
@@ -330,8 +350,8 @@ function saveDockPos(p: { x: number; y: number }) {
 }
 
 function clampDockPos(x: number, y: number) {
-  const maxX = window.innerWidth - DOCK_SIZE
-  const maxY = window.innerHeight - DOCK_SIZE
+  const maxX = window.innerWidth - DOCK_WIDTH
+  const maxY = window.innerHeight - DOCK_HEIGHT
   return {
     x: Math.max(0, Math.min(x, maxX)),
     y: Math.max(0, Math.min(y, maxY)),
@@ -383,17 +403,28 @@ function onDockPointerUp() {
 function onDockClick() {
   // 拖动产生的位移不触发弹窗
   if (movedDist > DRAG_THRESHOLD) return
+  if (!props.collapsed) {
+    closeDockMenu()
+    emit('toggle')
+    return
+  }
   dockMenuVisible.value = true
 }
 
-// ---- 悬浮球入口弹窗：AI SQL 助手 / AI 问数 ----
+function onSqlFilesClick() {
+  if (movedDist > DRAG_THRESHOLD) return
+  closeDockMenu()
+  emit('toggle-sql-files')
+}
+
+// ---- 悬浮 Dock 入口弹窗：AI SQL 助手 / AI 问数 ----
 const dockMenuVisible = ref(false)
 
 function closeDockMenu() {
   dockMenuVisible.value = false
 }
 
-// 面板经其他途径（编辑器右键命令等）展开时，悬浮球消失，弹窗一并关闭
+// 面板经其他途径（编辑器右键命令等）展开时，关闭仍悬停的入口弹窗
 watch(() => props.collapsed, v => { if (!v) closeDockMenu() })
 watch(() => props.generating, value => { if (value) sessionPopoverVisible.value = false })
 
@@ -484,17 +515,16 @@ function openMetrics() {
   flex-direction: column;
   background: var(--bg-panel, #ffffff);
   box-sizing: border-box;
-  height: min(100%, calc(100vh - 94px));
-  max-height: calc(100vh - 94px);
+  height: 100%;
+  max-height: 100%;
   max-width: calc(100vw - 24px);
   min-height: 0;
   overflow: hidden;
   pointer-events: auto;
-  border: 1px solid var(--border-color, #e5e7eb);
-  border-radius: 8px;
-  box-shadow:
-    0 2px 8px rgba(0, 0, 0, 0.08),
-    0 0 0 1px color-mix(in srgb, var(--accent, #3b82f6) 12%, transparent);
+  border: 0;
+  border-left: 1px solid var(--border-color, #e5e7eb);
+  border-radius: 0;
+  box-shadow: none;
 }
 
 /* 顶部统一标题栏 */
@@ -609,24 +639,19 @@ function openMetrics() {
   position: fixed;
   right: 18px;
   bottom: 18px;
-  width: 52px;
-  height: 52px;
+  z-index: 100;
   display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0;
-  padding: 0;
-  border: 1px solid color-mix(in srgb, var(--accent, #3b82f6) 45%, transparent);
-  border-radius: 50%;
-  background:
-    radial-gradient(circle at 32% 24%, rgba(255, 255, 255, 0.32), transparent 30%),
-    linear-gradient(135deg, var(--accent, #3b82f6), var(--accent-strong, #2563eb));
-  color: #fff;
-  box-shadow:
-    0 14px 32px rgba(15, 23, 42, 0.26),
-    0 0 0 1px rgba(255, 255, 255, 0.18) inset,
-    0 0 28px color-mix(in srgb, var(--accent, #3b82f6) 36%, transparent);
-  cursor: pointer;
+  flex-direction: column;
+  gap: 4px;
+  width: 52px;
+  height: 108px;
+  box-sizing: border-box;
+  padding: 3px;
+  border: 1px solid color-mix(in srgb, var(--accent, #3b82f6) 30%, var(--border-color, #e5e7eb));
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--bg-panel, #fff) 94%, transparent);
+  box-shadow: 0 14px 32px rgba(15, 23, 42, 0.22);
+  cursor: grab;
   pointer-events: auto;
   touch-action: none;
   user-select: none;
@@ -635,7 +660,6 @@ function openMetrics() {
     box-shadow 0.16s ease,
     filter 0.16s ease,
     opacity 0.25s ease;
-  z-index: 100;
 }
 
 .ai-floating-dock.dimmed {
@@ -649,38 +673,55 @@ function openMetrics() {
 
 .ai-floating-dock:hover {
   opacity: 1;
-  transform: translateY(-2px) scale(1.04);
+  transform: translateY(-2px);
   filter: saturate(1.08);
   box-shadow:
-    0 18px 38px rgba(15, 23, 42, 0.3),
-    0 0 0 4px color-mix(in srgb, var(--accent, #3b82f6) 16%, transparent),
-    0 0 34px color-mix(in srgb, var(--accent, #3b82f6) 42%, transparent);
-}
-
-.ai-floating-dock:active {
-  transform: translateY(0) scale(0.98);
+    0 18px 38px rgba(15, 23, 42, 0.26),
+    0 0 0 4px color-mix(in srgb, var(--accent, #3b82f6) 12%, transparent);
 }
 
 .ai-floating-dock.dragging,
-.ai-floating-dock.dragging:hover,
-.ai-floating-dock.dragging:active {
+.ai-floating-dock.dragging:hover {
   transform: none;
   filter: none;
 }
 
-.ai-floating-dock span {
-  position: absolute;
-  right: 7px;
-  bottom: 6px;
-  font-size: 10px;
-  font-weight: 800;
-  line-height: 1;
-  letter-spacing: 0;
-  color: #fff;
-  text-shadow: 0 1px 4px rgba(15, 23, 42, 0.35);
+.ai-dock-button {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-height: 0;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text-muted, #6b7280);
+  cursor: pointer;
 }
 
-/* 悬浮球入口弹窗（teleport 到 body，遮罩 + 居中卡片） */
+.ai-dock-button:hover {
+  border-color: var(--border-color, #e5e7eb);
+  background: var(--bg-hover, #f3f4f6);
+  color: var(--text-primary, #111827);
+}
+
+.ai-dock-button.active {
+  border-color: color-mix(in srgb, var(--accent, #3b82f6) 52%, transparent);
+  background: linear-gradient(135deg, var(--accent, #3b82f6), var(--accent-strong, #2563eb));
+  color: #fff;
+  box-shadow: 0 4px 12px color-mix(in srgb, var(--accent, #3b82f6) 28%, transparent);
+}
+
+.ai-dock-button span {
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+/* 悬浮 Dock 入口弹窗（teleport 到 body，遮罩 + 居中卡片） */
 .ai-dock-modal-mask {
   position: fixed;
   inset: 0;

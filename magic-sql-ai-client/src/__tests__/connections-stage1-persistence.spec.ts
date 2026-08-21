@@ -613,6 +613,8 @@ describe('ConnectionsView 阶段 1 持久化契约', () => {
     await flushPromises()
     await wrapper.find('.import-url-dialog textarea').setValue(rawUrl)
     await flushPromises()
+    // trino 子协议与 Starburst Enterprise 共用，属歧义子协议，必须显式选型才能导入
+    await wrapper.find('.import-url-dialog select').setValue('Trino')
     await findButton(wrapper, '导入并新建连接').trigger('click')
     await flushPromises()
 
@@ -659,6 +661,8 @@ describe('ConnectionsView 阶段 1 持久化契约', () => {
     await importButton().trigger('click')
     await wrapper.find('.import-url-dialog textarea').setValue('jdbc:trino://trino.internal:8080/hive/analytics')
     await flushPromises()
+    // 同上：trino 属歧义子协议，第二次导入也要显式选型
+    await wrapper.find('.import-url-dialog select').setValue('Trino')
     await findButton(wrapper, '填充到表单').trigger('click')
     await findButton(wrapper, '保存').trigger('click')
     await flushPromises()
@@ -712,11 +716,15 @@ describe('ConnectionsView 阶段 1 持久化契约', () => {
     const wrapper = mountView({ initialAction: 'create', actionRequestId: 1 })
     await flushPromises()
 
-    const importCurrentUrl = async (url: string) => {
+    // 歧义子协议（如 clickhouse 与 ByConity 共用）必须显式选型，否则填充按钮不可用
+    const importCurrentUrl = async (url: string, ambiguousChoice?: string) => {
       const importIcon = wrapper.findAll('.conn-dialog button').find(button => button.find('[data-icon="import"]').exists())!
       await importIcon.trigger('click')
       await wrapper.find('.import-url-dialog textarea').setValue(url)
       await flushPromises()
+      if (ambiguousChoice) {
+        await wrapper.find('.import-url-dialog select').setValue(ambiguousChoice)
+      }
       await findButton(wrapper, '填充到表单').trigger('click')
       await flushPromises()
     }
@@ -728,7 +736,7 @@ describe('ConnectionsView 阶段 1 持久化契约', () => {
     expect(warning.exists()).toBe(true)
     expect(warning.attributes('title')).toContain('8.11.3')
 
-    await importCurrentUrl('jdbc:clickhouse://clickhouse.internal:8123/default')
+    await importCurrentUrl('jdbc:clickhouse://clickhouse.internal:8123/default', 'ClickHouse')
     expect(wrapper.find('[data-testid="elasticsearch-version-warning"]').exists()).toBe(false)
 
     const zh = readFileSync(resolve(__dirname, '../i18n/locales/parts/connections.zh-CN.ts'), 'utf-8')

@@ -362,8 +362,7 @@
                   :title="queryMode === 'database' ? '搜索范围：数据库全部数据' : '搜索范围：当前页数据'"
                   aria-label="选择搜索范围"
                 >
-                  <el-icon><Search /></el-icon>
-                  <el-icon class="dropdown-arrow"><ArrowDown /></el-icon>
+                  <el-icon class="result-query-mode-icon"><Search /></el-icon>
                 </el-button>
                 <template #dropdown>
                   <el-dropdown-menu>
@@ -4133,16 +4132,10 @@ defineExpose({
   min-width: 120px;
 }
 .result-query-mode {
-  position: relative;
   flex: 0 0 auto;
-  width: 40px;
 }
-.result-query-mode .dropdown-arrow {
-  position: absolute;
-  right: 2px;
-  bottom: 2px;
-  font-size: 9px;
-  opacity: 0.7;
+.result-query-mode :deep(.result-query-mode-icon) {
+  font-size: 14px;
 }
 .result-query-mode.is-active {
   color: var(--el-color-primary, #409eff);
@@ -4300,8 +4293,7 @@ defineExpose({
     height: 24px;
     border-radius: 6px;
   }
-  .view-switcher-btn,
-  .result-query-mode {
+  .view-switcher-btn {
     width: 36px;
   }
 }

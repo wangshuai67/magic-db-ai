@@ -466,6 +466,7 @@ public class DriverCenterServiceImpl implements DriverCenterService {
         vo.setName(descriptor.getName());
         vo.setDescription(descriptor.getDescription());
         vo.setCategory(descriptor.getCategory());
+        vo.setPrimaryCategory(primaryCategory(descriptor));
         vo.setDriverClass(descriptor.getDriverClass());
         vo.setSampleUrl(descriptor.getSampleUrl());
         vo.setDefaultPort(descriptor.getDefaultPort());
@@ -953,16 +954,60 @@ public class DriverCenterServiceImpl implements DriverCenterService {
     }
 
     private String category(DbTypeEnum dbType) {
-        return switch (dbType) {
-            case H2, SQLITE, DUCKDB -> "embedded";
-            case HIVE, CLICKHOUSE, DORIS, STARROCKS, PRESTO, APACHE_KYLIN, REDSHIFT, BIGQUERY, GBASE8A,
-                    CLOUDBERRY, SELECTDB, TRINO, SPARK, SNOWFLAKE,
-                    VERTICA, EXASOL, TERADATA -> "analytic";
-            case ELASTICSEARCH, MONGODB, MONGODB_NATIVE, REDIS, KAFKA, MANTICORE -> "nosql";
-            case TDENGINE, IOTDB, KWDB, QUESTDB -> "timeseries";
-            case NEO4J, ORIENTDB -> "graph";
+        return switch (primaryCategory(dbType)) {
+            case "analytics" -> "analytic";
+            case "embedded" -> "embedded";
+            case "timeseries" -> "timeseries";
+            case "document-search", "other" -> "nosql";
+            case "mq" -> "mq";
+            case "graph" -> "graph";
+            case "vector" -> "vector";
             default -> "sql";
         };
+    }
+
+    private String primaryCategory(DriverDescriptor descriptor) {
+        DbTypeEnum dbType = findDbType(descriptor == null ? null : descriptor.getDriverKey());
+        if (dbType != null) return primaryCategory(dbType);
+        return switch (defaultString(descriptor == null ? null : descriptor.getCategory(), "other").toLowerCase(Locale.ROOT)) {
+            case "sql" -> "relational";
+            case "analytic" -> "analytics";
+            case "embedded" -> "embedded";
+            case "timeseries" -> "timeseries";
+            case "nosql" -> "document-search";
+            case "mq" -> "mq";
+            case "graph" -> "graph";
+            case "vector" -> "vector";
+            default -> "other";
+        };
+    }
+
+    private String primaryCategory(DbTypeEnum dbType) {
+        return switch (dbType) {
+            case H2, SQLITE, DUCKDB, ACCESS -> "embedded";
+            case GREENPLUM, HIVE, CLICKHOUSE, DORIS, STARROCKS, PRESTO, APACHE_KYLIN,
+                    REDSHIFT, BIGQUERY, GBASE8A, CLOUDBERRY, SELECTDB, TRINO, SPARK,
+                    SNOWFLAKE, SINGLESTORE, SAP_HANA, VERTICA, EXASOL, TERADATA, DATABEND,
+                    DATABRICKS, ATHENA, RISINGWAVE, MATERIALIZE, CRATEDB, MATRIXONE,
+                    AZURE_SYNAPSE, KYUUBI, STARBURST, BYCONITY -> "analytics";
+            case ELASTICSEARCH, MONGODB, MONGODB_NATIVE, MANTICORE, CASSANDRA, SCYLLADB -> "document-search";
+            case TDENGINE, IOTDB, KWDB, QUESTDB, TIMESCALEDB, GREPTIMEDB -> "timeseries";
+            case KAFKA, RABBITMQ, ROCKETMQ, PULSAR -> "mq";
+            case NEO4J, ORIENTDB -> "graph";
+            case QDRANT, MILVUS, WEAVIATE, CHROMA -> "vector";
+            case REDIS, ZOOKEEPER -> "other";
+            default -> "relational";
+        };
+    }
+
+    private DbTypeEnum findDbType(String driverKey) {
+        if (driverKey == null || driverKey.isBlank()) return null;
+        String normalized = driverKey.trim().replace('-', '_').toUpperCase(Locale.ROOT);
+        try {
+            return DbTypeEnum.valueOf(normalized);
+        } catch (IllegalArgumentException ignored) {
+            return null;
+        }
     }
 
     private boolean promoted(DbTypeEnum dbType) {
@@ -1011,6 +1056,10 @@ public class DriverCenterServiceImpl implements DriverCenterService {
             case MANTICORE -> 9306;
             case NEO4J -> 7687;
             case ORIENTDB -> 2424;
+            case QDRANT -> 6333;
+            case MILVUS -> 19530;
+            case WEAVIATE -> 8080;
+            case CHROMA -> 8000;
             default -> null;
         };
     }

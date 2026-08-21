@@ -378,6 +378,7 @@
     "internalTermExemptPaths": [
       "scripts/public-snapshot-manifest.json",
       "scripts/verify-public-snapshot.mjs",
+      "magic-sql-ai-client/src/assets/icons/database/NOTICE.md",
       "magic-sql-ai-server/src/main/resources/driver-registry/driver-registry-v1.json"
     ],
     "reviewedExampleWindowsPaths": [
@@ -407,6 +408,41 @@
             "path": "docker-compose.test.yml",
             "codes": ["secret-assignment"],
             "reason": "Throwaway credentials for localhost-only test containers; no real system accepts them"
+      },
+      {
+            "path": "magic-sql-ai-client/src/utils/__tests__/localSqlFiles.spec.ts",
+            "codes": ["windows-absolute-path"],
+            "reason": "Synthetic cross-platform SQL file paths asserting Electron filesystem bridge behavior; no developer or machine path"
+      },
+      {
+            "path": "magic-sql-ai-client/src/__tests__/connections-database-selector.spec.ts",
+            "codes": ["secret-assignment"],
+            "reason": "Synthetic Kafka and Pulsar passwords asserting authentication-mode transitions clear or retain form state"
+      },
+      {
+            "path": "magic-sql-ai-client/src/__tests__/electron/backend-launch.spec.ts",
+            "codes": ["windows-absolute-path"],
+            "reason": "Synthetic Windows classpath fixtures asserting JDK argument-file escaping"
+      },
+      {
+            "path": "magic-sql-ai-client/src/__tests__/stores/tabs.spec.ts",
+            "codes": ["windows-absolute-path"],
+            "reason": "Synthetic SQL file paths asserting tab identity and restoration behavior"
+      },
+      {
+            "path": "magic-sql-ai-client/src/__tests__/workbench/saved-queries-panel.spec.ts",
+            "codes": ["windows-absolute-path"],
+            "reason": "Synthetic SQL file paths asserting saved-query panel rendering and actions"
+      },
+      {
+            "path": "magic-sql-ai-client/src/__tests__/workbench/sql-file-preview-dialog.spec.ts",
+            "codes": ["windows-absolute-path"],
+            "reason": "Synthetic SQL file paths asserting preview dialog behavior"
+      },
+      {
+            "path": "magic-sql-ai-client/src/__tests__/workbench/tree-context-menu.spec.ts",
+            "codes": ["windows-absolute-path"],
+            "reason": "Synthetic SQL file paths asserting workbench tree context-menu actions"
       },
       {
             "path": "magic-sql-ai-client/e2e/tests/08-settings.spec.ts",

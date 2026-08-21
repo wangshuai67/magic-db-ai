@@ -1,6 +1,6 @@
 <template>
   <div class="page">
-    <section class="body" :class="{ 'ai-expanded': !aiPanelCollapsed }" :style="bodyStyle">
+    <section class="body" :class="{ 'ai-expanded': !aiPanelCollapsed || sqlFilesPanelVisible }" :style="bodyStyle">
       <aside class="left-panel card">
         <div class="nav-head">
           <span class="nav-title">{{ translateOr('workbench.navTitle', '我的连接') }}</span>
@@ -144,6 +144,7 @@
           <!-- Tab 栏 — 所有 mode 共享，提到最外层 -->
           <div class="wb-tab-bar">
             <el-tabs
+              class="wb-tabs-strip"
               :model-value="tabStore.activeTabId"
               type="card"
               closable
@@ -168,6 +169,14 @@
                 </template>
               </el-tab-pane>
             </el-tabs>
+            <TabSwitcherPopover
+              :tabs="tabStore.tabs"
+              :recent-tab-ids="tabStore.recentTabIds"
+              :active-tab-id="tabStore.activeTabId"
+              :connection-names="tabSwitcherConnectionNames"
+              @select="handleEditorTabChange"
+              @close="handleEditorTabRemove"
+            />
             <!-- Tab 右键菜单 -->
             <Teleport to="body">
               <div v-if="tabCtxMenu.visible" class="tab-context-menu" :style="{ left: tabCtxMenu.x + 'px', top: tabCtxMenu.y + 'px' }" @pointerdown.stop @mousedown.stop @click="hideTabContextMenu">
@@ -182,6 +191,7 @@
             </Teleport>
           </div>
 
+          <div class="wb-workspace-row">
           <!-- Tab 内容区 — 根据 mode 条件渲染 -->
           <div
             class="wb-tab-content"
@@ -253,14 +263,6 @@
                       <div class="wb-tt-kbd">{{ shortcutStore.bindingLabel(shortcutStore.getBinding('sql.runAllF5')) }} · {{ shortcutStore.bindingLabel(shortcutStore.getBinding('sql.runAll')) }}</div>
                     </template>
                     <el-button class="sql-action-btn sql-ico-run-all" :disabled="wb.running" @click="runFromEditor('all')"><DIcon name="run" :size="14" /><span>{{ editorToolbarText.runAllText }}</span></el-button>
-                  </el-tooltip>
-                  <el-tooltip v-if="!isNoSqlEditorContext" placement="top">
-                    <template #content>
-                      <div class="wb-tt-title">{{ translateOr('workbench.runInNewResultTab', '在新结果标签执行') }}</div>
-                      <div class="wb-tt-sub">{{ translateOr('workbench.runInNewResultTabSub', '保留当前结果，把本次执行放到新的结果标签') }}</div>
-                      <div class="wb-tt-kbd">{{ shortcutStore.bindingLabel(shortcutStore.getBinding('sql.runInNewResultTab')) }}</div>
-                    </template>
-                    <el-button link native-type="button" class="sql-ico-btn sql-ico-run-new-tab" :disabled="wb.running" @click="runFromEditorInNewResultTab('all')"><DIcon name="page_data_grid" :size="15" /></el-button>
                   </el-tooltip>
                   <el-tooltip placement="top">
                     <template #content>
@@ -559,10 +561,34 @@
               <VectorBrowserTab v-if="tab.mode === 'vector'" v-show="activeEditorTabMode === 'vector' && tabStore.activeTabId === tab.id" :tab-id="tab.id" />
             </template>
           </div>
+          </div>
         </div>
       </main>
 
+      <SavedQueriesPanel
+        class="workbench-right-panel"
+        :visible="sqlFilesPanelVisible"
+        :width="sqlFilesPanelWidth"
+        :queries="savedQueriesCache"
+        :connections="connections"
+        :local-roots="localSqlRoots"
+        @resize="startResize('sqlFiles', $event)"
+        @close="toggleSqlFilesPanel"
+        @new-query="handleEditorTabAdd"
+        @add-local-root="addLocalSqlRoot"
+        @refresh-all="refreshAllSqlFiles"
+        @refresh-local-root="refreshLocalSqlRoot"
+        @remove-local-root="removeLocalSqlRoot"
+        @preview-saved-query="previewSavedQuery"
+        @open-saved-query="openSavedQueryFromPanel"
+        @preview-local-file="previewLocalSqlFile"
+        @open-local-file="openLocalSqlFile"
+        @rename-saved-query="renameSavedQueryFromPanel"
+        @delete-saved-query="deleteSavedQueryFromPanel"
+      />
+
       <AiUnifiedPanel
+        class="workbench-right-panel"
         :collapsed="aiPanelCollapsed"
         :width="aiPanelWidth"
         :sessions="aiSessions"
@@ -572,6 +598,7 @@
         :prompt="aiPrompt"
         :generating="aiGenerating"
         :show-usage="ui.aiShowCost"
+        :sql-files-active="sqlFilesPanelVisible"
         :context-panel-collapsed="contextPanelCollapsed"
         :connection="activeConnObj || undefined"
         :database="selectedWorkbenchDb"
@@ -585,6 +612,7 @@
         @cancel-run="cancelAgentRunFromPanel"
         @resize="startResize('ai', $event)"
         @toggle="toggleAiPanel"
+        @toggle-sql-files="toggleSqlFilesPanel"
         @close="toggleAiPanel"
         @new-session="handleNewAiSession"
         @load-session="handleLoadAiSession"
@@ -604,6 +632,18 @@
         @import-result="aiImportResultContext"
       />
     </section>
+    <SqlFilePreviewDialog
+      v-model:visible="sqlFilePreview.visible"
+      :title="sqlFilePreview.title"
+      :content="sqlFilePreview.content"
+      :source="sqlFilePreview.source"
+      :size="sqlFilePreview.size"
+      :mtime-ms="sqlFilePreview.mtimeMs"
+      :truncated="sqlFilePreview.truncated"
+      :loading="sqlFilePreview.loading"
+      :error="sqlFilePreview.error"
+      @open-in-editor="openPreviewInEditor"
+    />
     <ImportWizard
       v-model:visible="importWizardVisible"
       :connection-id="importConnectionId"
@@ -1029,6 +1069,9 @@ import {
   type AiSqlBlock
 } from '../lib/ai/aiResponse'
 import AiUnifiedPanel from '../components/workbench/AiUnifiedPanel.vue'
+import SavedQueriesPanel from '../components/workbench/SavedQueriesPanel.vue'
+import SqlFilePreviewDialog from '../components/workbench/SqlFilePreviewDialog.vue'
+import TabSwitcherPopover from '../components/workbench/TabSwitcherPopover.vue'
 import OutputPanel from '../components/workbench/OutputPanel.vue'
 import CellValueViewer from '../components/workbench/CellValueViewer.vue'
 import ImportWizard from '../components/workbench/ImportWizard.vue'
@@ -1065,7 +1108,9 @@ import {
   isEditableSelect as isEditableSelectSql
 } from '../utils/workbench/editableSelect'
 import { useResultTotalCount } from '../composables/useResultTotalCount'
+import { useGlobalShortcut } from '../composables/useGlobalShortcut'
 import { getTableDetail, getTables, exportDatabaseDdl, getSchemaHint, createDatabase, renameObject, evictMetadataCache, getSchemaContextForSql, getPackageMembers, getTriggerTable, getDatabaseVersion } from '../api/metadata'
+import { getMySqlPartitions } from '../api/mysqlPartitions'
 import {
   mongoExecute, redisExecute,
   type NoSqlResult
@@ -1093,6 +1138,17 @@ import { scopeNodeToExecutionContext } from '../utils/aiContextScope'
 import { generateSql, generateSqlStream, explainSqlStream, fixSql, optimizeSql, designTable, executeWithSnapshot } from '../api/ai'
 import type { AiFixResult, OptimizeSqlResult, DesignTableResult } from '../api/ai'
 import { listSavedQueries, createSavedQuery, updateSavedQuery, deleteSavedQuery } from '../api/saved-queries'
+import {
+  persistLocalSqlRoots,
+  readLocalSqlForOpen,
+  readLocalSqlPreview,
+  restoreLocalSqlRoots,
+  scanLocalSqlRoot,
+  selectLocalSqlDirectory,
+  writeLocalSqlFile,
+  type LocalSqlEntry,
+  type LocalSqlRoot,
+} from '../utils/localSqlFiles'
 import {
   formatDdlFileSize,
   formatSqlLiteral,
@@ -1147,6 +1203,8 @@ import KafkaConsumerGroupTab from '../modules/kafka/KafkaConsumerGroupTab.vue'
 import VectorBrowserTab from '../modules/vector/VectorBrowserTab.vue'
 import { isVectorDbType, loadVectorConnectionNode } from '../composables/useWorkbenchVectorTree'
 import { formatDimensionBadge } from '../modules/vector/requestTemplates'
+import { buildMySqlPartitionSelectSql } from '../utils/workbench/mysqlPartitionQuery'
+import type { MySqlPartition } from '../types/mysqlPartition'
 import {
   isKafkaDbType,
   loadKafkaChildNode,
@@ -1220,6 +1278,10 @@ export interface NavNode {
   metaKey?: SchemaMetaKey
   parentTableKey?: string
   parentDbName?: string
+  /** MySQL 分区树节点：子分区查询时仍使用所属父分区名 */
+  partitionName?: string
+  subpartitionName?: string
+  parentPartitionName?: string
   objectKind?: ObjectKind
   /** 强类型对象元数据（程序过程 / 函数 / 程序包节点携带） */
   objectInfo?: DbObjectInfo
@@ -1255,6 +1317,166 @@ type WorkbenchConn = {
 }
 
 const savedQueriesCache = ref<SavedQuery[]>([])
+const localSqlRoots = ref<LocalSqlRoot[]>([])
+const sqlFilePreview = ref<{
+  visible: boolean
+  title: string
+  content: string
+  source?: string
+  size?: number
+  mtimeMs?: number
+  truncated?: boolean
+  loading: boolean
+  error?: string
+  target?: { kind: 'saved'; query: SavedQuery } | { kind: 'local'; root: LocalSqlRoot; entry: LocalSqlEntry }
+}>({ visible: false, title: '', content: '', loading: false })
+
+async function restoreLocalSqlDirectories() {
+  localSqlRoots.value = await restoreLocalSqlRoots()
+}
+
+async function addLocalSqlRoot() {
+  const selected = await selectLocalSqlDirectory()
+  if (!selected.success) {
+    ElMessage.warning(selected.error || translateOr('workbench.sqlFilesUnsupported', '本地目录仅在桌面版中可用'))
+    return
+  }
+  if (selected.canceled || !selected.rootPath) return
+  const existing = localSqlRoots.value.find(root => root.rootPath === selected.rootPath)
+  if (existing) {
+    await refreshLocalSqlRoot(existing)
+    return
+  }
+  const root: LocalSqlRoot = {
+    rootPath: selected.rootPath,
+    name: selected.name || selected.rootPath,
+    entries: [],
+  }
+  localSqlRoots.value.push(root)
+  persistLocalSqlRoots(localSqlRoots.value)
+  await refreshLocalSqlRoot(root)
+}
+
+async function refreshLocalSqlRoot(root: LocalSqlRoot) {
+  const index = localSqlRoots.value.findIndex(item => item.rootPath === root.rootPath)
+  if (index < 0) return
+  localSqlRoots.value[index] = { ...localSqlRoots.value[index], loading: true, error: undefined }
+  const scanned = await scanLocalSqlRoot(root.rootPath, root.name)
+  localSqlRoots.value[index] = { ...scanned, loading: false }
+  persistLocalSqlRoots(localSqlRoots.value)
+}
+
+async function refreshAllSqlFiles() {
+  await Promise.all([
+    fetchSavedQueries(),
+    ...localSqlRoots.value.map(root => refreshLocalSqlRoot(root)),
+  ])
+}
+
+function removeLocalSqlRoot(root: LocalSqlRoot) {
+  localSqlRoots.value = localSqlRoots.value.filter(item => item.rootPath !== root.rootPath)
+  persistLocalSqlRoots(localSqlRoots.value)
+}
+
+function previewSavedQuery(query: SavedQuery) {
+  const connectionName = connections.value.find(connection => connection.id === query.connectionId)?.name
+  sqlFilePreview.value = {
+    visible: true,
+    title: query.name,
+    content: query.sql,
+    source: [connectionName, query.database, query.schemaName].filter(Boolean).join(' / '),
+    loading: false,
+    target: { kind: 'saved', query },
+  }
+}
+
+async function previewLocalSqlFile(root: LocalSqlRoot, entry: LocalSqlEntry) {
+  sqlFilePreview.value = {
+    visible: true,
+    title: entry.name,
+    content: '',
+    source: localSqlFullPath(root.rootPath, entry.relativePath),
+    size: entry.size,
+    mtimeMs: entry.mtimeMs,
+    loading: true,
+    target: { kind: 'local', root, entry },
+  }
+  const result = await readLocalSqlPreview(root.rootPath, entry.relativePath)
+  if (!sqlFilePreview.value.visible || sqlFilePreview.value.target?.kind !== 'local' ||
+      sqlFilePreview.value.target.root.rootPath !== root.rootPath ||
+      sqlFilePreview.value.target.entry.relativePath !== entry.relativePath) return
+  sqlFilePreview.value = {
+    ...sqlFilePreview.value,
+    content: result.content || '',
+    size: result.size ?? entry.size,
+    mtimeMs: result.mtimeMs ?? entry.mtimeMs,
+    truncated: result.truncated,
+    loading: false,
+    error: result.success ? undefined : (result.error || 'Failed to read SQL file'),
+  }
+}
+
+function openPreviewInEditor() {
+  const target = sqlFilePreview.value.target
+  if (!target) return
+  sqlFilePreview.value.visible = false
+  if (target.kind === 'saved') openSavedQueryFromPanel(target.query)
+  else void openLocalSqlFile(target.root, target.entry)
+}
+
+async function openLocalSqlFile(root: LocalSqlRoot, entry: LocalSqlEntry) {
+  if (entry.kind !== 'file') return
+  const existingTab = tabStore.tabs.find(tab =>
+    tab.localSqlRootPath === root.rootPath && tab.localSqlRelativePath === entry.relativePath
+  )
+  if (existingTab) {
+    tabStore.switchTab(existingTab.id)
+    syncEditorToActiveTab()
+    return
+  }
+
+  const result = await readLocalSqlForOpen(root.rootPath, entry.relativePath)
+  if (!result.success) {
+    ElMessage.error(`${translateOr('workbench.sqlFilesOpenFailed', '打开本地 SQL 文件失败')}：${result.error || ''}`)
+    return
+  }
+  if (result.truncated) {
+    ElMessage.error(translateOr('workbench.sqlFilesTooLarge', '文件超过 64 MiB，无法在 SQL 窗口中完整打开'))
+    return
+  }
+  const current = tabStore.activeTab
+  const tab = tabStore.createTab({
+    mode: 'query',
+    title: localSqlTabTitle(entry),
+    sql: result.content || '',
+    connectionId: current?.connectionId ?? null,
+    database: current?.database || '',
+    schemaName: current?.schemaName,
+    localSqlRootPath: root.rootPath,
+    localSqlRelativePath: entry.relativePath,
+  })
+  tabStore.markTabSaved(tab.id)
+  syncEditorToActiveTab()
+}
+
+function localSqlTabTitle(entry: LocalSqlEntry): string {
+  let duplicateCount = 0
+  const count = (entries: LocalSqlEntry[]) => {
+    for (const item of entries) {
+      if (item.kind === 'file' && item.name === entry.name) duplicateCount += 1
+      if (item.kind === 'directory') count(item.children || [])
+    }
+  }
+  localSqlRoots.value.forEach(root => count(root.entries))
+  if (duplicateCount < 2) return entry.name
+  const segments = entry.relativePath.split('/')
+  return segments.length > 1 ? `${segments[segments.length - 2]}/${entry.name}` : entry.name
+}
+
+function localSqlFullPath(rootPath: string, relativePath: string): string {
+  const separator = rootPath.includes('\\') ? '\\' : '/'
+  return `${rootPath.replace(/[\\/]+$/, '')}${separator}${relativePath.replace(/[\\/]+/g, separator)}`
+}
 
 async function fetchSavedQueries() {
   try {
@@ -2020,6 +2242,7 @@ function readAiPanelCollapsed(): boolean {
   return v === 'true'
 }
 const aiPanelCollapsed = ref(readAiPanelCollapsed())
+const sqlFilesPanelVisible = ref(false)
 watch(aiPanelCollapsed, v => localStorage.setItem('workbench.aiPanelCollapsed', String(v)))
 
 function readOutputPanelCollapsed(): boolean {
@@ -2042,13 +2265,19 @@ function readStoredNumber(key: string, fallback: number, min: number, max: numbe
 const leftPaneWidth = ref(readStoredNumber('workbench.leftPaneWidth', 208, 170, 340))
 const editorPaneHeight = ref(readStoredNumber('workbench.editorPaneHeight', 210, 130, 2000))
 const aiPanelWidth = ref(readStoredNumber('workbench.aiPanelWidth', 520, 320, 720))
+const sqlFilesPanelWidth = ref(readStoredNumber('workbench.sqlFilesPanelWidth', 360, 280, 560))
 
 watch(leftPaneWidth, v => localStorage.setItem('workbench.leftPaneWidth', String(v)))
 watch(editorPaneHeight, v => localStorage.setItem('workbench.editorPaneHeight', String(v)))
 watch(aiPanelWidth, v => localStorage.setItem('workbench.aiPanelWidth', String(v)))
+watch(sqlFilesPanelWidth, v => localStorage.setItem('workbench.sqlFilesPanelWidth', String(v)))
 const bodyStyle = computed(() => ({
   '--left-pane-width': `${leftPaneWidth.value}px`,
-  '--ai-shell-width': aiPanelCollapsed.value ? '0px' : `${aiPanelWidth.value}px`
+  '--ai-shell-width': sqlFilesPanelVisible.value
+    ? `${sqlFilesPanelWidth.value}px`
+    : !aiPanelCollapsed.value
+      ? `${aiPanelWidth.value}px`
+      : '0px'
 }))
 function getEditorMaxHeight(): number {
   const host = sqlStackEl.value
@@ -2063,7 +2292,7 @@ const sqlStackStyle = computed(() => ({
   '--editor-pane-height': `${Math.min(getEditorMaxHeight(), Math.max(130, editorPaneHeight.value))}px`
 }))
 
-type ResizeKind = 'left' | 'editor' | 'ai'
+type ResizeKind = 'left' | 'editor' | 'ai' | 'sqlFiles'
 let stopResizing: (() => void) | null = null
 
 function startResize(kind: ResizeKind, event: MouseEvent) {
@@ -2074,6 +2303,7 @@ function startResize(kind: ResizeKind, event: MouseEvent) {
   const baseLeft = leftPaneWidth.value
   const baseEditor = editorPaneHeight.value
   const baseAi = aiPanelWidth.value
+  const baseSqlFiles = sqlFilesPanelWidth.value
 
   const onMove = (e: MouseEvent) => {
     if (kind === 'left') {
@@ -2082,6 +2312,8 @@ function startResize(kind: ResizeKind, event: MouseEvent) {
       editorPaneHeight.value = Math.min(getEditorMaxHeight(), Math.max(130, baseEditor + (e.clientY - startY)))
     } else if (kind === 'ai') {
       aiPanelWidth.value = Math.min(720, Math.max(320, baseAi - (e.clientX - startX)))
+    } else if (kind === 'sqlFiles') {
+      sqlFilesPanelWidth.value = Math.min(560, Math.max(280, baseSqlFiles - (e.clientX - startX)))
     }
     layoutSqlEditor()
   }
@@ -2099,7 +2331,21 @@ function startResize(kind: ResizeKind, event: MouseEvent) {
 }
 
 function toggleAiPanel() {
-  aiPanelCollapsed.value = !aiPanelCollapsed.value
+  if (!aiPanelCollapsed.value) {
+    aiPanelCollapsed.value = true
+    return
+  }
+  sqlFilesPanelVisible.value = false
+  aiPanelCollapsed.value = false
+}
+
+function toggleSqlFilesPanel() {
+  if (sqlFilesPanelVisible.value) {
+    sqlFilesPanelVisible.value = false
+    return
+  }
+  aiPanelCollapsed.value = true
+  sqlFilesPanelVisible.value = true
 }
 
 function toggleOutputPanel() {
@@ -2132,6 +2378,9 @@ const connections = computed(() => {
       environment: x.environment
     }))
 })
+const tabSwitcherConnectionNames = computed(() => Object.fromEntries(
+  connections.value.map(connection => [String(connection.id), connection.name])
+))
 const selectedConn = computed({
   get: () => tabStore.activeTab?.connectionId ?? 1,
   set: (v: number) => {
@@ -2660,6 +2909,9 @@ const MODE_LABELS: Record<string, string> = {
   meta: '结构信息', ddl: 'DDL', designer: '表设计器', redis: 'Redis', redisTool: 'Redis', vector: '向量浏览'
 }
 function tabTooltip(tab: any): string {
+  if (tab.localSqlRootPath && tab.localSqlRelativePath) {
+    return localSqlFullPath(tab.localSqlRootPath, tab.localSqlRelativePath)
+  }
   const mode = tabDisplayMode(tab)
   const parts = [mode === 'kafka' ? 'Kafka' : (MODE_LABELS[mode] || mode)]
   if (tab.connectionId) {
@@ -3957,8 +4209,7 @@ function freezeAiErrorSummary(): string {
   if (resultState.value.code) return String(resultState.value.code)
   const failedMessage = [...(tabStore.activeTab?.executionMessages || [])].reverse().find(item => !item.success)
   if (failedMessage?.message) return String(failedMessage.message)
-  const activeRun = tabStore.activeTab?.resultRuns?.find(run => run.id === tabStore.activeTab?.activeResultRunId)
-  return activeRun?.error ? String(activeRun.error) : ''
+  return tabStore.activeTab?.lastExecution?.error ? String(tabStore.activeTab.lastExecution.error) : ''
 }
 
 function freezeAiSelectedObject(database: string, schemaName: string): string {
@@ -4653,8 +4904,7 @@ async function convertAiCommentToSql(prompt: string, _mode: RunMode = 'current')
 async function onMetaTabExecuteDdl(ddl: string) {
   if (!ddl.trim()) return
   // Create a new query tab and execute the DDL
-  const newTab = tabStore.createTab({ mode: 'query' })
-  tabStore.activeTabId = newTab.id
+  tabStore.createTab({ mode: 'query' })
   await nextTick()
   // Set the SQL in the editor and run it
   if (sqlEditor) {
@@ -4666,6 +4916,7 @@ async function onMetaTabExecuteDdl(ddl: string) {
 
 async function openAiPanelWithCommand(command: string, autoSend = false) {
   // Expand AI panel
+  sqlFilesPanelVisible.value = false
   aiPanelCollapsed.value = false
 
   // Auto-attach current SQL to context
@@ -5959,30 +6210,57 @@ function refreshQueriesFolder(connId: number, dbName: string, schemaName?: strin
   if (queryFolderNode.expanded) queryFolderNode.expand()
 }
 
-async function saveQueryToTree(tab: { id: string; title: string; sql: string; connectionId: number | null; database: string; schemaName?: string }) {
+async function saveQueryToTree(tab: { id: string; title: string; sql: string; connectionId: number | null; database: string; schemaName?: string; savedQueryId?: number }): Promise<number | null> {
   if (!tab.connectionId || !tab.database || !tab.sql.trim()) return null
   const name = normalizeSavedQueryName(tab.title)
-  const existing = savedQueriesCache.value.find(q =>
-    q.connectionId === tab.connectionId &&
-    q.database === tab.database &&
-    (q.schemaName || '') === (tab.schemaName || '') &&
-    q.name === name
-  )
-  try {
-    if (existing) {
-      await updateSavedQuery(existing.id, { sqlContent: tab.sql })
-    } else {
-      await createSavedQuery({
-        name,
-        sqlContent: tab.sql,
-        dataSourceId: tab.connectionId,
-        databaseName: tab.database,
-        schemaName: tab.schemaName,
-      })
-    }
-    await fetchSavedQueries()
-    refreshQueriesFolder(tab.connectionId!, tab.database, tab.schemaName)
-  } catch { /* 静默 */ }
+  let savedQueryId = tab.savedQueryId
+  if (savedQueryId == null) {
+    savedQueryId = savedQueriesCache.value.find(q =>
+      q.connectionId === tab.connectionId &&
+      q.database === tab.database &&
+      (q.schemaName || '') === (tab.schemaName || '') &&
+      q.name === name
+    )?.id
+  }
+  if (savedQueryId != null) {
+    await updateSavedQuery(savedQueryId, { name, sqlContent: tab.sql })
+  } else {
+    const created = await createSavedQuery({
+      name,
+      sqlContent: tab.sql,
+      dataSourceId: tab.connectionId,
+      databaseName: tab.database,
+      schemaName: tab.schemaName,
+    })
+    const createdId = Number((created as any)?.data?.id ?? (created as any)?.id)
+    if (!Number.isFinite(createdId)) return null
+    savedQueryId = createdId
+  }
+  tabStore.setSavedQueryId(tab.id, savedQueryId)
+  await fetchSavedQueries()
+  refreshQueriesFolder(tab.connectionId, tab.database, tab.schemaName)
+  return savedQueryId
+}
+
+function savedQueryPanelNode(query: SavedQuery): NavNode {
+  return {
+    id: `query-panel-${query.id}`,
+    name: query.name,
+    nodeKind: 'dbObject',
+    connId: query.connectionId,
+    dbType: connections.value.find(connection => connection.id === query.connectionId)?.dbType,
+    objectKind: 'query',
+    dbName: query.database,
+    schemaName: query.schemaName,
+    queryId: String(query.id),
+    querySql: query.sql,
+    queryUpdatedAt: query.updatedAt,
+    isLeaf: true,
+  }
+}
+
+function openSavedQueryFromPanel(query: SavedQuery) {
+  openSavedQueryNode(savedQueryPanelNode(query))
 }
 
 function openSavedQueryNode(data: NavNode) {
@@ -6000,17 +6278,24 @@ function openSavedQueryNode(data: NavNode) {
     return
   }
   const title = query?.name ?? data.name
-  const existingTab = tabStore.tabs.find(t =>
+  const queryId = Number(query?.id ?? data.queryId)
+  const savedQueryId = Number.isFinite(queryId) ? queryId : undefined
+  const boundTab = savedQueryId == null ? undefined : tabStore.tabs.find(t =>
+    (t.mode === 'query' || t.mode === 'script') && t.savedQueryId === savedQueryId
+  )
+  const existingTab = boundTab ?? tabStore.tabs.find(t =>
     (t.mode === 'query' || t.mode === 'script') &&
+    t.savedQueryId == null &&
     t.title === title &&
     t.connectionId === data.connId &&
     t.database === data.dbName &&
     (t.schemaName || '') === (data.schemaName || '')
   )
   if (existingTab) {
+    if (existingTab.savedQueryId == null && savedQueryId != null) {
+      tabStore.setSavedQueryId(existingTab.id, savedQueryId)
+    }
     tabStore.switchTab(existingTab.id)
-    tabStore.updateTabSql(existingTab.id, sql)
-    tabStore.markTabSaved(existingTab.id)
     syncEditorToActiveTab()
     return
   }
@@ -6019,6 +6304,7 @@ function openSavedQueryNode(data: NavNode) {
     connectionId: data.connId,
     database: data.dbName || '',
     schemaName: data.schemaName,
+    savedQueryId,
     title,
     sql,
   })
@@ -6053,7 +6339,10 @@ async function renameSavedQueryNode(data: NavNode, newName: string): Promise<boo
     await fetchSavedQueries()
     refreshQueriesFolder(target.connectionId, target.database, target.schemaName)
     const existingTab = tabStore.tabs.find(t =>
+      (t.mode === 'query' || t.mode === 'script') && t.savedQueryId === target.id
+    ) ?? tabStore.tabs.find(t =>
       (t.mode === 'query' || t.mode === 'script') &&
+      t.savedQueryId == null &&
       t.title === target.name &&
       t.connectionId === target.connectionId &&
       t.database === target.database &&
@@ -6074,11 +6363,49 @@ async function deleteSavedQueryNode(data: NavNode) {
   if (!target) return
   try {
     await deleteSavedQuery(target.id)
+    for (const tab of tabStore.tabs) {
+      if (tab.savedQueryId === target.id) tabStore.setSavedQueryId(tab.id, undefined)
+    }
     await fetchSavedQueries()
     refreshQueriesFolder(target.connectionId, target.database, target.schemaName)
     ElMessage.success('已删除查询')
   } catch {
     ElMessage.error('删除失败')
+  }
+}
+
+async function renameSavedQueryFromPanel(query: SavedQuery) {
+  const oldName = query.name
+  try {
+    const { value } = await ElMessageBox.prompt(
+      `将查询 "${oldName}" 重命名为：`,
+      '重命名查询',
+      {
+        confirmButtonText: '确认',
+        cancelButtonText: '取消',
+        inputValue: oldName,
+        inputValidator: (name) => {
+          if (!name || !name.trim()) return '名称不能为空'
+          if (name.trim() === oldName) return '新名称不能与旧名称相同'
+          return true
+        },
+      },
+    )
+    const ok = await renameSavedQueryNode(savedQueryPanelNode(query), value)
+    if (ok) ElMessage.success(`已重命名为：${value.trim()}`)
+  } catch { /* cancelled */ }
+}
+
+async function deleteSavedQueryFromPanel(query: SavedQuery) {
+  try {
+    await ElMessageBox.confirm(
+      `确定要删除查询 "${query.name}" 吗？`,
+      '删除查询',
+      { confirmButtonText: '删除', cancelButtonText: '取消', type: 'warning' },
+    )
+    await deleteSavedQueryNode(savedQueryPanelNode(query))
+  } catch (error: any) {
+    if (error !== 'cancel') ElMessage.error(error?.message || '删除失败')
   }
 }
 
@@ -6097,7 +6424,12 @@ function buildTableNodes(idPrefix: string, connId: number, dbName: string, table
       tableKey: tbl,
       dbName,
       schemaName,
-      children: (['columns', 'indexes', 'foreign keys'] as SchemaMetaKey[]).map((meta, mi) => ({
+      children: ([
+        'columns',
+        'indexes',
+        'foreign keys',
+        ...(normalizeDbTypeName(dbType) === 'MYSQL' ? ['partitions' as const] : [])
+      ] as SchemaMetaKey[]).map((meta, mi) => ({
         id: `meta-${idPrefix}-${ti}-${mi}`,
         name: META_LABEL[meta] ?? String(meta),
         nodeKind: 'meta' as const,
@@ -6107,7 +6439,7 @@ function buildTableNodes(idPrefix: string, connId: number, dbName: string, table
         parentTableKey: tbl,
         parentDbName: dbName,
         schemaName,
-        isLeaf: true,
+        isLeaf: meta !== 'partitions',
       }))
     }
   })
@@ -6197,6 +6529,47 @@ function reportTreeLoadError(connId: number) {
   ElMessage.error(`连接「${name}」元数据加载失败：${reason}`)
 }
 
+function buildMySqlPartitionNodes(data: NavNode, partitions: MySqlPartition[]): NavNode[] {
+  const tableKey = data.parentTableKey || data.tableKey || ''
+  const dbName = data.parentDbName || data.dbName || ''
+  return partitions
+    .filter(partition => Boolean(partition.partitionName))
+    .map((partition, index) => {
+      const subpartitions = partition.subpartitions || []
+      const children = subpartitions.map((subpartition, subIndex) => ({
+        id: `subpartition-${data.id}-${index}-${subIndex}`,
+        name: subpartition.subpartitionName,
+        nodeKind: 'key' as const,
+        connId: data.connId,
+        dbType: data.dbType,
+        dbName,
+        schemaName: data.schemaName,
+        tableKey,
+        parentTableKey: tableKey,
+        parentDbName: dbName,
+        partitionName: partition.partitionName,
+        parentPartitionName: partition.partitionName,
+        subpartitionName: subpartition.subpartitionName,
+        isLeaf: true,
+      }))
+      return {
+        id: `partition-${data.id}-${index}`,
+        name: partition.partitionName,
+        nodeKind: 'key' as const,
+        connId: data.connId,
+        dbType: data.dbType,
+        dbName,
+        schemaName: data.schemaName,
+        tableKey,
+        parentTableKey: tableKey,
+        parentDbName: dbName,
+        partitionName: partition.partitionName,
+        children: children.length ? children : undefined,
+        isLeaf: children.length === 0,
+      }
+    })
+}
+
 // -- Lazy load callback for el-tree --
 async function loadTreeNode(node: any, resolve: (data: NavNode[]) => void) {
   const data: NavNode = node.data
@@ -6260,6 +6633,17 @@ async function loadTreeNode(node: any, resolve: (data: NavNode[]) => void) {
         await loadRedisChildNode(data, resolveAndKeepExpanded)
         return
       }
+    }
+
+    if (data.nodeKind === 'meta' && data.metaKey === 'partitions') {
+      const response = await getMySqlPartitions(
+        data.connId,
+        data.parentDbName || data.dbName || '',
+        data.parentTableKey || data.tableKey || ''
+      )
+      const partitions = (Array.isArray(response) ? response : (response as any)?.data || []) as MySqlPartition[]
+      resolveAndKeepExpanded(buildMySqlPartitionNodes(data, partitions))
+      return
     }
 
     // ===== 原有 RDBMS 逻辑完全不动 =====
@@ -6408,7 +6792,7 @@ watch(selectedConn, () => {
   void runSqlSyntaxCheck()
 })
 
-watch(aiPanelCollapsed, () => layoutSqlEditor())
+watch([aiPanelCollapsed, sqlFilesPanelVisible], () => layoutSqlEditor())
 
 // 语法检测开关切换：立即刷新（打开时校验当前 SQL，关闭时清除标记）
 // 结果标签上限归设置页管，store 只负责按上限淘汰
@@ -6644,7 +7028,7 @@ function openKafkaTab(
   })
 }
 
-function openVectorTab(connectionId: number, collection: string, dimension?: number | null) {
+function openVectorTab(connectionId: number, collection: string, dbType?: string, dimension?: number | null) {
   const existing = tabStore.tabs.find(t =>
     t.mode === 'vector' &&
     t.connectionId === connectionId &&
@@ -6662,6 +7046,7 @@ function openVectorTab(connectionId: number, collection: string, dimension?: num
     vectorInfo: {
       title: collection,
       collection,
+      dbType,
       dimension: dimension ?? null
     }
   })
@@ -6727,6 +7112,46 @@ function writeMongoScriptToWorkbench(data: NavNode, script: string, insert: bool
   openMongoScriptTab(data, script)
 }
 
+function openMySqlPartitionQuery(data: NavNode) {
+  const tableName = data.parentTableKey || data.tableKey
+  const databaseName = data.parentDbName || data.dbName || ''
+  const partitionName = data.parentPartitionName || data.partitionName
+  if (normalizeDbTypeName(data.dbType) !== 'MYSQL' || !tableName || !partitionName) return
+
+  const sql = buildMySqlPartitionSelectSql(tableName, partitionName, databaseName, data.schemaName)
+  const displayPartition = data.subpartitionName
+    ? `${partitionName} / ${data.subpartitionName}`
+    : partitionName
+  const title = `${tableName} · ${displayPartition}`
+  let tab = tabStore.tabs.find(item =>
+    (item.mode === 'query' || item.mode === 'script') &&
+    item.connectionId === data.connId &&
+    item.database === databaseName &&
+    (item.schemaName || '') === (data.schemaName || '') &&
+    item.sql === sql
+  )
+  if (!tab) {
+    tab = tabStore.createTab({
+      mode: 'query',
+      connectionId: data.connId,
+      database: databaseName,
+      schemaName: data.schemaName,
+      title,
+      sql
+    })
+  }
+
+  tabStore.switchTab(tab.id)
+  const model = getOrCreateModel(tab.modelUri, sql)
+  if (sqlEditor) {
+    sqlEditor.setModel(model)
+    sqlEditor.setValue(sql)
+  }
+  tabStore.updateTabSql(tab.id, sql)
+  layoutSqlEditor()
+  void runSql(sql, 'all', { targetTabId: tab.id })
+}
+
 async function onTreeNodeClick(data: NavNode) {
   // Handle "load more" click
   if (data.nodeKind === 'loadMore') {
@@ -6736,7 +7161,7 @@ async function onTreeNodeClick(data: NavNode) {
 
   if (isVectorDbType(data.dbType)) {
     if (data.nodeKind === 'dbObject' && data.objectKind === 'vectorCollection' && data.tableKey) {
-      openVectorTab(data.connId, data.tableKey, data.vectorDimension)
+      openVectorTab(data.connId, data.tableKey, data.dbType, data.vectorDimension)
     }
     return
   }
@@ -6765,6 +7190,11 @@ async function onTreeNodeClick(data: NavNode) {
 
   // Always update status bar to reflect the browsed node's context
   setBrowserContextFromNode(data)
+
+  if (data.nodeKind === 'key' && data.partitionName) {
+    openMySqlPartitionQuery(data)
+    return
+  }
 
   // Only switch query/script tab connection context on database/schema clicks.
   // Data/meta/ddl tabs are locked to their original connection — never corrupt them.
@@ -8460,7 +8890,7 @@ async function runCtx(item: CtxMenuItem) {
       openKafkaTab(data.connId, 'cluster', 'Kafka Cluster', {})
       break
     case 'vector-open-collection':
-      if (data.tableKey) openVectorTab(data.connId, data.tableKey, data.vectorDimension)
+      if (data.tableKey) openVectorTab(data.connId, data.tableKey, data.dbType, data.vectorDimension)
       break
     case 'kafka-open-topic':
       if (data.tableKey) openKafkaTab(data.connId, 'topic', data.tableKey, { topicName: data.tableKey })
@@ -9895,7 +10325,7 @@ async function runSql(
   }
   if (isVectorDbType(dbType)) {
     // 向量库没有 SQL 执行器；REST 语句请在 Collection 的向量浏览窗口里执行
-    ElMessage.info(translateOr('vector.useVectorTab', 'Qdrant 不支持 SQL 编辑器执行，请在 Collection 的向量浏览窗口中执行 REST 请求'))
+    ElMessage.info(translateOr('vector.useVectorTab', '向量数据库不支持 SQL 编辑器执行，请在 Collection 的向量浏览窗口中执行 REST 请求'))
     return
   }
   if (!dataSourceId) {
@@ -9906,11 +10336,9 @@ async function runSql(
   const targetIsActive = () => tabStore.activeTabId === tabId
   const databaseName = targetTab.database || undefined
   const schemaName = targetTab.schemaName || undefined
-  tabStore.updateTabResultUi(tabId, { showDataTab: true, showTableListTab: false })
-  if (targetIsActive() && activeResultTab.value === 'tables') activeResultTab.value = 'data'
-
   const token: RunToken = createRunToken('ui')
-  // 结果运行：普通执行原地刷新当前结果标签，「在新结果标签执行」新开一个并保留旧结果
+  // 结果运行：普通执行原地刷新当前结果标签，「在新结果标签执行」新开一个并保留旧结果。
+  // 必须先建运行再改视图状态，否则让位的旧运行会把本次执行的页签状态存成自己的快照。
   const run = tabStore.beginResultRun(tabId, {
     sql: code,
     database: databaseName,
@@ -9918,6 +10346,9 @@ async function runSql(
     newTab: opts?.newResultTab === true
   })
   const runId = run?.id
+  tabStore.updateTabResultUi(tabId, { showDataTab: true, showTableListTab: false })
+  if (targetIsActive() && activeResultTab.value === 'tables') activeResultTab.value = 'data'
+
   /** 把本次执行的终态写回结果运行；运行已被关闭或 executionId 过期时自动丢弃。 */
   const archiveRun = (patch: Omit<FinishResultRunPatch, 'executionId'>) => {
     if (!runId) return
@@ -10145,9 +10576,11 @@ async function runSql(
         tableName,
         readOnly: isReadOnly
       }, undefined, runId)
+      // 结果已由 applyBrowserResult 写进归档，这里只补终态；
+      // 后台运行时 tab.resultState 还是前台那份，回读会把别人的结果写进本次归档。
       archiveRun({
         status: 'success',
-        result: tabStore.tabs.find(t => t.id === tabId)?.resultState,
+        preservePayload: true,
         elapsedMs,
         rowCount,
         finishedAt
@@ -10180,7 +10613,7 @@ async function runSql(
     const rowCount = Number(res.updateCount ?? 0) || 0
     archiveRun({
       status: 'success',
-      result: tabStore.tabs.find(t => t.id === tabId)?.resultState,
+      preservePayload: true,
       elapsedMs,
       rowCount,
       finishedAt
@@ -10361,7 +10794,7 @@ function formatCurrentSql() {
   }
 }
 
-function saveScript() {
+async function saveScript() {
   const tab = tabStore.activeTab
   if (!tab) {
     ElMessage.warning('没有活动的编辑器标签')
@@ -10371,14 +10804,47 @@ function saveScript() {
   if (sqlEditor && (tab.mode === 'query' || tab.mode === 'script')) {
     tabStore.updateTabSql(tab.id, sqlEditor.getValue())
   }
+  if (tab.localSqlRootPath && tab.localSqlRelativePath) {
+    if (!isTabDirty(tab)) {
+      ElMessage.info('没有需要保存的更改')
+      return
+    }
+    const result = await writeLocalSqlFile(tab.localSqlRootPath, tab.localSqlRelativePath, tab.sql)
+    if (!result.success) {
+      ElMessage.error(`${translateOr('workbench.sqlFilesSaveFailed', '保存本地 SQL 文件失败')}：${result.error || ''}`)
+      return
+    }
+    tabStore.markTabSaved(tab.id)
+    tabStore.persistToLocalStorage()
+    const root = localSqlRoots.value.find(item => item.rootPath === tab.localSqlRootPath)
+    if (root) await refreshLocalSqlRoot(root)
+    ElMessage.success('已保存')
+    return
+  }
+  if (!tab.connectionId || !tab.database) {
+    ElMessage.warning('请先选择连接和数据库')
+    return
+  }
+  if (!tab.sql.trim()) {
+    ElMessage.warning('请输入要保存的 SQL')
+    return
+  }
   if (!isTabDirty(tab)) {
     ElMessage.info('没有需要保存的更改')
     return
   }
-  saveQueryToTree(tab)
-  tabStore.markTabSaved(tab.id)
-  tabStore.persistToLocalStorage()
-  ElMessage.success('已保存')
+  try {
+    const savedQueryId = await saveQueryToTree(tab)
+    if (savedQueryId == null) {
+      ElMessage.error('保存失败：未返回查询 ID')
+      return
+    }
+    tabStore.markTabSaved(tab.id)
+    tabStore.persistToLocalStorage()
+    ElMessage.success('已保存')
+  } catch (e: unknown) {
+    ElMessage.error(`保存失败：${(e as Error)?.message || String(e)}`)
+  }
 }
 
 function openSnippetCreateFromSelection() {
@@ -10586,14 +11052,14 @@ async function handleEditorTabRemove(name: string | number) {
   }
 }
 
-function handleEditorTabChange(name: string | number) {
+function handleEditorTabChange(name: string | number, options?: { touchRecent?: boolean }) {
   const newTabId = String(name)
   const currentTab = tabStore.activeTab
   if (currentTab && (currentTab.mode === 'query' || currentTab.mode === 'script') && sqlEditor) {
     const vs = sqlEditor.saveViewState()
     tabStore.saveViewState(currentTab.id, JSON.stringify(vs))
   }
-  tabStore.switchTab(newTabId)
+  tabStore.switchTab(newTabId, options)
   const newTab = tabStore.activeTab
   if (newTab && (newTab.mode === 'query' || newTab.mode === 'script') && sqlEditor) {
     const model = getOrCreateModel(newTab.modelUri, newTab.sql)
@@ -10607,6 +11073,41 @@ function handleEditorTabChange(name: string | number) {
   // Sync active connection to match the new tab's context
   syncActiveConnection()
 }
+
+let recentSwitchSnapshot: string[] | null = null
+let recentSwitchIndex = 0
+let recentSwitchFinalId: string | null = null
+
+function switchRecentTab(event: KeyboardEvent) {
+  if (!recentSwitchSnapshot) {
+    const validIds = new Set(tabStore.tabs.map(tab => tab.id))
+    const activeId = tabStore.activeTabId
+    const ordered = [activeId, ...tabStore.recentTabIds, ...tabStore.tabs.map(tab => tab.id)]
+      .filter((id): id is string => !!id && validIds.has(id))
+    recentSwitchSnapshot = [...new Set(ordered)]
+    recentSwitchIndex = Math.max(0, recentSwitchSnapshot.indexOf(activeId || ''))
+  }
+  if (recentSwitchSnapshot.length < 2) return
+  const delta = event.shiftKey ? -1 : 1
+  recentSwitchIndex = (recentSwitchIndex + delta + recentSwitchSnapshot.length) % recentSwitchSnapshot.length
+  recentSwitchFinalId = recentSwitchSnapshot[recentSwitchIndex]
+  handleEditorTabChange(recentSwitchFinalId, { touchRecent: false })
+}
+
+function commitRecentTabSwitch() {
+  if (!recentSwitchSnapshot) return
+  tabStore.commitRecentTab(recentSwitchFinalId || tabStore.activeTabId)
+  recentSwitchSnapshot = null
+  recentSwitchIndex = 0
+  recentSwitchFinalId = null
+}
+
+const { register: registerGlobalShortcut } = useGlobalShortcut()
+registerGlobalShortcut('workbench.switchRecentTab', switchRecentTab, {
+  allowInMonaco: true,
+  allowShiftVariant: true,
+  onModifierRelease: commitRecentTabSwitch
+})
 
 function inferEnvironment(conn: WorkbenchConn): 'TEST' | 'SIT' | 'DEV' | 'UAT' | 'STAGING' | 'PROD' {
   return resolveEnvironment(conn.environment, conn.name)
@@ -10705,6 +11206,7 @@ function onBeforeUnloadGuard(e: BeforeUnloadEvent) {
 
 onMounted(() => {
   fetchSavedQueries()
+  restoreLocalSqlDirectories()
   loadInstalledContextTools(true)
   dsStore.fetchDataSources().then(() => {
     // Auto-activate connection from URL query
@@ -11274,6 +11776,13 @@ html[data-theme='light'] .sql-action-btn.sql-action-stop:hover {
   margin: 2px 0 4px;
   overflow: hidden;
   min-width: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+.wb-tabs-strip {
+  flex: 1;
+  min-width: 0;
 }
 .wb-tab-bar :deep(.el-tabs__header) {
   margin: 0;
@@ -11379,8 +11888,12 @@ html[data-theme='light'] .sql-action-btn.sql-action-stop:hover {
   font-style: italic;
 }
 .wb-tab-bar :deep(.el-tabs__new-tab) {
+  width: 26px;
+  height: 26px;
+  margin: 0 0 0 10px;
+  line-height: 26px;
   border-color: var(--border-color);
-  color: var(--text-secondary);
+  color: var(--accent);
   background: var(--bg-elevated);
 }
 .wb-tab-bar :deep(.el-tabs__new-tab:hover) {
@@ -11447,6 +11960,12 @@ html[data-theme='light'] .sql-action-btn.sql-action-stop:hover {
   grid-template-columns: var(--left-pane-width, 208px) 6px 1fr var(--ai-shell-width, 22px);
   grid-template-rows: 100%;
   overflow: hidden;
+}
+.workbench-right-panel {
+  grid-column: 4;
+  grid-row: 1;
+  min-width: 0;
+  min-height: 0;
 }
 
 .left-panel {
@@ -11664,6 +12183,13 @@ html[data-theme='light'] .sql-action-btn.sql-action-stop:hover {
   flex: 0 0 auto;
   min-height: 0;
 }
+.wb-workspace-row {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
 .wb-tab-content {
   flex: 1;
   min-height: 0;
@@ -11794,24 +12320,19 @@ html[data-theme='light'] .sql-action-btn.sql-action-stop:hover {
 }
 
 .ai-shell {
-  position: fixed;
-  top: 58px;
-  right: 12px;
-  bottom: 12px;
+  position: relative;
   /* Keep the AI dock/panel above the Monaco editor stacking context (z-index: 100). */
   z-index: 110;
   width: auto;
+  height: 100%;
+  min-height: 0;
   display: flex;
   align-items: stretch;
   gap: 0;
-  min-height: 0;
   pointer-events: none;
   overflow: visible;
 }
 .ai-shell.collapsed {
-  top: auto;
-  right: 18px;
-  bottom: 18px;
   height: auto;
   min-height: 0;
 }

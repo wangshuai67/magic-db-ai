@@ -18,6 +18,7 @@ const { generateStartupToken, matchesStartupToken } = require('./startupToken.cj
 const { resolveJavaDecision } = require('./javaResolver.cjs')
 const { detectJreArch } = require('./jreArch.cjs')
 const { findBootJar } = require('./jarLocator.cjs')
+const { resolveBackendLaunch } = require('./backendLaunch.cjs')
 const { stageDevelopmentJar } = require('./runtimeJar.cjs')
 const { createCloseGuard, DEFAULT_QUERY_TIMEOUT_MS } = require('./closeGuard.cjs')
 const { registerRendererRecovery } = require('./rendererRecovery.cjs')
@@ -38,6 +39,7 @@ const {
 } = require('./mcpEndpoint.cjs')
 const { connectMcpClient } = require('./mcpConnectRunner.cjs')
 const { prepareMcpConnectInput, previewMcpConnect } = require('./mcpConnectIpc.cjs')
+const { scanSqlDirectory, readSqlFile, writeSqlFile } = require('./localSqlFiles.cjs')
 
 // 私有根目录启用时把 Electron 配置与后端运行数据统一外置；未配置时保持 ~/.magic-sql-ai。
 const runtimePaths = resolveRuntimePaths({ env: process.env, homeDir: os.homedir() })
@@ -512,6 +514,18 @@ function getJarPath() {
     return findBootJar(targetDir)
   }
   return path.join(process.resourcesPath, 'backend', 'app.jar')
+}
+
+// 安装版后端解包目录（resources/backend/runtime）。摊平 classpath 启动比 -jar 快约 2.4s，
+// 依据与铁律见 backendLaunch.cjs 文件头。开发模式不解包，仍走 -jar。
+function getBackendRuntimeDir() {
+  if (isDev) return null
+  return path.join(process.resourcesPath, 'backend', 'runtime')
+}
+
+// @argfile 写在后端工作目录下：路径稳定、随卸载清理，且不需要写入 resources（安装目录可能只读）。
+function getBackendArgfilePath() {
+  return path.join(runtimePaths.backendWorkDir, 'backend-classpath.args')
 }
 
 function getBackendWorkingDirectory() {
@@ -1034,18 +1048,53 @@ function startBackend(onSpawned) {
 
       const javaPath = getJavaPath()
       emitStartupState('locate-jar', 'Locating backend boot jar')
-      const sourceJarPath = getJarPath()
-      const jarPath = isDev
+      // 安装版优先解包目录（摊平 classpath，实测快约 2.4s）；缺失时回退 -jar。
+      // 开发模式没有解包目录，jarPath 走暂存 jar，行为不变。
+      let sourceJarPath = null
+      let jarLocateError = null
+      try {
+        sourceJarPath = getJarPath()
+      } catch (e) {
+        // 解包目录可用时 jar 缺失不该阻断启动，先记下来，由 resolveBackendLaunch 决定是否致命。
+        jarLocateError = e
+      }
+      const jarPath = isDev && sourceJarPath
         ? stageDevelopmentJar(sourceJarPath, path.join(userDataDir, 'backend-dev-runtime'))
         : sourceJarPath
       const projectDir = getBackendWorkingDirectory()
       const runtimeSettings = readRuntimeSettings()
       activeRuntimeSettings = runtimeSettings
 
+      let launch
+      try {
+        launch = resolveBackendLaunch({
+          runtimeDir: getBackendRuntimeDir(),
+          jarPath,
+          argfilePath: getBackendArgfilePath(),
+        })
+      } catch (e) {
+        // 两种产物都不可用。开发模式下 jar 定位错误更有诊断价值，优先抛它。
+        return reject(jarLocateError || e)
+      }
+
+      if (launch.argfile) {
+        try {
+          fs.writeFileSync(launch.argfile.path, launch.argfile.content, 'utf8')
+        } catch (e) {
+          return reject(new Error(`无法写入后端 classpath 参数文件 ${launch.argfile.path}: ${e.message}`))
+        }
+      }
+      if (launch.mode === 'exploded') {
+        console.log(`[Backend] Launch mode: exploded classpath (${launch.libCount} libs, ordered by classpath.idx)`)
+      } else {
+        const why = launch.fallbackReason ? ` (fallback: ${launch.fallbackReason})` : ''
+        console.log(`[Backend] Launch mode: boot jar${why}`)
+      }
+
       const args = [
         ...getBackendJvmArgs(projectDir, runtimeSettings),
         `-Dmagic.startup.token=${startupToken}`,
-        '-jar', jarPath,
+        ...launch.args,
         `--spring.profiles.active=electron`,
         `--server.port=${backendPort}`,
         // 桌面端后端只服务本机渲染器，必须绑回环地址；
@@ -1920,6 +1969,46 @@ async function downloadFileToUserPath(event, options = {}) {
 }
 
 // ========== IPC ==========
+
+ipcMain.handle('sql-files:select-directory', async () => {
+  try {
+    const options = { properties: ['openDirectory'] }
+    const result = mainWindow
+      ? await dialog.showOpenDialog(mainWindow, options)
+      : await dialog.showOpenDialog(options)
+    if (result.canceled || !result.filePaths[0]) {
+      return { success: true, canceled: true, rootPath: null, name: '' }
+    }
+    const rootPath = path.resolve(result.filePaths[0])
+    return { success: true, canceled: false, rootPath, name: path.basename(rootPath) }
+  } catch (e) {
+    return { success: false, error: e && e.message ? e.message : String(e) }
+  }
+})
+
+ipcMain.handle('sql-files:scan', async (_event, rootPath) => {
+  try {
+    return { success: true, tree: await scanSqlDirectory(rootPath) }
+  } catch (e) {
+    return { success: false, error: e && e.message ? e.message : String(e) }
+  }
+})
+
+ipcMain.handle('sql-files:read', async (_event, rootPath, relativePath, maxBytes) => {
+  try {
+    return { success: true, ...await readSqlFile(rootPath, relativePath, maxBytes) }
+  } catch (e) {
+    return { success: false, error: e && e.message ? e.message : String(e) }
+  }
+})
+
+ipcMain.handle('sql-files:write', async (_event, rootPath, relativePath, content) => {
+  try {
+    return { success: true, ...await writeSqlFile(rootPath, relativePath, content) }
+  } catch (e) {
+    return { success: false, error: e && e.message ? e.message : String(e) }
+  }
+})
 
 ipcMain.handle('backend:status', () => ({
   running: backendReady,

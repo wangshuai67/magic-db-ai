@@ -33,6 +33,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   writeFile: (filePath, arrayBuffer) => ipcRenderer.invoke('file:write', filePath, arrayBuffer),
   downloadFile: (options) => ipcRenderer.invoke('file:download', options),
   cancelDownload: (downloadId) => ipcRenderer.invoke('file:cancelDownload', downloadId),
+  selectSqlDirectory: () => ipcRenderer.invoke('sql-files:select-directory'),
+  scanSqlDirectory: (rootPath) => ipcRenderer.invoke('sql-files:scan', rootPath),
+  readSqlFile: (rootPath, relativePath, maxBytes) => ipcRenderer.invoke('sql-files:read', rootPath, relativePath, maxBytes),
+  writeSqlFile: (rootPath, relativePath, content) => ipcRenderer.invoke('sql-files:write', rootPath, relativePath, content),
   onDownloadProgress: (callback) => {
     const listener = (event, payload) => callback(payload)
     ipcRenderer.on('file:download-progress', listener)

@@ -33,8 +33,6 @@ const hoisted = vi.hoisted(() => {
     executeSqlMock: vi.fn(),
     createTabMock: vi.fn(),
     updateTabResultMock: vi.fn(),
-    beginResultRunMock: vi.fn(),
-    finishResultRunMock: vi.fn(),
     aiDeleteSessionMock: vi.fn(),
     aiExportSessionMock: vi.fn(() => '{}'),
     registerAiInlineCompletionProviderMock: vi.fn(() => ({ dispose: vi.fn() })),
@@ -282,8 +280,10 @@ vi.mock('../../stores/tabs', () => ({
     }),
     updateTabResult: hoisted.updateTabResultMock,
     updateTabResultUi: vi.fn(),
-    beginResultRun: hoisted.beginResultRunMock,
-    finishResultRun: hoisted.finishResultRunMock,
+    setMaxResultRuns: vi.fn(),
+    // 这些用例不测结果标签，beginResultRun 返回 undefined 表示没建归档，视图按 run?.id 兜底
+    beginResultRun: vi.fn(),
+    finishResultRun: vi.fn(),
     updateTabConnection: vi.fn(),
     setTabRunning: vi.fn(),
     setTabLastExecution: vi.fn(),
@@ -294,8 +294,7 @@ vi.mock('../../stores/tabs', () => ({
     removeOtherTabs: vi.fn(),
     removeRightTabs: vi.fn(),
     removeAllTabs: vi.fn(),
-    saveViewState: vi.fn(),
-    setMaxResultRuns: vi.fn()
+    saveViewState: vi.fn()
   })
 }))
 
@@ -667,7 +666,6 @@ beforeEach(() => {
   hoisted.getTablesMock.mockResolvedValue([])
   hoisted.getSchemaHintMock.mockResolvedValue({ tables: [], columns: {}, columnDetails: {} })
   hoisted.executeSqlMock.mockResolvedValue({ success: true, sqlType: 'QUERY', columns: ['id'], data: [{ id: 1 }], rowCount: 1 })
-  hoisted.beginResultRunMock.mockReturnValue({ id: 'result-run-1' })
   aiSessionMessages.value = []
   aiSessions.value = []
   currentAiSessionId.value = null
@@ -1285,18 +1283,13 @@ describe('发送路由（宿主 WorkbenchView）', () => {
     activeWorkbenchTabId.value = tabB.id
     resolveExecution({ success: true, sqlType: 'QUERY', columns: ['id'], data: [{ id: 1 }], rowCount: 1 })
     await flush()
-    expect(hoisted.updateTabResultMock).toHaveBeenCalledWith(
-      'tab-ai',
-      expect.objectContaining({ kind: 'grid', rows: [{ id: 1 }] }),
-      undefined,
-      undefined,
-      'result-run-1'
-    )
-    expect(hoisted.updateTabResultMock).not.toHaveBeenCalledWith(
-      'tab-b',
-      expect.anything(),
-      expect.anything()
-    )
+    // 按调用参数逐个断言，不锁 updateTabResult 的参数个数：
+    // 尾部还有结果集 / 归档 runId 等可选参数，写死个数会让「不该回写 tab-b」变成永真的假绿
+    const aiCall = hoisted.updateTabResultMock.mock.calls.find(c => c[0] === 'tab-ai')
+    expect(aiCall, '结果必须回写执行目标标签 tab-ai').toBeTruthy()
+    expect(aiCall?.[1]).toMatchObject({ kind: 'grid', rows: [{ id: 1 }] })
+    expect(aiCall?.[2], '单结果集不传 resultSets').toBeUndefined()
+    expect(hoisted.updateTabResultMock.mock.calls.some(c => c[0] === 'tab-b'), '执行中切页不该把结果写到 tab-b').toBe(false)
   })
 
   it.each([

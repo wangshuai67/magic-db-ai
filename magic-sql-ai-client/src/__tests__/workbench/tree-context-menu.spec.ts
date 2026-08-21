@@ -11,6 +11,7 @@
  * 与 connection-disconnect-edit.spec.ts 共用同一套挂载 harness，
  * 但那份只覆盖「断开连接 / 编辑连接 / 触发器启停」，本份补齐其余全部菜单项。
  */
+import { readFileSync } from 'node:fs'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, h, nextTick, reactive, ref } from 'vue'
@@ -38,8 +39,16 @@ const hoisted = vi.hoisted(() => ({
   kafkaSendMessageMock: vi.fn(),
   requestToolLaunchMock: vi.fn(),
   deleteSavedQueryMock: vi.fn(),
+  createSavedQueryMock: vi.fn(),
   updateSavedQueryMock: vi.fn(),
   listSavedQueriesMock: vi.fn(),
+  restoreLocalSqlRootsMock: vi.fn().mockResolvedValue([]),
+  scanLocalSqlRootMock: vi.fn(),
+  selectLocalSqlDirectoryMock: vi.fn(),
+  readLocalSqlPreviewMock: vi.fn(),
+  readLocalSqlForOpenMock: vi.fn(),
+  writeLocalSqlFileMock: vi.fn(),
+  persistLocalSqlRootsMock: vi.fn(),
   clipboardWriteMock: vi.fn(),
   exportCsvMock: vi.fn(),
   /** useResultExport 收到的 ref，断言导出器实际看到的列/行 */
@@ -50,7 +59,10 @@ const hoisted = vi.hoisted(() => ({
   exportInsertMock: vi.fn(),
   createTabMock: vi.fn(),
   switchTabMock: vi.fn(),
+  updateTabSqlMock: vi.fn(),
   markTabSavedMock: vi.fn(),
+  setSavedQueryIdMock: vi.fn(),
+  persistToLocalStorageMock: vi.fn(),
   createEditorMock: vi.fn(),
   setBrowserContextMock: vi.fn(),
   loadDatabasesForConnectionMock: vi.fn().mockResolvedValue([]),
@@ -293,7 +305,7 @@ vi.mock('../../stores/tabs', () => ({
     // 返回带唯一 id / modelUri 的新对象，并记录载荷供断言
     createTab: hoisted.createTabMock,
     switchTab: hoisted.switchTabMock,
-    updateTabSql: vi.fn((_id: string, sql: string) => { activeTab.sql = sql }),
+    updateTabSql: hoisted.updateTabSqlMock,
     // 必须真的落到 activeTab.resultState：filteredResultRows / 复制为 CSV 等都从这里派生
     updateTabResult: vi.fn((_id: string, result: any, sets?: any[]) => {
       activeTab.resultState = result
@@ -302,34 +314,22 @@ vi.mock('../../stores/tabs', () => ({
     updateTabResultUi: hoisted.updateTabResultUiMock,
     updateTabConnection: vi.fn(),
     setTabRunning: vi.fn(),
+    setMaxResultRuns: vi.fn(),
+    // 这些用例不测结果标签，beginResultRun 返回 undefined 表示没建归档，视图按 run?.id 兜底
+    beginResultRun: vi.fn(),
+    finishResultRun: vi.fn(),
     setTabLastExecution: vi.fn(),
-    // runSql 的结果运行生命周期：beginResultRun 必须返回带 id 的对象，
-    // 否则 archiveRun 拿不到 runId，结果永远落不回 tab
-    beginResultRun: vi.fn((_tabId: string, opts: any) => ({ id: 'run-1', sql: opts?.sql, status: 'running' })),
-    finishResultRun: vi.fn((_tabId: string, _runId: string, patch: any) => {
-      if (patch?.result) {
-        activeTab.resultState = patch.result
-        activeTab.resultSets = patch.resultSets ?? [patch.result]
-      }
-      return true
-    }),
-    setActiveResultRun: vi.fn(),
-    setResultRunBusy: vi.fn(),
     setActiveResultSetIndex: vi.fn(),
-    removeResultRun: vi.fn(),
-    removeOtherResultRuns: vi.fn(),
-    removeRightResultRuns: vi.fn(),
-    toggleResultRunPinned: vi.fn(),
     renameTab: vi.fn(),
     markTabSaved: hoisted.markTabSavedMock,
-    persistToLocalStorage: vi.fn(),
-    isTabDirty: vi.fn(() => false),
+    setSavedQueryId: hoisted.setSavedQueryIdMock,
+    persistToLocalStorage: hoisted.persistToLocalStorageMock,
+    isTabDirty: vi.fn((tabId: string) => tabId === activeTab.id && activeTab.sql !== activeTab.savedSql),
     removeTab: vi.fn(),
     removeOtherTabs: vi.fn(),
     removeRightTabs: vi.fn(),
     removeAllTabs: vi.fn(),
     saveViewState: vi.fn(),
-    setMaxResultRuns: vi.fn(),
   }),
 }))
 
@@ -476,9 +476,19 @@ vi.mock('../../modules/kafka/useKafkaTree', () => {
 
 vi.mock('../../api/saved-queries', () => ({
   listSavedQueries: hoisted.listSavedQueriesMock,
-  createSavedQuery: vi.fn(),
+  createSavedQuery: hoisted.createSavedQueryMock,
   updateSavedQuery: hoisted.updateSavedQueryMock,
   deleteSavedQuery: hoisted.deleteSavedQueryMock,
+}))
+
+vi.mock('../../utils/localSqlFiles', () => ({
+  persistLocalSqlRoots: hoisted.persistLocalSqlRootsMock,
+  readLocalSqlForOpen: hoisted.readLocalSqlForOpenMock,
+  readLocalSqlPreview: hoisted.readLocalSqlPreviewMock,
+  restoreLocalSqlRoots: hoisted.restoreLocalSqlRootsMock,
+  scanLocalSqlRoot: hoisted.scanLocalSqlRootMock,
+  selectLocalSqlDirectory: hoisted.selectLocalSqlDirectoryMock,
+  writeLocalSqlFile: hoisted.writeLocalSqlFileMock,
 }))
 
 vi.mock('../../api/plugins', () => ({
@@ -633,6 +643,8 @@ function mountWorkbench() {
         ElTableColumn: true,
         ElPagination: true,
         AiUnifiedPanel: true,
+        SavedQueriesPanel: true,
+        SqlFilePreviewDialog: true,
         AiPromptBar: true,
         AiQuickResponseCard: true,
         OutputPanel: true,
@@ -732,6 +744,16 @@ async function clickRunButton(wrapper: VueWrapper) {
   await flushPromises()
   await nextTick()
   await flushPromises()
+}
+
+async function clickSaveButton(wrapper: VueWrapper) {
+  const btn = wrapper.findAll('button').find(b =>
+    (b.element.getAttribute('class') || '').includes('sql-ico-save')
+  )
+  expect(btn, '编辑器工具栏应有「保存」按钮').toBeTruthy()
+  await btn!.trigger('click')
+  await flushPromises()
+  await nextTick()
 }
 
 /**
@@ -996,8 +1018,18 @@ beforeEach(() => {
   editorText = 'select 1'
   // openInWorkbench 会往 sessionStorage 写 pendingSql，必须逐例清空
   sessionStorage.clear()
-  activeTab.resultState = { breadcrumb: '', kind: 'grid', columns: [], rows: [] }
-  activeTab.resultSets = []
+  delete activeTab.savedQueryId
+  delete activeTab.localSqlRootPath
+  delete activeTab.localSqlRelativePath
+  hoisted.restoreLocalSqlRootsMock.mockResolvedValue([])
+  hoisted.readLocalSqlForOpenMock.mockResolvedValue({ success: true, content: 'select local', truncated: false })
+  hoisted.writeLocalSqlFileMock.mockResolvedValue({ success: true, size: 12, mtimeMs: 10 })
+  hoisted.scanLocalSqlRootMock.mockImplementation(async (rootPath: string, name: string) => ({ rootPath, name, entries: [] }))
+  Object.assign(activeTab, {
+    id: 'tab-1', title: 'SQL 1', mode: 'query', sql: 'select 1', savedSql: 'select 1',
+    connectionId: 1, database: 'demo', schemaName: 'public', modelUri: 'inmemory://tab-1',
+    resultState: { breadcrumb: '', kind: 'grid', columns: [], rows: [] }, resultSets: [],
+  })
   hoisted.databaseCapabilitiesStore.hasSnapshot = false
   hoisted.databaseCapabilitiesStore.supports.mockReset().mockReturnValue(true)
   hoisted.databaseCapabilitiesStore.unsupportedReason.mockReset().mockReturnValue(null)
@@ -1007,6 +1039,18 @@ beforeEach(() => {
   workbenchStore.activeSchema = undefined
 
   hoisted.createEditorMock.mockImplementation(() => makeEditor())
+  hoisted.updateTabSqlMock.mockImplementation((tabId: string, sql: string) => {
+    const target = tabId === activeTab.id ? activeTab : openTabs.find(t => t.id === tabId)
+    if (target) target.sql = sql
+  })
+  hoisted.markTabSavedMock.mockImplementation((tabId: string) => {
+    const target = tabId === activeTab.id ? activeTab : openTabs.find(t => t.id === tabId)
+    if (target) target.savedSql = target.sql
+  })
+  hoisted.setSavedQueryIdMock.mockImplementation((tabId: string, savedQueryId: number | undefined) => {
+    const target = tabId === activeTab.id ? activeTab : openTabs.find(t => t.id === tabId)
+    if (target) target.savedQueryId = savedQueryId
+  })
   let seq = 0
   hoisted.createTabMock.mockImplementation((payload: any) => {
     seq += 1
@@ -1020,7 +1064,7 @@ beforeEach(() => {
   // switchTab 要真的把 activeTab 换成目标 tab：syncEditorToActiveTab / selectedConn /
   // selectedWorkbenchDb 全部从 activeTab 读，不换就验不到「新建后编辑器里有模板」这类行为
   hoisted.switchTabMock.mockImplementation((tabId: string) => {
-    const target = createdTabs.find(t => t.id === tabId)
+    const target = openTabs.find(t => t.id === tabId) ?? createdTabs.find(t => t.id === tabId)
     if (target) activateTab(target)
   })
   hoisted.executeSqlMock.mockResolvedValue({
@@ -1053,6 +1097,7 @@ beforeEach(() => {
     { id: 11, name: '日报查询', sql: 'select count(*) from orders', connectionId: 1, database: 'demo', schemaName: undefined, updatedAt: '2026-07-30 10:00:00' },
   ])
   hoisted.deleteSavedQueryMock.mockResolvedValue({ success: true })
+  hoisted.createSavedQueryMock.mockResolvedValue({ id: 12 })
   hoisted.updateSavedQueryMock.mockResolvedValue({ success: true })
 
   Object.assign(activeTab, {
@@ -3150,6 +3195,170 @@ describe('dbObject 节点 · 触发器', () => {
   })
 })
 
+describe('右侧 SQL 文件 Dock 集成', () => {
+  it('在 SQL 文件与 AI 之间切换时复用第四列，并在 SQL 显隐后重排编辑器', async () => {
+    localStorage.setItem('workbench.aiPanelCollapsed', 'true')
+    localStorage.setItem('workbench.aiPanelWidth', '610')
+    localStorage.removeItem('workbench.sqlFilesPanelWidth')
+    hoisted.listSavedQueriesMock.mockResolvedValueOnce([{
+      id: 11,
+      name: '日报查询',
+      sqlContent: 'select count(*) from orders',
+      dataSourceId: 1,
+      databaseName: 'demo',
+      updateTime: '2026-07-30T10:00:00Z',
+    }])
+    const boundTab = {
+      id: 'bound-query', modelUri: 'inmemory://bound-query', mode: 'query', savedQueryId: 11,
+      title: '已改名', sql: 'select dirty draft', savedSql: 'select old',
+      connectionId: 1, database: 'demo', schemaName: undefined,
+    }
+    openTabs.push(boundTab)
+    const w = await boot()
+    const body = w.get('.body')
+    const aiPanel = w.findComponent({ name: 'AiUnifiedPanel' })
+    const savedPanel = w.findComponent({ name: 'SavedQueriesPanel' })
+    const editor = hoisted.createEditorMock.mock.results[0]?.value
+    const rightColumnWidth = () => (body.element as HTMLElement).style.getPropertyValue('--ai-shell-width')
+
+    expect(aiPanel.element.parentElement).toBe(body.element)
+    expect(savedPanel.element.parentElement).toBe(body.element)
+    expect(aiPanel.classes()).toContain('workbench-right-panel')
+    expect(savedPanel.classes()).toContain('workbench-right-panel')
+    expect(w.get('.wb-workspace-row').element.contains(savedPanel.element)).toBe(false)
+    expect(aiPanel.props('collapsed')).toBe(true)
+    expect(aiPanel.props('width')).toBe(610)
+    expect(savedPanel.props('visible')).toBe(false)
+    expect(savedPanel.props('width')).toBe(360)
+    expect(rightColumnWidth()).toBe('0px')
+
+    editor.layout.mockClear()
+    aiPanel.vm.$emit('toggle-sql-files')
+    await nextTick()
+    await nextTick()
+    expect(savedPanel.props('visible')).toBe(true)
+    expect(savedPanel.props('width')).toBe(360)
+    expect(aiPanel.props('collapsed')).toBe(true)
+    expect(aiPanel.props('sqlFilesActive')).toBe(true)
+    expect(rightColumnWidth()).toBe('360px')
+    expect(editor.layout).toHaveBeenCalled()
+
+    aiPanel.vm.$emit('toggle')
+    await nextTick()
+    expect(savedPanel.props('visible')).toBe(false)
+    expect(aiPanel.props('collapsed')).toBe(false)
+    expect(rightColumnWidth()).toBe('610px')
+
+    aiPanel.vm.$emit('toggle-sql-files')
+    await nextTick()
+    expect(savedPanel.props('visible')).toBe(true)
+    expect(aiPanel.props('collapsed')).toBe(true)
+    expect(rightColumnWidth()).toBe('360px')
+
+    hoisted.createTabMock.mockClear()
+    savedPanel.vm.$emit('open-saved-query', (savedPanel.props('queries') as any[])[0])
+    await nextTick()
+    expect(hoisted.switchTabMock).toHaveBeenCalledWith(boundTab.id)
+    expect(hoisted.createTabMock).not.toHaveBeenCalled()
+    expect(boundTab.sql).toBe('select dirty draft')
+
+    editor.layout.mockClear()
+    savedPanel.vm.$emit('close')
+    await nextTick()
+    await nextTick()
+    expect(savedPanel.props('visible')).toBe(false)
+    expect(aiPanel.props('collapsed')).toBe(true)
+    expect(rightColumnWidth()).toBe('0px')
+    expect(editor.layout).toHaveBeenCalled()
+    localStorage.removeItem('workbench.aiPanelWidth')
+    localStorage.removeItem('workbench.sqlFilesPanelWidth')
+  })
+
+  it('将两个右侧面板固定为 body 的同一 Grid 单元', () => {
+    const source = readFileSync('src/views/WorkbenchView.vue', 'utf8').replace(/\r\n/g, '\n')
+    const panelSource = readFileSync('src/components/workbench/SavedQueriesPanel.vue', 'utf8').replace(/\r\n/g, '\n')
+    const workspaceMarkup = source.match(/<div class="wb-workspace-row">[\s\S]*?<\/main>/)?.[0]
+    const rightPanelRule = source.match(/\.workbench-right-panel\s*\{([\s\S]*?)\n\}/)?.[1]
+
+    expect(workspaceMarkup).toContain('class="wb-tab-content"')
+    expect(workspaceMarkup).not.toContain('<SavedQueriesPanel')
+    expect(source).toMatch(/<\/main>\s*<SavedQueriesPanel\s+class="workbench-right-panel"[\s\S]*?\/>\s*<AiUnifiedPanel\s+class="workbench-right-panel"/)
+    expect(rightPanelRule?.trim().split('\n').map(line => line.trim())).toEqual([
+      'grid-column: 4;',
+      'grid-row: 1;',
+      'min-width: 0;',
+      'min-height: 0;',
+    ])
+    expect(panelSource).toContain('position: relative;')
+    expect(panelSource).toContain('border-radius: 0;')
+    expect(panelSource).toContain('box-shadow: none;')
+    expect(panelSource).not.toContain('position: fixed;')
+  })
+
+  it('拖动同步第四列与 SQL 文件宽度，且不改变 AI 宽度', async () => {
+    localStorage.setItem('workbench.aiPanelCollapsed', 'true')
+    localStorage.setItem('workbench.aiPanelWidth', '610')
+    localStorage.removeItem('workbench.sqlFilesPanelWidth')
+    const w = await boot()
+    const body = w.get('.body')
+    const aiPanel = w.findComponent({ name: 'AiUnifiedPanel' })
+    const savedPanel = w.findComponent({ name: 'SavedQueriesPanel' })
+    const rightColumnWidth = () => (body.element as HTMLElement).style.getPropertyValue('--ai-shell-width')
+
+    aiPanel.vm.$emit('toggle-sql-files')
+    await nextTick()
+    savedPanel.vm.$emit('resize', new MouseEvent('mousedown', { clientX: 500 }))
+    window.dispatchEvent(new MouseEvent('mousemove', { clientX: 250 }))
+    window.dispatchEvent(new MouseEvent('mouseup'))
+    await nextTick()
+
+    expect(savedPanel.props('width')).toBe(560)
+    expect(rightColumnWidth()).toBe('560px')
+    expect(aiPanel.props('width')).toBe(610)
+    expect(localStorage.getItem('workbench.sqlFilesPanelWidth')).toBe('560')
+    expect(localStorage.getItem('workbench.aiPanelWidth')).toBe('610')
+
+    savedPanel.vm.$emit('resize', new MouseEvent('mousedown', { clientX: 500 }))
+    window.dispatchEvent(new MouseEvent('mousemove', { clientX: 900 }))
+    window.dispatchEvent(new MouseEvent('mouseup'))
+    await nextTick()
+
+    expect(savedPanel.props('width')).toBe(280)
+    expect(rightColumnWidth()).toBe('280px')
+    expect(aiPanel.props('width')).toBe(610)
+    expect(localStorage.getItem('workbench.sqlFilesPanelWidth')).toBe('280')
+    localStorage.removeItem('workbench.aiPanelWidth')
+    localStorage.removeItem('workbench.sqlFilesPanelWidth')
+  })
+
+  it('reopens a local file by root and relative path without reading over its dirty tab', async () => {
+    const root = {
+      rootPath: 'C:/team/sql', name: 'team-sql',
+      entries: [{ name: 'daily.sql', relativePath: 'reports/daily.sql', kind: 'file', size: 20 }],
+    }
+    hoisted.restoreLocalSqlRootsMock.mockResolvedValueOnce([root])
+    const dirtyLocalTab = {
+      id: 'local-dirty', modelUri: 'inmemory://local-dirty', mode: 'query', title: 'daily.sql',
+      sql: 'select dirty local', savedSql: 'select old local', connectionId: 1, database: 'demo',
+      localSqlRootPath: root.rootPath, localSqlRelativePath: root.entries[0].relativePath,
+    }
+    openTabs.push(dirtyLocalTab)
+    const w = await boot()
+    const savedPanel = w.findComponent({ name: 'SavedQueriesPanel' })
+    hoisted.createTabMock.mockClear()
+    hoisted.readLocalSqlForOpenMock.mockClear()
+
+    savedPanel.vm.$emit('open-local-file', root, root.entries[0])
+    await flushPromises()
+
+    expect(hoisted.switchTabMock).toHaveBeenCalledWith(dirtyLocalTab.id)
+    expect(hoisted.readLocalSqlForOpenMock).not.toHaveBeenCalled()
+    expect(hoisted.createTabMock).not.toHaveBeenCalled()
+    expect(dirtyLocalTab.sql).toBe('select dirty local')
+    expect(editorText).toBe('select dirty local')
+  })
+})
+
 describe('dbObject 节点 · 已保存查询', () => {
   it('菜单只有四项：打开 / 重命名 / 删除', async () => {
     const w = await boot(nodes.savedQuery)
@@ -3163,7 +3372,7 @@ describe('dbObject 节点 · 已保存查询', () => {
     await flushPromises()
     const tab = createdTabs.at(-1)!
     expect(tab).toMatchObject({
-      mode: 'query', connectionId: 1, database: 'demo',
+      mode: 'query', connectionId: 1, database: 'demo', savedQueryId: 11,
       title: '日报查询', sql: 'select count(*) from orders',
     })
     // createTab 本身就会把新 tab 设为活动 tab，随后 syncEditorToActiveTab 把 SQL 灌进编辑器；
@@ -3172,6 +3381,48 @@ describe('dbObject 节点 · 已保存查询', () => {
     expect(editorText).toBe('select count(*) from orders')
     // 从库里读出来的查询算「已保存」，标脏点不该亮
     expect(hoisted.markTabSavedMock).toHaveBeenCalledWith(tab.id)
+  })
+
+  it('重复打开已绑定 tab → 只切换，不覆盖其中未保存的 SQL', async () => {
+    const boundTab = {
+      id: 'bound-query', modelUri: 'inmemory://bound-query', mode: 'query', savedQueryId: 11,
+      title: '已改名', sql: 'select dirty draft', savedSql: 'select old',
+      connectionId: 1, database: 'demo', schemaName: undefined,
+    }
+    openTabs.push(boundTab)
+    const w = await boot(nodes.savedQuery)
+    hoisted.createTabMock.mockClear()
+    hoisted.updateTabSqlMock.mockClear()
+    hoisted.markTabSavedMock.mockClear()
+
+    await pick(w, '日报查询', '打开')
+
+    expect(hoisted.switchTabMock).toHaveBeenCalledWith(boundTab.id)
+    expect(hoisted.createTabMock).not.toHaveBeenCalled()
+    expect(hoisted.updateTabSqlMock).not.toHaveBeenCalled()
+    expect(hoisted.markTabSavedMock).not.toHaveBeenCalled()
+    expect(boundTab.sql).toBe('select dirty draft')
+    expect(editorText).toBe('select dirty draft')
+  })
+
+  it('重复打开旧 tab → 补绑定查询 id 后切换，不覆盖 dirty SQL', async () => {
+    const legacyTab = {
+      id: 'legacy-query', modelUri: 'inmemory://legacy-query', mode: 'query',
+      title: '日报查询', sql: 'select legacy dirty', savedSql: 'select old',
+      connectionId: 1, database: 'demo', schemaName: undefined,
+    }
+    openTabs.push(legacyTab)
+    const w = await boot(nodes.savedQuery)
+    hoisted.updateTabSqlMock.mockClear()
+    hoisted.markTabSavedMock.mockClear()
+
+    await pick(w, '日报查询', '打开')
+
+    expect(hoisted.setSavedQueryIdMock).toHaveBeenCalledWith(legacyTab.id, 11)
+    expect(hoisted.switchTabMock).toHaveBeenCalledWith(legacyTab.id)
+    expect(hoisted.updateTabSqlMock).not.toHaveBeenCalled()
+    expect(hoisted.markTabSavedMock).not.toHaveBeenCalled()
+    expect(legacyTab.sql).toBe('select legacy dirty')
   })
 
   it('打开后执行 → SQL 原样提交到只读分页接口，结果落回该 tab', async () => {
@@ -3193,12 +3444,19 @@ describe('dbObject 节点 · 已保存查询', () => {
     expect(JSON.stringify(activeTab.resultState.rows)).toContain('42')
   })
 
-  it('重命名 → updateSavedQuery(id, {name}) 并提示新名称', async () => {
+  it('重命名 → updateSavedQuery(id, {name}) 并优先同步已绑定 tab', async () => {
+    const boundTab = {
+      id: 'bound-query', modelUri: 'inmemory://bound-query', mode: 'query', savedQueryId: 11,
+      title: '旧标题', sql: 'select dirty draft', savedSql: 'select old',
+      connectionId: 1, database: 'demo', schemaName: undefined,
+    }
+    openTabs.push(boundTab)
     vi.spyOn(ElMessageBox, 'prompt').mockResolvedValue({ value: '日报查询V2' } as any)
     const w = await boot(nodes.savedQuery)
     await pick(w, '日报查询', '重命名')
     await flushPromises()
     expect(hoisted.updateSavedQueryMock).toHaveBeenCalledWith(11, { name: '日报查询V2' })
+    expect(boundTab.title).toBe('日报查询V2')
     expect(ElMessage.success).toHaveBeenCalledWith('已重命名为：日报查询V2')
   })
 
@@ -3215,12 +3473,15 @@ describe('dbObject 节点 · 已保存查询', () => {
     expect(ElMessage.warning).toHaveBeenCalledWith('同一库下已存在同名查询')
   })
 
-  it('删除 → 确认后 deleteSavedQuery(id)', async () => {
+  it('删除 → 确认后 deleteSavedQuery(id) 并解除已打开 tab 绑定', async () => {
+    activeTab.savedQueryId = 11
     vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as any)
     const w = await boot(nodes.savedQuery)
     await pick(w, '日报查询', '删除')
     await flushPromises()
     expect(hoisted.deleteSavedQueryMock).toHaveBeenCalledWith(11)
+    expect(hoisted.setSavedQueryIdMock).toHaveBeenCalledWith(activeTab.id, undefined)
+    expect(activeTab.savedQueryId).toBeUndefined()
     expect(ElMessage.success).toHaveBeenCalledWith('已删除查询')
   })
 
@@ -3230,6 +3491,109 @@ describe('dbObject 节点 · 已保存查询', () => {
     await pick(w, '日报查询', '删除')
     await flushPromises()
     expect(hoisted.deleteSavedQueryMock).not.toHaveBeenCalled()
+  })
+})
+
+describe('编辑器保存查询', () => {
+  it('create 完成前不标记，成功后绑定 id、持久化并提示成功', async () => {
+    Object.assign(activeTab, { title: '新查询', sql: 'select 1', savedSql: 'select 1' })
+    const w = await boot()
+    editorText = 'select 2'
+    let resolveCreate!: (value: any) => void
+    hoisted.createSavedQueryMock.mockReturnValueOnce(new Promise(resolve => { resolveCreate = resolve }))
+    hoisted.markTabSavedMock.mockClear()
+
+    await clickSaveButton(w)
+
+    expect(hoisted.createSavedQueryMock).toHaveBeenCalledWith({
+      name: '新查询', sqlContent: 'select 2', dataSourceId: 1,
+      databaseName: 'demo', schemaName: 'public',
+    })
+    expect(hoisted.markTabSavedMock).not.toHaveBeenCalled()
+
+    resolveCreate({ id: 12 })
+    await flushPromises()
+    await nextTick()
+
+    expect(hoisted.setSavedQueryIdMock).toHaveBeenCalledWith('tab-1', 12)
+    expect(hoisted.markTabSavedMock).toHaveBeenCalledWith('tab-1')
+    expect(hoisted.persistToLocalStorageMock).toHaveBeenCalled()
+    expect(ElMessage.success).toHaveBeenCalledWith('已保存')
+  })
+
+  it('已绑定查询按 id 更新名称与 SQL，不按上下文另建', async () => {
+    Object.assign(activeTab, {
+      title: '日报查询', sql: 'select old', savedSql: 'select old', savedQueryId: 11,
+    })
+    const w = await boot()
+    editorText = 'select updated'
+
+    await clickSaveButton(w)
+
+    expect(hoisted.updateSavedQueryMock).toHaveBeenCalledWith(11, {
+      name: '日报查询', sqlContent: 'select updated',
+    })
+    expect(hoisted.createSavedQueryMock).not.toHaveBeenCalled()
+    expect(hoisted.setSavedQueryIdMock).toHaveBeenCalledWith('tab-1', 11)
+    expect(hoisted.markTabSavedMock).toHaveBeenCalledWith('tab-1')
+    expect(ElMessage.success).toHaveBeenCalledWith('已保存')
+  })
+
+  it('创建失败不标记、不持久化、不提示成功并保持 dirty', async () => {
+    Object.assign(activeTab, { title: '失败查询', sql: 'select old', savedSql: 'select old' })
+    const w = await boot()
+    editorText = 'select dirty'
+    hoisted.createSavedQueryMock.mockRejectedValueOnce(new Error('network down'))
+
+    await clickSaveButton(w)
+
+    expect(activeTab.sql).toBe('select dirty')
+    expect(activeTab.savedSql).toBe('select old')
+    expect(hoisted.markTabSavedMock).not.toHaveBeenCalled()
+    expect(hoisted.persistToLocalStorageMock).not.toHaveBeenCalled()
+    expect(ElMessage.success).not.toHaveBeenCalledWith('已保存')
+    expect(ElMessage.error).toHaveBeenCalledWith('保存失败：network down')
+  })
+
+  it('本地 tab 最前分流到 writeSqlFile，成功后标记、持久化且不调用 saved_query', async () => {
+    Object.assign(activeTab, {
+      title: 'daily.sql', sql: 'select old', savedSql: 'select old',
+      localSqlRootPath: 'C:/team/sql', localSqlRelativePath: 'reports/daily.sql',
+      connectionId: null, database: '',
+    })
+    const w = await boot()
+    editorText = 'select local updated'
+
+    await clickSaveButton(w)
+
+    expect(hoisted.writeLocalSqlFileMock).toHaveBeenCalledWith(
+      'C:/team/sql', 'reports/daily.sql', 'select local updated'
+    )
+    expect(hoisted.createSavedQueryMock).not.toHaveBeenCalled()
+    expect(hoisted.updateSavedQueryMock).not.toHaveBeenCalled()
+    expect(hoisted.markTabSavedMock).toHaveBeenCalledWith('tab-1')
+    expect(hoisted.persistToLocalStorageMock).toHaveBeenCalled()
+    expect(activeTab.savedSql).toBe('select local updated')
+  })
+
+  it('本地写回失败保持 dirty，且不触发 saved_query 或持久化', async () => {
+    Object.assign(activeTab, {
+      title: 'daily.sql', sql: 'select old', savedSql: 'select old',
+      localSqlRootPath: 'C:/team/sql', localSqlRelativePath: 'reports/daily.sql',
+    })
+    hoisted.writeLocalSqlFileMock.mockResolvedValueOnce({ success: false, error: 'disk full' })
+    const w = await boot()
+    editorText = 'select dirty local'
+
+    await clickSaveButton(w)
+
+    expect(activeTab.sql).toBe('select dirty local')
+    expect(activeTab.savedSql).toBe('select old')
+    expect(hoisted.markTabSavedMock).not.toHaveBeenCalled()
+    expect(hoisted.persistToLocalStorageMock).not.toHaveBeenCalled()
+    expect(hoisted.createSavedQueryMock).not.toHaveBeenCalled()
+    expect(hoisted.updateSavedQueryMock).not.toHaveBeenCalled()
+    expect(ElMessage.error).toHaveBeenCalledWith('保存本地 SQL 文件失败：disk full')
   })
 })
 

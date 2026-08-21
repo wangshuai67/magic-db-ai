@@ -252,12 +252,7 @@ export async function placeCursorOnLine(page: Page, lineNumber: number) {
   expect(await readSelection(page), '光标定位后不应有选区').toBe('')
 }
 
-/** 结果集标签（排除左侧的「运行标签」，两者共用 .result-set-tab 类）。 */
+/** 同一次多语句执行产生的结果集标签。 */
 export function resultSetTabs(page: Page) {
-  return page.locator('.result-set-tabs .result-set-tab:not(.result-run-tab)')
-}
-
-/** 运行标签（每次执行一个）。 */
-export function resultRunTabs(page: Page) {
-  return page.locator('.result-set-tabs .result-run-tab')
+  return page.locator('.result-set-tabs .result-set-tab')
 }

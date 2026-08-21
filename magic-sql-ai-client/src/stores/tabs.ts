@@ -1,10 +1,18 @@
 import { defineStore } from 'pinia'
 import { computed, ref, watch } from 'vue'
 import type { LastExecution } from './workbench'
-import type { ExecutionMessage, QueryResultRun, SqlRunStatus, WorkbenchBrowserResult } from '../types/workbench'
+import type {
+  ExecutionMessage,
+  QueryResultRun,
+  ResultRunUiState,
+  SqlRunStatus,
+  WorkbenchBrowserResult
+} from '../types/workbench'
 import { storageGet, storageSet, storageRemove } from '../utils/storage'
-import type { ResultRunUiState } from '../types/workbench'
 import {
+  DEFAULT_MAX_RESULT_RUNS,
+  MAX_RESULT_RUNS_MAX,
+  MAX_RESULT_RUNS_MIN,
   buildSqlPreview,
   createResultRun,
   nextResultRunSequence,
@@ -12,7 +20,6 @@ import {
   projectResultRun,
   selectEvictableResultRunIds
 } from '../utils/workbench/resultRuns'
-import { DEFAULT_MAX_RESULT_RUNS } from '../utils/workbench/resultRuns'
 
 /* ------------------------------------------------------------------ */
 /*  Types                                                              */
@@ -59,13 +66,15 @@ export interface KafkaTabInfo {
 export interface VectorTabInfo {
   title: string
   collection: string
+  /** 数据库类型；旧版持久化 tab 缺省时按 Qdrant 处理 */
+  dbType?: string
   /** 向量维度；null 表示未知（空集合 / 版本差异），UI 不显示维度徽标 */
   dimension?: number | null
 }
 
 export type SqlTabMode = 'query' | 'script' | 'data' | 'meta' | 'ddl' | 'designer' | 'redis' | 'redisTool' | 'kafka' | 'vector'
 
-export type { ExecutionMessage, QueryResultRun, SqlRunStatus }
+export type { ExecutionMessage }
 
 export interface SqlTabState {
   id: string
@@ -80,6 +89,9 @@ export interface SqlTabState {
   connectionId: number | null
   database: string
   schemaName?: string
+  savedQueryId?: number
+  localSqlRootPath?: string
+  localSqlRelativePath?: string
 
   // Monaco model reference (not persisted)
   modelUri: string
@@ -92,14 +104,13 @@ export interface SqlTabState {
   lastExecution: LastExecution | null
 
   // Result state (per tab)
-  // 这四个字段仍然是结果区唯一的渲染源；结果运行只是把它们按执行归档一份，
-  // 切换结果标签时再投影回来（见 utils/workbench/resultRuns.ts）。
+  // 扁平字段仍是唯一渲染源；`resultRuns` 只是归档层，切换标签时投影回这四个字段。
   resultState: WorkbenchBrowserResult
   resultSets: WorkbenchBrowserResult[]
   activeResultSetIndex: number
   executionMessages: ExecutionMessage[]
 
-  // 结果运行归档（仅内存，不持久化）
+  // 结果运行归档（只在内存，不持久化）
   resultRuns: QueryResultRun[]
   activeResultRunId?: string
 
@@ -124,27 +135,6 @@ export interface SqlTabState {
   createdAt: number
 }
 
-/** 一次执行结束时写回结果运行的补丁 */
-export interface FinishResultRunPatch {
-  status: SqlRunStatus
-  result?: WorkbenchBrowserResult
-  resultSets?: WorkbenchBrowserResult[]
-  executionMessages?: ExecutionMessage[]
-  error?: string
-  elapsedMs?: number
-  rowCount?: number
-  finishedAt?: number
-  /** 服务端回显的执行标识；与运行上记录的不一致则整个 patch 丢弃 */
-  executionId?: string
-  /**
-   * 只更新状态，不动已归档的数据。
-   *
-   * 失败 / 取消 / 超时走这条：原地重跑时被复用的运行就是「上一次的结果」，
-   * 把错误文本写进去等于把用户上一次跑出来的数据删了。
-   */
-  preservePayload?: boolean
-}
-
 /** Subset that gets persisted to localStorage */
 interface PersistedTab {
   id: string
@@ -155,6 +145,9 @@ interface PersistedTab {
   connectionId: number | null
   database: string
   schemaName?: string
+  savedQueryId?: number
+  localSqlRootPath?: string
+  localSqlRelativePath?: string
   viewStateJson: string | null
   metaInfo?: MetaInfo
   objectInfo?: ObjectInfo
@@ -169,6 +162,23 @@ interface PersistedState {
   version: number
   tabs: PersistedTab[]
   activeTabId: string | null
+  recentTabIds?: string[]
+}
+
+/** 一次执行结束时回填的补丁 */
+export interface FinishResultRunPatch {
+  status: SqlRunStatus
+  result?: WorkbenchBrowserResult
+  resultSets?: WorkbenchBrowserResult[]
+  executionMessages?: ExecutionMessage[]
+  error?: string
+  elapsedMs?: number
+  rowCount?: number
+  finishedAt?: number
+  /** 后端这次执行的标识；和归档里的不一致就说明是迟到的旧响应 */
+  executionId?: string
+  /** 失败 / 取消时保留上一次的结果，避免结果区被清空 */
+  preservePayload?: boolean
 }
 
 /* ------------------------------------------------------------------ */
@@ -182,7 +192,7 @@ function emptyResult(): WorkbenchBrowserResult {
   return { breadcrumb: '', kind: 'grid', columns: [], rows: [] }
 }
 
-type CreateTabOpts = Partial<Pick<SqlTabState, 'sql' | 'mode' | 'connectionId' | 'database' | 'schemaName' | 'title' | 'metaInfo' | 'objectInfo' | 'designerInfo' | 'redisToolInfo' | 'kafkaInfo' | 'vectorInfo'>>
+type CreateTabOpts = Partial<Pick<SqlTabState, 'sql' | 'mode' | 'connectionId' | 'database' | 'schemaName' | 'savedQueryId' | 'localSqlRootPath' | 'localSqlRelativePath' | 'title' | 'metaInfo' | 'objectInfo' | 'designerInfo' | 'redisToolInfo' | 'kafkaInfo' | 'vectorInfo'>>
 
 function defaultTab(overrides?: CreateTabOpts): SqlTabState {
   const id = `sql-tab-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`
@@ -197,6 +207,9 @@ function defaultTab(overrides?: CreateTabOpts): SqlTabState {
     connectionId: overrides?.connectionId ?? null,
     database: overrides?.database ?? '',
     schemaName: overrides?.schemaName,
+    savedQueryId: overrides?.savedQueryId,
+    localSqlRootPath: overrides?.localSqlRootPath,
+    localSqlRelativePath: overrides?.localSqlRelativePath,
     modelUri: `inmemory://${id}`,
     viewStateJson: null,
     running: false,
@@ -232,11 +245,43 @@ function defaultTab(overrides?: CreateTabOpts): SqlTabState {
 export const useTabStore = defineStore('tabs', () => {
   const tabs = ref<SqlTabState[]>([])
   const activeTabId = ref<string | null>(null)
+  /** 最近使用优先，Ctrl+Tab 预览期间允许暂时不以 active 开头。 */
+  const recentTabIds = ref<string[]>([])
+  /** 每个 SQL 标签保留的结果运行数上限，由设置页写入 */
+  const maxResultRuns = ref(DEFAULT_MAX_RESULT_RUNS)
   let _tabSeq = 1
+  let suppressActiveTouch = false
 
   // -- Computed --
   const activeTab = computed(() => tabs.value.find(t => t.id === activeTabId.value) ?? null)
   const hasDirtyTabs = computed(() => tabs.value.some(t => t.sql !== t.savedSql))
+
+  function normalizeRecentTabIds(ids: string[], preferredId?: string | null): string[] {
+    const validIds = new Set(tabs.value.map(t => t.id))
+    const normalized: string[] = []
+    const append = (id: string | null | undefined) => {
+      if (id && validIds.has(id) && !normalized.includes(id)) normalized.push(id)
+    }
+    append(preferredId)
+    ids.forEach(append)
+    ;[...tabs.value]
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .forEach(tab => append(tab.id))
+    return normalized
+  }
+
+  function touchRecentTab(id: string) {
+    if (!tabs.value.some(t => t.id === id)) return
+    recentTabIds.value = normalizeRecentTabIds([id, ...recentTabIds.value], id)
+  }
+
+  function commitRecentTab(id = activeTabId.value) {
+    if (id) touchRecentTab(id)
+  }
+
+  function cleanRecentTabIds(preferredId?: string | null) {
+    recentTabIds.value = normalizeRecentTabIds(recentTabIds.value, preferredId)
+  }
 
   // -- Tab CRUD --
   function createTab(opts?: CreateTabOpts): SqlTabState {
@@ -249,6 +294,7 @@ export const useTabStore = defineStore('tabs', () => {
     }
     tabs.value.push(tab)
     activeTabId.value = tab.id
+    touchRecentTab(tab.id)
     return tab
   }
 
@@ -265,13 +311,15 @@ export const useTabStore = defineStore('tabs', () => {
     if (activeTabId.value === id) {
       if (tabs.value.length === 0) {
         // Auto-create a new tab
-        const newTab = createTab()
-        activeTabId.value = newTab.id
+        createTab()
       } else {
         // Select nearest tab
         const nextIdx = Math.min(idx, tabs.value.length - 1)
         activeTabId.value = tabs.value[nextIdx].id
+        cleanRecentTabIds(activeTabId.value)
       }
+    } else {
+      cleanRecentTabIds()
     }
     return activeTabId.value
   }
@@ -280,6 +328,9 @@ export const useTabStore = defineStore('tabs', () => {
     tabs.value = tabs.value.filter(t => t.id === keepId || t.running)
     if (!tabs.value.some(t => t.id === activeTabId.value)) {
       activeTabId.value = keepId
+      cleanRecentTabIds(activeTabId.value)
+    } else {
+      cleanRecentTabIds()
     }
   }
 
@@ -289,23 +340,30 @@ export const useTabStore = defineStore('tabs', () => {
     tabs.value = tabs.value.filter((t, i) => i <= idx || t.running)
     if (!tabs.value.some(t => t.id === activeTabId.value)) {
       activeTabId.value = tabs.value[tabs.value.length - 1]?.id ?? null
+      cleanRecentTabIds(activeTabId.value)
+    } else {
+      cleanRecentTabIds()
     }
   }
 
   function removeAllTabs() {
     tabs.value = tabs.value.filter(t => t.running)
     if (tabs.value.length === 0) {
-      const newTab = createTab()
-      activeTabId.value = newTab.id
+      createTab()
     } else if (!tabs.value.some(t => t.id === activeTabId.value)) {
       activeTabId.value = tabs.value[0].id
+      cleanRecentTabIds(activeTabId.value)
+    } else {
+      cleanRecentTabIds()
     }
   }
 
-  function switchTab(id: string) {
-    if (tabs.value.some(t => t.id === id)) {
-      activeTabId.value = id
-    }
+  function switchTab(id: string, options?: { touchRecent?: boolean }) {
+    if (!tabs.value.some(t => t.id === id)) return
+    suppressActiveTouch = options?.touchRecent === false
+    activeTabId.value = id
+    suppressActiveTouch = false
+    if (options?.touchRecent !== false) touchRecentTab(id)
   }
 
   // -- Per-tab state updates --
@@ -322,300 +380,74 @@ export const useTabStore = defineStore('tabs', () => {
     if (tab) tab.sql = sql
   }
 
-  function updateTabResult(id: string, result: WorkbenchBrowserResult, resultSets?: WorkbenchBrowserResult[], executionMessages?: ExecutionMessage[], runId?: string) {
+  /**
+   * 写入一次执行的结果。
+   *
+   * `runId` 省略时保持旧行为：刷新扁平字段，并同步写回当前活动归档。
+   * 传了 `runId` 时只更新目标归档；只有目标仍是活动运行才投影到扁平字段，
+   * 否则后台跑完的响应会盖掉用户已经切回去看的那份结果。
+   */
+  function updateTabResult(
+    id: string,
+    result: WorkbenchBrowserResult,
+    resultSets?: WorkbenchBrowserResult[],
+    executionMessages?: ExecutionMessage[],
+    runId?: string
+  ) {
     const idx = tabs.value.findIndex(t => t.id === id)
     if (idx < 0) return
     const tab = tabs.value[idx]
-    // runId 标出结果归属的运行。不传时沿用旧行为：写进当前活动运行。
-    // 「在新结果标签执行」途中用户切回旧结果标签时，活动运行 ≠ 本次执行的运行，
-    // 不写死归属会把新结果盖进旧运行，旧数据直接蒸发。
-    const targetRunId = runId ?? tab.activeResultRunId
-    const isForegroundRun = !targetRunId || targetRunId === tab.activeResultRunId
-    const resultRuns = targetRunId
-      ? tab.resultRuns.map(run => run.id === targetRunId
+    const targetId = runId ?? tab.activeResultRunId
+    const runIdx = targetId ? tab.resultRuns.findIndex(r => r.id === targetId) : -1
+
+    const nextRuns = runIdx >= 0
+      ? tab.resultRuns.map((run, i) => i === runIdx
         ? {
             ...run,
             result,
-            resultSets: resultSets ?? run.resultSets,
-            activeResultSetIndex: isForegroundRun ? tab.activeResultSetIndex : (resultSets ? 0 : run.activeResultSetIndex)
+            resultSets: resultSets ?? [],
+            activeResultSetIndex: resultSets ? 0 : run.activeResultSetIndex,
+            executionMessages: executionMessages ?? run.executionMessages
           }
         : run)
       : tab.resultRuns
-    // 结果属于后台运行时只更新归档：用户正在看的旧结果（扁平字段）不能被替换。
-    if (!isForegroundRun) {
-      tabs.value[idx] = { ...tab, resultRuns }
+
+    // 目标不是前台运行：只动归档
+    if (runIdx >= 0 && tab.resultRuns[runIdx].id !== tab.activeResultRunId) {
+      tabs.value[idx] = { ...tab, resultRuns: nextRuns }
       return
     }
+
     tabs.value[idx] = {
       ...tab,
+      resultRuns: nextRuns,
       resultState: result,
       resultSets: resultSets ?? [],
       activeResultSetIndex: resultSets ? 0 : tab.activeResultSetIndex,
-      executionMessages: executionMessages ?? tab.executionMessages,
-      resultRuns
+      executionMessages: executionMessages ?? tab.executionMessages
     }
-  }
-
-  /* ---------------- 结果运行（result runs） ---------------- */
-
-  /** 每个 tab 保留的结果运行数量上限，由设置页驱动（见 stores/ui.ts 的 maxResultRuns）。 */
-  const maxResultRuns = ref(DEFAULT_MAX_RESULT_RUNS)
-
-  function setMaxResultRuns(value: number) {
-    const n = Math.floor(Number(value))
-    if (!Number.isFinite(n) || n < 1) return
-    maxResultRuns.value = n
-    for (const tab of tabs.value) evictResultRuns(tab)
-  }
-
-  function captureRunUi(tab: SqlTabState): ResultRunUiState {
-    return {
-      resultPage: tab.resultPage,
-      resultPageSize: tab.resultPageSize,
-      resultSearch: tab.resultSearch,
-      resultSort: tab.resultSort,
-      activeResultTab: tab.activeResultTab,
-      dataViewMode: tab.dataViewMode,
-      showDataTab: tab.showDataTab,
-      showTableListTab: tab.showTableListTab
-    }
-  }
-
-  /** 把某个运行投影回 tab 的扁平结果字段 —— 结果区只认扁平字段。 */
-  function applyProjection(tab: SqlTabState, run: QueryResultRun | null | undefined) {
-    const projection = projectResultRun(run, emptyResult)
-    const patch: Partial<SqlTabState> = {
-      resultState: projection.resultState,
-      resultSets: projection.resultSets,
-      activeResultSetIndex: projection.activeResultSetIndex,
-      executionMessages: projection.executionMessages
-    }
-    if (run?.ui) Object.assign(patch, run.ui)
-    replaceTab(tab.id, patch)
-  }
-
-  function replaceTab(id: string, patch: Partial<SqlTabState>) {
-    const idx = tabs.value.findIndex(t => t.id === id)
-    if (idx >= 0) tabs.value[idx] = { ...tabs.value[idx], ...patch }
-  }
-
-  /** 超出上限时按 LRU 淘汰；活动中/运行中/固定/忙碌的运行永不淘汰。 */
-  function evictResultRuns(tab: SqlTabState) {
-    const doomed = selectEvictableResultRunIds(tab.resultRuns, maxResultRuns.value, { activeRunId: tab.activeResultRunId })
-    if (doomed.length === 0) return
-    const kept = tab.resultRuns.filter(run => !doomed.includes(run.id))
-    replaceTab(tab.id, { resultRuns: kept })
   }
 
   /**
-   * 开始一次执行：复用当前运行（普通执行）或新建一个运行（在新结果标签执行）。
-   *
-   * 普通执行沿用旧行为 —— 请求还在路上时结果区继续显示上一次的数据，不闪空。
-   * 新标签执行会立刻切到空的新标签，旧运行原样留在归档里。
+   * 多语句结果集切换：切换后重置当前结果的分页、搜索和排序。
+   * 多语句结果留在同一个结果运行内部，不新建标签。
    */
-  function beginResultRun(
-    tabId: string,
-    opts: { sql: string; database?: string; executionId?: string; newTab?: boolean; startedAt?: number }
-  ): QueryResultRun | null {
-    const tab = tabs.value.find(t => t.id === tabId)
-    if (!tab) return null
-
-    const active = tab.resultRuns.find(r => r.id === tab.activeResultRunId)
-    if (!opts.newTab && active) {
-      // 原地重跑：id / 序号 / 标题都保持不变，用户看到的是同一个结果标签在刷新
-      const refreshed: QueryResultRun = {
-        ...active,
-        executionId: opts.executionId,
-        sql: opts.sql,
-        sqlPreview: buildSqlPreview(opts.sql),
-        database: opts.database,
-        startedAt: opts.startedAt ?? Date.now(),
-        finishedAt: undefined,
-        status: 'running',
-        elapsedMs: undefined,
-        rowCount: undefined,
-        error: undefined
-      }
-      replaceTab(tab.id, { resultRuns: tab.resultRuns.map(r => (r.id === active.id ? refreshed : r)) })
-      return refreshed
-    }
-
-    const run = createResultRun({
-      id: `run-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`,
-      sequence: nextResultRunSequence(tab.resultRuns),
-      sql: opts.sql,
-      database: opts.database,
-      executionId: opts.executionId,
-      startedAt: opts.startedAt
-    })
-    replaceTab(tab.id, { resultRuns: [...tab.resultRuns, run], activeResultRunId: run.id })
-    const next = tabs.value.find(t => t.id === tabId)
-    if (next) {
-      applyProjection(next, run)
-      evictResultRuns(tabs.value.find(t => t.id === tabId)!)
-    }
-    return run
-  }
-
-  /**
-   * 一次执行结束，把结果写回对应的运行。
-   *
-   * 两道闸门：运行必须还在（可能已被关闭或淘汰），executionId 必须对得上
-   * （取消后重跑的旧响应不能污染新运行）。任一不满足就整条丢弃，返回 false。
-   */
-  function finishResultRun(tabId: string, runId: string, patch: FinishResultRunPatch): boolean {
-    const tab = tabs.value.find(t => t.id === tabId)
-    if (!tab) return false
-    const run = tab.resultRuns.find(r => r.id === runId)
-    if (!run) return false
-    if (patch.executionId && run.executionId && patch.executionId !== run.executionId) return false
-
-    const updated: QueryResultRun = {
-      ...run,
-      status: patch.status,
-      error: patch.error,
-      elapsedMs: patch.elapsedMs,
-      rowCount: patch.rowCount,
-      finishedAt: patch.finishedAt ?? Date.now()
-    }
-    if (!patch.preservePayload) {
-      updated.result = patch.result ?? run.result
-      updated.resultSets = patch.resultSets ?? []
-      updated.activeResultSetIndex = 0
-      updated.executionMessages = patch.executionMessages ?? []
-      updated.ui = undefined
-    }
-    replaceTab(tab.id, { resultRuns: tab.resultRuns.map(r => (r.id === runId ? updated : r)) })
-
-    const current = tabs.value.find(t => t.id === tabId)
-    if (current && current.activeResultRunId === runId && !patch.preservePayload) {
-      const projection = projectResultRun(updated, emptyResult)
-      replaceTab(tab.id, {
-        resultState: projection.resultState,
-        resultSets: projection.resultSets,
-        activeResultSetIndex: projection.activeResultSetIndex,
-        executionMessages: projection.executionMessages
-      })
-    }
-    return true
-  }
-
-  /** 切换到另一个结果标签：先把当前 UI 快照存回旧运行，再投影新运行。 */
-  function setActiveResultRun(tabId: string, runId: string): boolean {
-    const tab = tabs.value.find(t => t.id === tabId)
-    if (!tab) return false
-    const target = tab.resultRuns.find(r => r.id === runId)
-    if (!target) return false
-    if (tab.activeResultRunId === runId) return true
-
-    const runs = tab.resultRuns.map(r =>
-      r.id === tab.activeResultRunId ? { ...r, ui: captureRunUi(tab) } : r
-    )
-    replaceTab(tab.id, { resultRuns: runs, activeResultRunId: runId })
-    const next = tabs.value.find(t => t.id === tabId)
-    if (next) applyProjection(next, next.resultRuns.find(r => r.id === runId))
-    return true
-  }
-
-  /** 关闭一个结果标签。运行中的结果不允许关闭 —— 先取消再关。 */
-  function removeResultRun(tabId: string, runId: string): boolean {
-    const tab = tabs.value.find(t => t.id === tabId)
-    if (!tab) return false
-    const idx = tab.resultRuns.findIndex(r => r.id === runId)
-    if (idx < 0) return false
-    if (tab.resultRuns[idx].status === 'running') return false
-
-    const remaining = tab.resultRuns.filter(r => r.id !== runId)
-    const wasActive = tab.activeResultRunId === runId
-    const nextActiveId = wasActive ? pickAdjacentResultRunId(remaining, idx) : tab.activeResultRunId ?? null
-    replaceTab(tab.id, { resultRuns: remaining, activeResultRunId: nextActiveId ?? undefined })
-    if (wasActive) {
-      const next = tabs.value.find(t => t.id === tabId)
-      if (next) applyProjection(next, next.resultRuns.find(r => r.id === nextActiveId))
-    }
-    return true
-  }
-
-  /** 关闭其它结果：保留目标、运行中和固定的。 */
-  function removeOtherResultRuns(tabId: string, keepRunId: string) {
-    const tab = tabs.value.find(t => t.id === tabId)
-    if (!tab) return
-    const remaining = tab.resultRuns.filter(r => r.id === keepRunId || r.status === 'running' || r.pinned)
-    if (remaining.length === tab.resultRuns.length) return
-    const keepExists = remaining.some(r => r.id === keepRunId)
-    replaceTab(tab.id, { resultRuns: remaining, activeResultRunId: keepExists ? keepRunId : remaining[0]?.id })
-    const next = tabs.value.find(t => t.id === tabId)
-    if (next) applyProjection(next, next.resultRuns.find(r => r.id === next.activeResultRunId))
-  }
-
-  /** 关闭右侧结果：保留位置在目标之前的、运行中和固定的。 */
-  function removeRightResultRuns(tabId: string, fromRunId: string) {
-    const tab = tabs.value.find(t => t.id === tabId)
-    if (!tab) return
-    const idx = tab.resultRuns.findIndex(r => r.id === fromRunId)
-    if (idx < 0) return
-    const remaining = tab.resultRuns.filter((r, i) => i <= idx || r.status === 'running' || r.pinned)
-    if (remaining.length === tab.resultRuns.length) return
-    const activeStillThere = remaining.some(r => r.id === tab.activeResultRunId)
-    replaceTab(tab.id, {
-      resultRuns: remaining,
-      activeResultRunId: activeStillThere ? tab.activeResultRunId : fromRunId
-    })
-    if (!activeStillThere) {
-      const next = tabs.value.find(t => t.id === tabId)
-      if (next) applyProjection(next, next.resultRuns.find(r => r.id === fromRunId))
-    }
-  }
-
-  /** 固定/取消固定：固定的结果不参与 LRU 淘汰。 */
-  function toggleResultRunPinned(tabId: string, runId: string): boolean {
-    const tab = tabs.value.find(t => t.id === tabId)
-    if (!tab) return false
-    const run = tab.resultRuns.find(r => r.id === runId)
-    if (!run) return false
-    replaceTab(tab.id, {
-      resultRuns: tab.resultRuns.map(r => (r.id === runId ? { ...r, pinned: !r.pinned } : r))
-    })
-    return !run.pinned
-  }
-
-  /** 标记运行忙碌（导出/编辑中），忙碌期间不参与 LRU 淘汰。 */
-  function setResultRunBusy(tabId: string, runId: string, busy: boolean) {
-    const tab = tabs.value.find(t => t.id === tabId)
-    if (!tab) return
-    if (!tab.resultRuns.some(r => r.id === runId)) return
-    replaceTab(tab.id, {
-      resultRuns: tab.resultRuns.map(r => (r.id === runId ? { ...r, busy } : r))
-    })
-  }
-
-  /** 多语句结果集切换：只动当前运行内部的下标，不新建运行。 */
   function setActiveResultSetIndex(tabId: string, index: number) {
-    const tab = tabs.value.find(t => t.id === tabId)
-    if (!tab) return
-    const runId = tab.activeResultRunId
-    if (runId) {
-      replaceTab(tab.id, {
-        resultRuns: tab.resultRuns.map(r => (r.id === runId ? { ...r, activeResultSetIndex: index } : r))
-      })
-    }
-    const next = tabs.value.find(t => t.id === tabId)
-    if (!next) return
-    const sets = next.resultSets
-    if (index < 0 || index >= sets.length) return
-    replaceTab(tab.id, {
-      resultState: sets[index],
+    const idx = tabs.value.findIndex(t => t.id === tabId)
+    if (idx < 0) return
+    const tab = tabs.value[idx]
+    if (index < 0 || index >= tab.resultSets.length) return
+    tabs.value[idx] = {
+      ...tab,
+      resultRuns: tab.resultRuns.map(run => run.id === tab.activeResultRunId
+        ? { ...run, activeResultSetIndex: index, result: tab.resultSets[index] }
+        : run),
+      resultState: tab.resultSets[index],
       activeResultSetIndex: index,
       resultPage: 1,
       resultSearch: '',
       resultSort: null
-    })
-  }
-
-  function activeResultRun(tabId?: string): QueryResultRun | null {
-    const tab = tabId ? tabs.value.find(t => t.id === tabId) : activeTab.value
-    if (!tab) return null
-    return tab.resultRuns.find(r => r.id === tab.activeResultRunId) ?? null
+    }
   }
 
   function setTabRunning(id: string, running: boolean) {
@@ -646,6 +478,11 @@ export const useTabStore = defineStore('tabs', () => {
     if (tab) tab.savedSql = tab.sql
   }
 
+  function setSavedQueryId(tabId: string, savedQueryId: number | undefined) {
+    const tab = tabs.value.find(t => t.id === tabId)
+    if (tab) tab.savedQueryId = savedQueryId
+  }
+
   function isTabDirty(id: string): boolean {
     const tab = tabs.value.find(t => t.id === id)
     return tab ? tab.sql !== tab.savedSql : false
@@ -653,8 +490,287 @@ export const useTabStore = defineStore('tabs', () => {
 
   function updateTabResultUi(id: string, patch: Partial<Pick<SqlTabState, 'dataViewMode' | 'activeResultTab' | 'resultSearch' | 'resultPage' | 'resultPageSize' | 'resultSort' | 'showDataTab' | 'showTableListTab' | 'activeResultSetIndex'>>) {
     const idx = tabs.value.findIndex(t => t.id === id)
-    if (idx >= 0) {
-      tabs.value[idx] = { ...tabs.value[idx], ...patch }
+    if (idx < 0) return
+    const tab = { ...tabs.value[idx], ...patch }
+    // 分页 / 搜索 / 排序等视图状态同步进活动归档，切回来才能回到原来的位置
+    tabs.value[idx] = tab.activeResultRunId
+      ? {
+          ...tab,
+          resultRuns: tab.resultRuns.map(run => run.id === tab.activeResultRunId
+            ? { ...run, ui: captureRunUi(tab) }
+            : run)
+        }
+      : tab
+  }
+
+  /* ---------------------------------------------------------------- */
+  /*  结果运行归档（多结果标签）                                        */
+  /* ---------------------------------------------------------------- */
+
+  const activeResultRun = computed<QueryResultRun | null>(() => {
+    const tab = activeTab.value
+    if (!tab?.activeResultRunId) return null
+    return tab.resultRuns.find(r => r.id === tab.activeResultRunId) ?? null
+  })
+
+  function setMaxResultRuns(value: number) {
+    const next = Math.min(MAX_RESULT_RUNS_MAX, Math.max(MAX_RESULT_RUNS_MIN, Math.floor(Number(value)) || DEFAULT_MAX_RESULT_RUNS))
+    maxResultRuns.value = next
+    // 上限调小后立刻按 LRU 收敛，受保护的运行仍然留下
+    tabs.value.forEach((tab, idx) => {
+      const drop = selectEvictableResultRunIds(tab.resultRuns, next, { activeRunId: tab.activeResultRunId })
+      if (drop.length === 0) return
+      tabs.value[idx] = { ...tab, resultRuns: tab.resultRuns.filter(r => !drop.includes(r.id)) }
+    })
+  }
+
+  /** 把当前扁平的视图状态抄一份给归档 */
+  function captureRunUi(tab: SqlTabState): ResultRunUiState {
+    return {
+      resultPage: tab.resultPage,
+      resultPageSize: tab.resultPageSize,
+      resultSearch: tab.resultSearch,
+      resultSort: tab.resultSort,
+      activeResultTab: tab.activeResultTab,
+      dataViewMode: tab.dataViewMode,
+      showDataTab: tab.showDataTab,
+      showTableListTab: tab.showTableListTab
+    }
+  }
+
+  /**
+   * 开始一次执行。
+   * 默认在当前结果标签原地重跑（id / 序号 / 标题都不变）；
+   * `newTab: true` 才新开一个结果标签并保留旧运行的数据。
+   */
+  function beginResultRun(
+    tabId: string,
+    opts: { sql: string; executionId?: string; database?: string; newTab?: boolean; startedAt?: number }
+  ): QueryResultRun | null {
+    const idx = tabs.value.findIndex(t => t.id === tabId)
+    if (idx < 0) return null
+    const tab = tabs.value[idx]
+    const startedAt = opts.startedAt ?? Date.now()
+    const current = tab.activeResultRunId ? tab.resultRuns.find(r => r.id === tab.activeResultRunId) : undefined
+
+    // 原地重跑：只重置执行相关字段，保留已有结果供失败/取消时继续展示
+    if (!opts.newTab && current) {
+      const refreshed: QueryResultRun = {
+        ...current,
+        sql: opts.sql,
+        sqlPreview: buildSqlPreview(opts.sql),
+        database: opts.database ?? current.database,
+        executionId: opts.executionId,
+        startedAt,
+        finishedAt: undefined,
+        status: 'running',
+        elapsedMs: undefined,
+        rowCount: undefined,
+        error: undefined
+      }
+      tabs.value[idx] = {
+        ...tab,
+        resultRuns: tab.resultRuns.map(r => (r.id === refreshed.id ? refreshed : r))
+      }
+      return refreshed
+    }
+
+    const created = createResultRun({
+      id: `result-run-${startedAt}-${Math.random().toString(16).slice(2, 6)}`,
+      sequence: nextResultRunSequence(tab.resultRuns),
+      sql: opts.sql,
+      database: opts.database ?? tab.database,
+      executionId: opts.executionId,
+      startedAt
+    })
+    // 新标签先接管前台，再按上限淘汰旧的（活动 / 运行中 / 固定 / 忙碌都不动）
+    // 让位前先把旧运行的视图状态存走，切回去才能回到原来的分页与搜索
+    const handedOver = tab.activeResultRunId
+      ? tab.resultRuns.map(r => (r.id === tab.activeResultRunId ? { ...r, ui: captureRunUi(tab) } : r))
+      : tab.resultRuns
+    const withNew = [...handedOver, created]
+    const drop = selectEvictableResultRunIds(withNew, maxResultRuns.value, { activeRunId: created.id })
+    tabs.value[idx] = {
+      ...tab,
+      resultRuns: withNew.filter(r => !drop.includes(r.id)),
+      activeResultRunId: created.id,
+      // 新结果从第一页干净开始，否则会带着上一个运行的第 N 页与搜索词
+      resultPage: 1,
+      resultSearch: '',
+      resultSort: null
+    }
+    return created
+  }
+
+  /**
+   * 结束一次执行。
+   * 返回 `false` 表示这条响应已经作废（运行被关掉，或 executionId 已经不是当前那一次）。
+   */
+  function finishResultRun(tabId: string, runId: string, patch: FinishResultRunPatch): boolean {
+    const idx = tabs.value.findIndex(t => t.id === tabId)
+    if (idx < 0) return false
+    const tab = tabs.value[idx]
+    const runIdx = tab.resultRuns.findIndex(r => r.id === runId)
+    if (runIdx < 0) return false
+    const run = tab.resultRuns[runIdx]
+    // 迟到的旧响应：executionId 已经被后续执行换掉
+    if (patch.executionId !== undefined && run.executionId !== undefined && patch.executionId !== run.executionId) {
+      return false
+    }
+
+    const hasNewPayload = patch.result !== undefined || patch.resultSets !== undefined
+    const keepPayload = !hasNewPayload && patch.preservePayload === true
+    const nextSets = hasNewPayload ? (patch.resultSets ?? []) : (keepPayload ? run.resultSets : [])
+    const nextResult = hasNewPayload
+      ? (patch.result ?? patch.resultSets?.[0])
+      : (keepPayload ? run.result : undefined)
+    const finishedAt = patch.finishedAt ?? Date.now()
+
+    const finished: QueryResultRun = {
+      ...run,
+      status: patch.status,
+      finishedAt,
+      elapsedMs: patch.elapsedMs ?? Math.max(0, finishedAt - run.startedAt),
+      rowCount: patch.rowCount ?? (nextResult?.rows?.length ?? run.rowCount),
+      result: nextResult,
+      resultSets: nextSets,
+      activeResultSetIndex: hasNewPayload ? 0 : run.activeResultSetIndex,
+      executionMessages: patch.executionMessages ?? run.executionMessages,
+      error: patch.status === 'success' ? undefined : patch.error
+    }
+    const nextRuns = tab.resultRuns.map((r, i) => (i === runIdx ? finished : r))
+
+    // 后台完成的运行不许动前台正在看的结果
+    if (finished.id !== tab.activeResultRunId) {
+      tabs.value[idx] = { ...tab, resultRuns: nextRuns }
+      return true
+    }
+
+    const projection = projectResultRun(finished, emptyResult)
+    tabs.value[idx] = { ...tab, resultRuns: nextRuns, ...projection }
+    return true
+  }
+
+  /** 切换结果标签：先存走当前的视图状态，再投影目标运行 */
+  function setActiveResultRun(tabId: string, runId: string): boolean {
+    const idx = tabs.value.findIndex(t => t.id === tabId)
+    if (idx < 0) return false
+    const tab = tabs.value[idx]
+    const target = tab.resultRuns.find(r => r.id === runId)
+    if (!target) return false
+
+    const runs = tab.resultRuns.map(run => (run.id === tab.activeResultRunId ? { ...run, ui: captureRunUi(tab) } : run))
+    const projection = projectResultRun(target, emptyResult)
+    const ui = target.ui
+    tabs.value[idx] = {
+      ...tab,
+      resultRuns: runs,
+      activeResultRunId: runId,
+      ...projection,
+      resultPage: ui?.resultPage ?? 1,
+      resultPageSize: ui?.resultPageSize ?? tab.resultPageSize,
+      resultSearch: ui?.resultSearch ?? '',
+      resultSort: ui?.resultSort ?? null,
+      activeResultTab: ui?.activeResultTab ?? tab.activeResultTab,
+      dataViewMode: ui?.dataViewMode ?? tab.dataViewMode,
+      showDataTab: ui?.showDataTab ?? tab.showDataTab,
+      showTableListTab: ui?.showTableListTab ?? tab.showTableListTab
+    }
+    return true
+  }
+
+  /** 关闭一个结果标签；运行中的拒绝关闭，返回 `false` */
+  function removeResultRun(tabId: string, runId: string): boolean {
+    const idx = tabs.value.findIndex(t => t.id === tabId)
+    if (idx < 0) return false
+    const tab = tabs.value[idx]
+    const runIdx = tab.resultRuns.findIndex(r => r.id === runId)
+    if (runIdx < 0) return false
+    if (tab.resultRuns[runIdx].status === 'running') return false
+
+    const rest = tab.resultRuns.filter(r => r.id !== runId)
+    if (tab.activeResultRunId !== runId) {
+      tabs.value[idx] = { ...tab, resultRuns: rest }
+      return true
+    }
+
+    // 关掉的是前台：原位置被后一个补上，末尾则回落到前一个
+    const nextId = pickAdjacentResultRunId(rest, runIdx)
+    const next = nextId ? rest.find(r => r.id === nextId) : undefined
+    const projection = projectResultRun(next ?? null, emptyResult)
+    tabs.value[idx] = {
+      ...tab,
+      resultRuns: rest,
+      activeResultRunId: nextId ?? undefined,
+      ...projection,
+      resultPage: next?.ui?.resultPage ?? 1,
+      resultSearch: next?.ui?.resultSearch ?? '',
+      resultSort: next?.ui?.resultSort ?? null
+    }
+    return true
+  }
+
+  /** 关闭其他：保留锚点、固定的和运行中的 */
+  function removeOtherResultRuns(tabId: string, keepId: string) {
+    const idx = tabs.value.findIndex(t => t.id === tabId)
+    if (idx < 0) return
+    const tab = tabs.value[idx]
+    if (!tab.resultRuns.some(r => r.id === keepId)) return
+    const rest = tab.resultRuns.filter(r => r.id === keepId || r.pinned || r.status === 'running')
+    applyResultRunSurvivors(idx, tab, rest, keepId)
+  }
+
+  /** 关闭右侧：保留锚点及其左侧，固定的和运行中的也留下 */
+  function removeRightResultRuns(tabId: string, fromId: string) {
+    const idx = tabs.value.findIndex(t => t.id === tabId)
+    if (idx < 0) return
+    const tab = tabs.value[idx]
+    const anchor = tab.resultRuns.findIndex(r => r.id === fromId)
+    if (anchor < 0) return
+    const rest = tab.resultRuns.filter((r, i) => i <= anchor || r.pinned || r.status === 'running')
+    applyResultRunSurvivors(idx, tab, rest, fromId)
+  }
+
+  /** 批量关闭后的收尾：前台被关掉就落到锚点上 */
+  function applyResultRunSurvivors(idx: number, tab: SqlTabState, rest: QueryResultRun[], anchorId: string) {
+    const activeSurvived = rest.some(r => r.id === tab.activeResultRunId)
+    if (activeSurvived) {
+      tabs.value[idx] = { ...tab, resultRuns: rest }
+      return
+    }
+    const next = rest.find(r => r.id === anchorId) ?? rest[rest.length - 1]
+    const projection = projectResultRun(next ?? null, emptyResult)
+    tabs.value[idx] = {
+      ...tab,
+      resultRuns: rest,
+      activeResultRunId: next?.id,
+      ...projection,
+      resultPage: next?.ui?.resultPage ?? 1,
+      resultSearch: next?.ui?.resultSearch ?? '',
+      resultSort: next?.ui?.resultSort ?? null
+    }
+  }
+
+  function toggleResultRunPinned(tabId: string, runId: string) {
+    const idx = tabs.value.findIndex(t => t.id === tabId)
+    if (idx < 0) return
+    const tab = tabs.value[idx]
+    if (!tab.resultRuns.some(r => r.id === runId)) return
+    tabs.value[idx] = {
+      ...tab,
+      resultRuns: tab.resultRuns.map(r => (r.id === runId ? { ...r, pinned: !r.pinned } : r))
+    }
+  }
+
+  /** 导出 / 提交编辑期间置忙，防止 LRU 把正在用的结果淘汰掉 */
+  function setResultRunBusy(tabId: string, runId: string, busy: boolean) {
+    const idx = tabs.value.findIndex(t => t.id === tabId)
+    if (idx < 0) return
+    const tab = tabs.value[idx]
+    if (!tab.resultRuns.some(r => r.id === runId)) return
+    tabs.value[idx] = {
+      ...tab,
+      resultRuns: tab.resultRuns.map(r => (r.id === runId ? { ...r, busy } : r))
     }
   }
 
@@ -669,6 +785,9 @@ export const useTabStore = defineStore('tabs', () => {
       connectionId: tab.connectionId,
       database: tab.database,
       schemaName: tab.schemaName,
+      savedQueryId: tab.savedQueryId,
+      localSqlRootPath: tab.localSqlRootPath,
+      localSqlRelativePath: tab.localSqlRelativePath,
       viewStateJson: tab.viewStateJson,
       metaInfo: tab.metaInfo,
       objectInfo: tab.objectInfo,
@@ -680,13 +799,20 @@ export const useTabStore = defineStore('tabs', () => {
     }
   }
 
+  function persistedRecentIds(persistedTabs: PersistedTab[]): string[] {
+    const keptIds = new Set(persistedTabs.map(tab => tab.id))
+    return recentTabIds.value.filter(id => keptIds.has(id))
+  }
+
   function persistToLocalStorage() {
     try {
       // 先尝试完整持久化
+      const persistedTabs = tabs.value.map(toPersisted)
       const state: PersistedState = {
-        version: 3,
-        tabs: tabs.value.map(toPersisted),
-        activeTabId: activeTabId.value
+        version: 4,
+        tabs: persistedTabs,
+        activeTabId: activeTabId.value,
+        recentTabIds: persistedRecentIds(persistedTabs)
       }
       const ok = storageSet(STORAGE_KEY, state, { silent: true })
       if (ok) return
@@ -696,22 +822,28 @@ export const useTabStore = defineStore('tabs', () => {
         ...toPersisted(t),
         viewStateJson: null
       }))
-      const state1: PersistedState = { version: 3, tabs: trimmedTabs, activeTabId: activeTabId.value }
+      const state1: PersistedState = {
+        version: 4,
+        tabs: trimmedTabs,
+        activeTabId: activeTabId.value,
+        recentTabIds: persistedRecentIds(trimmedTabs)
+      }
       const ok1 = storageSet(STORAGE_KEY, state1, { silent: true })
       if (ok1) return
 
-      // 降级策略 2：只保留最近 5 个非运行中 tab + 去掉 viewStateJson
-      // 必须强制包含 active tab，否则重启后当前上下文丢失
+      // 降级策略 2：按 MRU 只保留 active + 最近 4 个非运行中 tab。
       const activeTab = tabs.value.find(t => t.id === activeTabId.value)
-      const recentTabs = [...tabs.value]
-        .filter(t => !t.running && t.id !== activeTabId.value)
-        .sort((a, b) => b.createdAt - a.createdAt)
+      const recentTabs = recentTabIds.value
+        .map(id => tabs.value.find(tab => tab.id === id))
+        .filter((tab): tab is SqlTabState => !!tab && !tab.running && tab.id !== activeTabId.value)
         .slice(0, 4)
       if (activeTab) recentTabs.unshift(activeTab)
+      const fallbackTabs = recentTabs.map(t => ({ ...toPersisted(t), viewStateJson: null }))
       const state2: PersistedState = {
-        version: 3,
-        tabs: recentTabs.map(t => ({ ...toPersisted(t), viewStateJson: null })),
-        activeTabId: activeTabId.value
+        version: 4,
+        tabs: fallbackTabs,
+        activeTabId: activeTabId.value,
+        recentTabIds: persistedRecentIds(fallbackTabs)
       }
       const ok2 = storageSet(STORAGE_KEY, state2, { silent: true })
       if (ok2) return
@@ -719,10 +851,12 @@ export const useTabStore = defineStore('tabs', () => {
       // 降级策略 3：只保留当前 active tab
       const activeTabForFallback = tabs.value.find(t => t.id === activeTabId.value)
       if (activeTabForFallback) {
+        const activeOnly = [{ ...toPersisted(activeTabForFallback), viewStateJson: null }]
         const state3: PersistedState = {
-          version: 3,
-          tabs: [{ ...toPersisted(activeTabForFallback), viewStateJson: null }],
-          activeTabId: activeTabId.value
+          version: 4,
+          tabs: activeOnly,
+          activeTabId: activeTabId.value,
+          recentTabIds: [activeTabForFallback.id]
         }
         storageSet(STORAGE_KEY, state3, { silent: true })
       }
@@ -735,8 +869,8 @@ export const useTabStore = defineStore('tabs', () => {
     try {
       const state = storageGet<PersistedState>(STORAGE_KEY)
       if (!state) return
-      // Accept v1 (legacy), v2, and v3 (current); newer/older versions are dropped.
-      if (state.version !== 1 && state.version !== 2 && state.version !== 3) return
+      // Accept v1-v3 legacy caches and v4 with persisted MRU.
+      if (![1, 2, 3, 4].includes(state.version)) return
       if (!Array.isArray(state.tabs)) return
 
       let seq = 0
@@ -751,6 +885,9 @@ export const useTabStore = defineStore('tabs', () => {
           connectionId: pt.connectionId,
           database: pt.database,
           schemaName: pt.schemaName,
+          savedQueryId: pt.savedQueryId,
+          localSqlRootPath: pt.localSqlRootPath,
+          localSqlRelativePath: pt.localSqlRelativePath,
           modelUri: `inmemory://${pt.id}`,
           viewStateJson: pt.viewStateJson ?? null,
           metaInfo: pt.metaInfo,
@@ -770,6 +907,10 @@ export const useTabStore = defineStore('tabs', () => {
       activeTabId.value = state.activeTabId && tabs.value.some(t => t.id === state.activeTabId)
         ? state.activeTabId
         : tabs.value[0]?.id ?? null
+      const migratedIds = state.version === 4 && Array.isArray(state.recentTabIds)
+        ? state.recentTabIds
+        : [...tabs.value].sort((a, b) => b.createdAt - a.createdAt).map(tab => tab.id)
+      recentTabIds.value = normalizeRecentTabIds(migratedIds, activeTabId.value)
     } catch {
       // Corrupted data; ignore
     }
@@ -779,8 +920,13 @@ export const useTabStore = defineStore('tabs', () => {
     storageRemove(STORAGE_KEY)
   }
 
+  // 兼容既有直接 activeTabId 赋值；预览切换由 switchTab 显式抑制 touch。
+  watch(activeTabId, id => {
+    if (id && !suppressActiveTouch) touchRecentTab(id)
+  }, { flush: 'sync' })
+
   // Auto-persist on changes (debounced via watch)
-  watch([tabs, activeTabId], () => persistToLocalStorage(), { deep: true })
+  watch([tabs, activeTabId, recentTabIds], () => persistToLocalStorage(), { deep: true })
 
   // Load on init
   loadFromLocalStorage()
@@ -793,6 +939,7 @@ export const useTabStore = defineStore('tabs', () => {
   return {
     tabs,
     activeTabId,
+    recentTabIds,
     activeTab,
     hasDirtyTabs,
     createTab,
@@ -801,6 +948,7 @@ export const useTabStore = defineStore('tabs', () => {
     removeRightTabs,
     removeAllTabs,
     switchTab,
+    commitRecentTab,
     renameTab,
     updateTabSql,
     updateTabResult,
@@ -809,9 +957,12 @@ export const useTabStore = defineStore('tabs', () => {
     updateTabConnection,
     saveViewState,
     markTabSaved,
+    setSavedQueryId,
     isTabDirty,
     updateTabResultUi,
+    setActiveResultSetIndex,
     maxResultRuns,
+    activeResultRun,
     setMaxResultRuns,
     beginResultRun,
     finishResultRun,
@@ -821,8 +972,6 @@ export const useTabStore = defineStore('tabs', () => {
     removeRightResultRuns,
     toggleResultRunPinned,
     setResultRunBusy,
-    setActiveResultSetIndex,
-    activeResultRun,
     persistToLocalStorage,
     loadFromLocalStorage,
     clearPersistedState,

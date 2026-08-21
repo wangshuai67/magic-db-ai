@@ -174,6 +174,10 @@ test('AI 问数两轮后加入看板，reload 后独立 GET 保留 SQL 与 widge
       await fulfillJson(route, '{}')
       return
     }
+    if (method === 'GET' && url.pathname === '/api/db-types/capabilities') {
+      await fulfillJson(route, [])
+      return
+    }
     if (method === 'GET' && url.pathname === '/api/datasource/list') {
       await fulfillJson(route, [DATA_SOURCE])
       return
@@ -346,6 +350,7 @@ test('AI 问数两轮后加入看板，reload 后独立 GET 保留 SQL 与 widge
   await expect(firstTurn.locator('.evidence-grid')).toContainText('E2E-SAMPLE-ROUND-1-4201')
   await expect(firstTurn.locator('.evidence-note')).toHaveText('E2E-CONFIDENCE-ROUND-1-4201')
   await expect(firstTurn.locator('.panel-meta')).toHaveText('2 行 · 18 ms')
+  await expect(firstTurn.locator('.result-grid').locator('.ag-center-cols-container .ag-row')).toHaveCount(FIRST_ROWS.length)
   for (const row of FIRST_ROWS) {
     await expect(firstTurn.locator('.result-grid').getByText(row.region, { exact: true })).toBeVisible()
     await expect(firstTurn.locator('.result-grid').getByText(String(row.amount), { exact: true })).toBeVisible()
@@ -362,6 +367,7 @@ test('AI 问数两轮后加入看板，reload 后独立 GET 保留 SQL 与 widge
   await expect(secondTurn.locator('.evidence-grid')).toContainText('E2E-SAMPLE-ROUND-2-4201')
   await expect(secondTurn.locator('.evidence-note')).toHaveText('E2E-CONFIDENCE-ROUND-2-4201')
   await expect(secondTurn.locator('.panel-meta')).toHaveText('3 行 · 9 ms')
+  await expect(secondTurn.locator('.result-grid').locator('.ag-center-cols-container .ag-row')).toHaveCount(SECOND_ROWS.length)
   for (const row of SECOND_ROWS) {
     await expect(secondTurn.locator('.result-grid').getByText(row.region, { exact: true })).toBeVisible()
     await expect(secondTurn.locator('.result-grid').getByText(String(row.amount), { exact: true })).toBeVisible()
@@ -373,7 +379,17 @@ test('AI 问数两轮后加入看板，reload 后独立 GET 保留 SQL 与 widge
     `${SECOND_ROWS[1].region}：742,012`,
     `${SECOND_ROWS[2].region}：742,013`,
   ])
-  await secondTurn.locator('.chart-line-panel').click({ button: 'right', position: { x: 40, y: 40 } })
+  await secondTurn.getByRole('tab', { name: '结果' }).click()
+  await expect(secondTurn.locator('.result-grid').locator('.ag-center-cols-container .ag-row')).toHaveCount(SECOND_ROWS.length)
+  for (const row of SECOND_ROWS) {
+    await expect(secondTurn.locator('.result-grid').getByText(row.region, { exact: true })).toBeVisible()
+    await expect(secondTurn.locator('.result-grid').getByText(String(row.amount), { exact: true })).toBeVisible()
+  }
+
+  await secondTurn.getByRole('tab', { name: '图表' }).click()
+  const chartSurface = secondTurn.locator('.chart-line-panel')
+  await expect(chartSurface).toBeVisible()
+  await chartSurface.click({ button: 'right', position: { x: 40, y: 40 } })
   const menu = page.locator('.chart-context-menu:visible')
   await expect(menu).toBeVisible()
   await menu.getByRole('button', { name: '加入看板', exact: true }).click()
@@ -580,6 +596,7 @@ test('AI 问数两轮后加入看板，reload 后独立 GET 保留 SQL 与 widge
   expect(callCountMap(calls)).toEqual({
     'GET /api/bi/dashboard/4201': 1,
     'GET /api/datasource/list': 2,
+    'GET /api/db-types/capabilities': 2,
     'GET /api/drivers/download-tasks': 2,
     'GET /api/import/tasks': 2,
     'GET /api/metadata/databases': 2,

@@ -218,6 +218,10 @@ vi.mock('../../stores/tabs', () => ({
     updateTabSql: vi.fn((_id: string, sql: string) => { activeTab.sql = sql }),
     updateTabResult: vi.fn(),
     updateTabResultUi: vi.fn(),
+    setMaxResultRuns: vi.fn(),
+    // 这些用例不测结果标签，beginResultRun 返回 undefined 表示没建归档，视图按 run?.id 兜底
+    beginResultRun: vi.fn(),
+    finishResultRun: vi.fn(),
     updateTabConnection: vi.fn(),
     setTabRunning: vi.fn(),
     setTabLastExecution: vi.fn(),
@@ -228,10 +232,7 @@ vi.mock('../../stores/tabs', () => ({
     removeOtherTabs: vi.fn(),
     removeRightTabs: vi.fn(),
     removeAllTabs: vi.fn(),
-    saveViewState: vi.fn(),
-    // WorkbenchView 里 watch(ui.maxResultRuns) 是 immediate 的，mock 缺这个方法
-    // 会在 setup 阶段直接抛错，导致整份 spec 全红
-    setMaxResultRuns: vi.fn()
+    saveViewState: vi.fn()
   })
 }))
 

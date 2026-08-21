@@ -15,6 +15,7 @@ import { Coin, Connection, Document, Folder, Grid, Key, List, SetUp, Tickets, Vi
 describe('useWorkbenchTree - 节点工具函数', () => {
   it('isTreeLeaf - 判断叶子节点', () => {
     expect(isTreeLeaf({ nodeKind: 'meta' } as NavNode)).toBe(true)
+    expect(isTreeLeaf({ nodeKind: 'meta', metaKey: 'partitions' } as NavNode)).toBe(false)
     expect(isTreeLeaf({ nodeKind: 'dbObject' } as NavNode)).toBe(true)
     expect(isTreeLeaf({ nodeKind: 'loadMore' } as NavNode)).toBe(true)
     expect(isTreeLeaf({ nodeKind: 'table', isLeaf: true } as NavNode)).toBe(true)

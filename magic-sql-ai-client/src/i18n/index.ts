@@ -39,6 +39,8 @@ import dataTransferZhCN from './locales/parts/dataTransfer.zh-CN'
 import dataTransferEnUS from './locales/parts/dataTransfer.en-US'
 import kafkaZhCN from './locales/parts/kafka.zh-CN'
 import kafkaEnUS from './locales/parts/kafka.en-US'
+import vectorZhCN from './locales/parts/vector.zh-CN'
+import vectorEnUS from './locales/parts/vector.en-US'
 
 export type AppLocale = 'zh-CN' | 'en-US'
 
@@ -101,7 +103,8 @@ const messages = {
     dataSyncZhCN,
     dataToolsSharedZhCN,
     dataTransferZhCN,
-    kafkaZhCN
+    kafkaZhCN,
+    vectorZhCN
   ),
   'en-US': mergeMessages(
     enUS,
@@ -122,7 +125,8 @@ const messages = {
     dataSyncEnUS,
     dataToolsSharedEnUS,
     dataTransferEnUS,
-    kafkaEnUS
+    kafkaEnUS,
+    vectorEnUS
   )
 }
 

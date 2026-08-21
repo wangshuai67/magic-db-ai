@@ -66,28 +66,29 @@ export interface DatabasePresentation {
 
 const PRIMARY_CATEGORY_DB_TYPES = {
   relational: [
-    'MYSQL', 'MARIADB', 'POSTGRESQL', 'GREENPLUM', 'OPENGAUSS', 'KINGBASE', 'KINGBASE_ES',
+    'MYSQL', 'MARIADB', 'POSTGRESQL', 'OPENGAUSS', 'KINGBASE', 'KINGBASE_ES',
     'GAUSSDB', 'SUNDB', 'COCKROACHDB', 'ORACLE', 'DM', 'GBASE8S', 'DB2', 'INFORMIX',
     'SQLSERVER', 'OCEANBASE', 'OCEANBASE_ORACLE', 'TIDB', 'XUGUDB', 'GOLDENDB', 'TDSQL',
-    'POLARDB', 'GREATSQL', 'YUGABYTEDB', 'ALLOYDB', 'SINGLESTORE', 'FIREBIRD', 'SYBASE',
-    'SAP_HANA', 'HIGHGO', 'VASTBASE',
+    'POLARDB', 'GREATSQL', 'YUGABYTEDB', 'ALLOYDB', 'FIREBIRD', 'SYBASE',
+    'HIGHGO', 'VASTBASE', 'YASHANDB', 'IRIS',
     'EDB', 'NEON', 'SUPABASE', 'AURORA_POSTGRESQL',
     'PERCONA', 'AURORA_MYSQL',
     'AZURE_SQL', 'BABELFISH', 'ORACLE_AUTONOMOUS',
   ],
   analytics: [
-    'HIVE', 'CLICKHOUSE', 'DORIS', 'STARROCKS', 'PRESTO', 'APACHE_KYLIN', 'REDSHIFT',
-    'BIGQUERY', 'GBASE8A', 'CLOUDBERRY', 'SELECTDB', 'TRINO', 'SPARK', 'SNOWFLAKE',
-    'VERTICA', 'EXASOL', 'TERADATA',
+    'GREENPLUM', 'HIVE', 'CLICKHOUSE', 'DORIS', 'STARROCKS', 'PRESTO', 'APACHE_KYLIN',
+    'REDSHIFT', 'BIGQUERY', 'GBASE8A', 'CLOUDBERRY', 'SELECTDB', 'TRINO', 'SPARK',
+    'SNOWFLAKE', 'SINGLESTORE', 'SAP_HANA', 'VERTICA', 'EXASOL', 'TERADATA', 'DATABEND',
+    'DATABRICKS', 'ATHENA',
     'RISINGWAVE', 'MATERIALIZE', 'CRATEDB', 'MATRIXONE',
     'AZURE_SYNAPSE', 'KYUUBI', 'STARBURST', 'BYCONITY',
   ],
-  embedded: ['SQLITE', 'H2', 'DUCKDB'],
-  'document-search': ['ELASTICSEARCH', 'MONGODB', 'MONGODB_NATIVE', 'MANTICORE', 'SCYLLADB'],
+  embedded: ['SQLITE', 'H2', 'DUCKDB', 'ACCESS'],
+  'document-search': ['ELASTICSEARCH', 'MONGODB', 'MONGODB_NATIVE', 'MANTICORE', 'CASSANDRA', 'SCYLLADB'],
   timeseries: ['TDENGINE', 'IOTDB', 'KWDB', 'QUESTDB', 'TIMESCALEDB', 'GREPTIMEDB'],
   mq: ['KAFKA', 'RABBITMQ', 'ROCKETMQ', 'PULSAR'],
   graph: ['NEO4J', 'ORIENTDB', 'ARANGODB'],
-  vector: ['QDRANT'],
+  vector: ['QDRANT', 'MILVUS', 'WEAVIATE', 'CHROMA'],
   other: ['REDIS', 'ZOOKEEPER'],
 } as const satisfies Readonly<Record<DatabasePrimaryCategory, readonly string[]>>
 
@@ -191,10 +192,10 @@ export const DATABASE_PRESENTATIONS: readonly DatabasePresentation[] = Object.fr
   presentation({ dbType: 'MONGODB_NATIVE', iconKey: 'mongodb-native', aliases: ['MongoDB Native', 'MongoDBNative'], icon: { light: `${LEGACY}mongodb.svg` } }),
   presentation({ dbType: 'REDIS', iconKey: 'redis', aliases: ['Redis'], icon: { light: `${LEGACY}redis.svg`, dark: `${LEGACY}redis_dark.svg` } }),
   presentation({ dbType: 'KAFKA', iconKey: 'kafka', aliases: ['Apache Kafka'], icon: { light: `${LEGACY}kafka.svg`, dark: `${LEGACY}kafka_dark.svg` } }),
-  presentation({ dbType: 'RABBITMQ', iconKey: 'rabbitmq', aliases: ['RabbitMQ'], icon: { light: `${LEGACY}database.svg` } }),
-  presentation({ dbType: 'ROCKETMQ', iconKey: 'rocketmq', aliases: ['Apache RocketMQ', 'RocketMQ'], icon: { light: `${LEGACY}database.svg` } }),
-  presentation({ dbType: 'PULSAR', iconKey: 'pulsar', aliases: ['Apache Pulsar', 'Pulsar'], icon: { light: `${LEGACY}database.svg` } }),
-  presentation({ dbType: 'ZOOKEEPER', iconKey: 'zookeeper', aliases: ['Apache ZooKeeper', 'ZooKeeper'], icon: { light: `${LEGACY}database.svg` } }),
+  presentation({ dbType: 'RABBITMQ', iconKey: 'rabbitmq', aliases: ['RabbitMQ'], icon: { light: `${VENDOR}rabbitmq.svg` } }),
+  presentation({ dbType: 'ROCKETMQ', iconKey: 'rocketmq', aliases: ['Apache RocketMQ', 'RocketMQ'], icon: { light: `${VENDOR}rocketmq.svg` } }),
+  presentation({ dbType: 'PULSAR', iconKey: 'pulsar', aliases: ['Apache Pulsar', 'Pulsar'], icon: { light: `${VENDOR}pulsar.svg` } }),
+  presentation({ dbType: 'ZOOKEEPER', iconKey: 'zookeeper', aliases: ['Apache ZooKeeper', 'ZooKeeper'], icon: { light: `${VENDOR}zookeeper.svg` } }),
   presentation({ dbType: 'DUCKDB', iconKey: 'duckdb', aliases: ['DuckDB'], icon: { light: `${LEGACY}duckdb.svg`, dark: `${LEGACY}duckdb_dark.svg` } }),
   presentation({ dbType: 'IOTDB', iconKey: 'iotdb', aliases: ['Apache IoTDB', 'ApacheIoTDB'], icon: { light: `${VENDOR}iotdb.svg` } }),
   presentation({ dbType: 'CLOUDBERRY', iconKey: 'cloudberry', aliases: ['Apache Cloudberry', 'ApacheCloudberry'], icon: { light: `${VENDOR}cloudberry.svg` } }),
@@ -221,7 +222,15 @@ export const DATABASE_PRESENTATIONS: readonly DatabasePresentation[] = Object.fr
   presentation({ dbType: 'HIGHGO', iconKey: 'highgo', aliases: ['HighGo', 'Highgo'], icon: { light: `${VENDOR}highgo.png` } }),
   presentation({ dbType: 'VASTBASE', iconKey: 'vastbase', aliases: ['Vastbase', 'VastBase'], icon: { light: `${VENDOR}vastbase.svg` } }),
 
-  // Protocol-compatible aliases reusing the family artwork (vendor icons to be added later).
+  presentation({ dbType: 'CASSANDRA', iconKey: 'cassandra', aliases: ['Apache Cassandra', 'Cassandra'], icon: { light: `${VENDOR}cassandra.svg` } }),
+  presentation({ dbType: 'DATABEND', iconKey: 'databend', aliases: ['Databend'], icon: { light: `${VENDOR}databend.svg` } }),
+  presentation({ dbType: 'DATABRICKS', iconKey: 'databricks', aliases: ['Databricks'], icon: { light: `${VENDOR}databricks.svg` } }),
+  presentation({ dbType: 'YASHANDB', iconKey: 'yashandb', aliases: ['YashanDB'], icon: { light: `${VENDOR}yashandb.png` } }),
+  presentation({ dbType: 'IRIS', iconKey: 'iris', aliases: ['InterSystems IRIS', 'IRIS'], icon: { light: `${VENDOR}iris.svg` } }),
+  presentation({ dbType: 'ACCESS', iconKey: 'access', aliases: ['Microsoft Access', 'MS Access'], icon: { light: `${VENDOR}access.png` } }),
+  presentation({ dbType: 'ATHENA', iconKey: 'athena', aliases: ['Amazon Athena', 'Athena'], icon: { light: `${LEGACY}database.svg` } }),
+
+  // Protocol-compatible aliases reusing the family artwork when no verified vendor asset is available.
   presentation({ dbType: 'TIMESCALEDB', iconKey: 'timescaledb', aliases: ['TimescaleDB', 'Timescale'], icon: { light: `${LEGACY}postgresql.svg`, dark: `${LEGACY}postgresql_dark.svg` } }),
   presentation({ dbType: 'EDB', iconKey: 'edb', aliases: ['EDB Postgres Advanced Server', 'EDB Postgres'], icon: { light: `${LEGACY}postgresql.svg`, dark: `${LEGACY}postgresql_dark.svg` } }),
   presentation({ dbType: 'NEON', iconKey: 'neon', aliases: ['Neon'], icon: { light: `${LEGACY}postgresql.svg`, dark: `${LEGACY}postgresql_dark.svg` } }),
@@ -238,7 +247,7 @@ export const DATABASE_PRESENTATIONS: readonly DatabasePresentation[] = Object.fr
   presentation({ dbType: 'AZURE_SYNAPSE', iconKey: 'azure-synapse', aliases: ['Azure Synapse', 'Azure Synapse Analytics'], icon: { light: `${LEGACY}sqlserver.svg` } }),
   presentation({ dbType: 'BABELFISH', iconKey: 'babelfish', aliases: ['Babelfish', 'Babelfish for Aurora PostgreSQL'], icon: { light: `${LEGACY}sqlserver.svg` } }),
   presentation({ dbType: 'ORACLE_AUTONOMOUS', iconKey: 'oracle-autonomous', aliases: ['Oracle Autonomous Database', 'Oracle Autonomous'], icon: { light: `${LEGACY}oracle.svg` } }),
-  presentation({ dbType: 'SCYLLADB', iconKey: 'scylladb', aliases: ['ScyllaDB', 'Scylla'], icon: { light: `${LEGACY}database.svg` } }),
+  presentation({ dbType: 'SCYLLADB', iconKey: 'scylladb', aliases: ['ScyllaDB', 'Scylla'], icon: { light: `${VENDOR}cassandra.svg` } }),
   presentation({ dbType: 'KYUUBI', iconKey: 'kyuubi', aliases: ['Apache Kyuubi', 'Kyuubi'], icon: { light: `${LEGACY}hive.svg`, dark: `${LEGACY}hive_dark.svg` } }),
   presentation({ dbType: 'STARBURST', iconKey: 'starburst', aliases: ['Starburst', 'Starburst Enterprise'], icon: { light: `${VENDOR}trino.svg` } }),
   presentation({ dbType: 'BYCONITY', iconKey: 'byconity', aliases: ['ByConity'], icon: { light: `${LEGACY}clickhouse.svg` } }),
@@ -246,10 +255,11 @@ export const DATABASE_PRESENTATIONS: readonly DatabasePresentation[] = Object.fr
   presentation({ dbType: 'NEO4J', iconKey: 'neo4j', aliases: ['Neo4j'], icon: { light: `${LEGACY}neo4j.svg` } }),
   presentation({ dbType: 'ORIENTDB', iconKey: 'orientdb', aliases: ['OrientDB'], icon: { light: `${VENDOR}orientdb.png` } }),
 
-  // 暂无 Qdrant 专属图标，先复用通用 database 图标（同 RabbitMQ/Pulsar 先例），后续补 vendor 图标。
-  presentation({ dbType: 'QDRANT', iconKey: 'qdrant', aliases: ['Qdrant'], icon: { light: `${LEGACY}database.svg` } }),
+  presentation({ dbType: 'QDRANT', iconKey: 'qdrant', aliases: ['Qdrant'], icon: { light: `${VENDOR}qdrant.svg` } }),
+  presentation({ dbType: 'MILVUS', iconKey: 'milvus', aliases: ['Milvus'], icon: { light: `${VENDOR}milvus.png` } }),
+  presentation({ dbType: 'WEAVIATE', iconKey: 'weaviate', aliases: ['Weaviate'], icon: { light: `${VENDOR}weaviate.svg` } }),
+  presentation({ dbType: 'CHROMA', iconKey: 'chroma', aliases: ['ChromaDB', 'Chroma'], icon: { light: `${VENDOR}chromadb.svg` } }),
 
-  // Kept for planned catalog expansion; the current backend contract contains the 84 entries above.
   presentation({ dbType: 'ARANGODB', iconKey: 'arangodb', aliases: ['ArangoDB'], icon: { light: `${LEGACY}arangodb.svg` } }),
 ])
 

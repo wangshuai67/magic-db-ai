@@ -51,7 +51,9 @@ describe('parseJdbcUrl - P1 database matrix', () => {
       host: 'spark.example',
       port: 10000,
       databaseName: 'default',
-      ambiguousDbTypes: ['Hive', 'Apache Spark'],
+      // hive2 是共用协议，后续接入的引擎（如 Apache Kyuubi）会继续加进候选，
+      // 这里只断言 Spark 在列，不锁整个数组
+      ambiguousDbTypes: expect.arrayContaining(['Hive', 'Apache Spark']),
     })
   })
 
@@ -63,14 +65,16 @@ describe('parseJdbcUrl - P1 database matrix', () => {
       databaseName: 'default',
       ssl: true,
       extraParams: 'transportMode=http',
-      ambiguousDbTypes: ['Hive', 'Apache Spark'],
+      ambiguousDbTypes: expect.arrayContaining(['Hive', 'Apache Spark']),
     })
   })
 
   it('retains existing Oracle ambiguity candidates', () => {
-    expect(parseJdbcUrl('jdbc:oracle:thin:@h:1521:orcl')?.ambiguousDbTypes).toEqual([
-      'Oracle', 'OceanBase Oracle',
-    ])
+    // 同上：jdbc:oracle:thin:@ 也被 Oracle Autonomous Database 共用，
+    // 断言存量候选没被新增项挤掉即可
+    expect(parseJdbcUrl('jdbc:oracle:thin:@h:1521:orcl')?.ambiguousDbTypes).toEqual(
+      expect.arrayContaining(['Oracle', 'OceanBase Oracle']),
+    )
   })
 
   it('rejects unknown JDBC schemes instead of silently treating them as MySQL', () => {

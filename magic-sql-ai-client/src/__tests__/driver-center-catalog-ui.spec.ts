@@ -148,6 +148,14 @@ const drivers = [
     description: '属性图数据库',
   }),
   driver({
+    id: 'milvus',
+    name: 'Milvus',
+    category: 'vector',
+    driverClass: '',
+    description: '向量数据库 Native 客户端',
+    runtimeKind: 'NATIVE',
+  }),
+  driver({
     id: 'dm',
     name: 'DM 达梦',
     category: 'sql',
@@ -186,7 +194,7 @@ describe('DriverCenter shared catalog UI', () => {
     await flushPromises()
 
     const labels = wrapper.findAll('.cat-tab').map(tab => tab.text().replace(/\d+$/, '').trim())
-    expect(labels).toEqual(['全部', '常用', '关系型', '分析/数仓', '文档/搜索', '消息队列', '图数据库'])
+    expect(labels).toEqual(['全部', '常用', '关系型', '分析型', '文档与搜索', '消息队列', '图数据库', '向量数据库'])
     expect(labels).not.toContain('嵌入式')
     expect(labels).not.toContain('时序')
     expect(labels).not.toContain('其他')
@@ -204,7 +212,7 @@ describe('DriverCenter shared catalog UI', () => {
       ['kafka', ['Apache Kafka']],
       ['DmDriver', ['DM 达梦']],
       ['事件流平台', ['Apache Kafka']],
-      ['文档/搜索', ['MongoDB']],
+      ['文档与搜索', ['MongoDB']],
     ] as const) {
       vm.searchText = query
       await nextTick()

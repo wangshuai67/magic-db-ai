@@ -73,6 +73,7 @@ import './agGridSetup'
 import { storageGet, storageSet, storageRemove } from '../../utils/storage'
 import { useUiStore } from '../../stores/ui'
 import { isTemporalColumnType, formatTemporalValue } from '../../utils/dateTimeFormatter'
+import { getDataGridLocaleText } from './agGridLocale'
 
 const uiStore = useUiStore()
 
@@ -336,15 +337,8 @@ const gridOptions = computed(() => ({
   suppressNoRowsOverlay: true,
   stopEditingWhenCellsLoseFocus: true,
   suppressScrollOnNewData: true,
-  // 覆盖 AG Grid 默认的英文选择列 aria 文案，避免屏幕阅读器把英文提示直接读成表头/单元格内容
-  localeText: {
-    ariaHeaderSelection: '选择列',
-    ariaRowSelectAll: '切换全选',
-    ariaRowToggleSelection: '选择行',
-    ariaChecked: '已选中',
-    ariaUnchecked: '未选中',
-    ariaIndeterminate: '部分选中'
-  },
+  // 每次取值时读取当前语言，让新打开的 AG Grid 筛选弹窗跟随应用语言。
+  getLocaleText: getDataGridLocaleText,
   getRowClass: (params: any) => {
     const status = params?.data?.__rowStatus
     if (status === 'inserted') return 'dg-row-inserted'
@@ -425,6 +419,7 @@ function refreshGridLayout(resetRows = false) {
       if (resetRows) {
         api.resetRowHeights?.()
         api.redrawRows?.()
+        api.ensureIndexVisible?.(0, 'top')
       }
       const viewport = tableRef.value?.querySelector('.ag-body-viewport') as HTMLElement | null
       if (viewport && props.rows.length > 0) {
@@ -484,10 +479,10 @@ watch(
   { deep: false }
 )
 
-// 数据变化后强制刷新布局，防止首行被遮挡
+// 数据变化后重新渲染行并校正首行可见性
 watch(
   () => props.rows,
-  () => refreshGridLayout(false),
+  () => refreshGridLayout(true),
   { deep: false }
 )
 

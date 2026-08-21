@@ -121,12 +121,16 @@
       "!node_modules/**",
       "!electron/stage-jre.cjs",
       "!electron/stage-backend-jar.cjs",
+      "!electron/bootJarExplode.cjs",
       "!electron/mcp-bridge/**"
     ],
     "extraResources": [
       {
-        "from": "build/backend/app.jar",
-        "to": "backend/app.jar"
+        "from": "build/backend/runtime",
+        "to": "backend/runtime",
+        "filter": [
+          "**/*"
+        ]
       },
       {
         "from": "electron/mcp-bridge",

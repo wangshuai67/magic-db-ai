@@ -12,6 +12,8 @@ public class DriverVO {
     private String name;
     private String description;
     private String category;
+    /** Canonical mutually exclusive UI category; legacy category remains for API compatibility. */
+    private String primaryCategory;
     private String driverClass;
     private String sampleUrl;
     private Integer defaultPort;

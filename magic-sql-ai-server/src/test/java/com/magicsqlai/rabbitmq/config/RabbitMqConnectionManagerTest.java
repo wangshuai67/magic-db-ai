@@ -35,7 +35,7 @@ class RabbitMqConnectionManagerTest {
         assertEquals(7_000, settings.connectionTimeoutMs());
         assertEquals(8_000, settings.handshakeTimeoutMs());
         assertFalse(settings.automaticRecovery());
-        assertTrue(settings.topologyRecovery());
+        assertFalse(settings.topologyRecovery());
         assertTrue(settings.tlsEnabled());
         assertTrue(settings.tlsSkipVerify());
         assertEquals("reader", settings.username());
@@ -58,7 +58,11 @@ class RabbitMqConnectionManagerTest {
         Connection connection = connection(true, Map.of("product", "RabbitMQ", "version", "3.13"));
         StubManager success = new StubManager(connection);
 
-        RabbitMqConnectionManager.ProbeResult probe = success.probe(config(null, "rabbit", 5672, "{}"));
+        DataSource config = config(null, "rabbit", 5672, "{}");
+        config.setUsername("guest");
+        config.setPassword("guest");
+
+        RabbitMqConnectionManager.ProbeResult probe = success.probe(config);
 
         assertTrue(probe.connected());
         assertEquals("RabbitMQ", probe.serverProperties().get("product"));
@@ -66,7 +70,7 @@ class RabbitMqConnectionManagerTest {
         assertEquals(0, success.cachedConnectionCount());
 
         StubManager failure = new StubManager();
-        RabbitMqConnectionManager.ProbeResult rejected = failure.probe(config(null, "rabbit", 5672, "{}"));
+        RabbitMqConnectionManager.ProbeResult rejected = failure.probe(config);
         assertFalse(rejected.connected());
         assertEquals("RabbitMQ connection failed", rejected.message());
         assertFalse(rejected.message().contains("rabbit"));
@@ -78,6 +82,8 @@ class RabbitMqConnectionManagerTest {
         Connection replacement = connection(true, Map.of());
         StubManager manager = new StubManager(first, replacement);
         DataSource config = config(9L, "Rabbit-A", 5672, "{\"requestedHeartbeat\":30}");
+        config.setUsername("guest");
+        config.setPassword("guest");
 
         assertSame(first, manager.getConnection(config));
         config.setHost("rabbit-a");
@@ -100,9 +106,19 @@ class RabbitMqConnectionManagerTest {
         Connection second = connection(true, Map.of());
         StubManager manager = new StubManager(closed, replacement, second);
 
-        assertSame(closed, manager.getConnection(config(1L, "rabbit-a", 5672, "{}")));
-        assertSame(replacement, manager.getConnection(config(1L, "rabbit-a", 5672, "{}")));
-        manager.getConnection(config(2L, "rabbit-b", 5672, "{}"));
+        DataSource config = config(1L, "rabbit-a", 5672, "{}");
+        config.setUsername("guest");
+        config.setPassword("guest");
+
+        assertSame(closed, manager.getConnection(config));
+        DataSource secondConfig = config(1L, "rabbit-a", 5672, "{}");
+        secondConfig.setUsername("guest");
+        secondConfig.setPassword("guest");
+        assertSame(replacement, manager.getConnection(secondConfig));
+        DataSource thirdConfig = config(2L, "rabbit-b", 5672, "{}");
+        thirdConfig.setUsername("guest");
+        thirdConfig.setPassword("guest");
+        manager.getConnection(thirdConfig);
         manager.close();
 
         verify(closed).close();

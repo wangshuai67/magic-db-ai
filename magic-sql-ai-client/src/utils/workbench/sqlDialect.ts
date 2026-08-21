@@ -103,12 +103,22 @@ const DIALECT_BY_DB_TYPE: Record<string, SqlDialectId> = {
   VERTICA: 'generic',
   TERADATA: 'generic',
   EXASOL: 'generic',
+  NEO4J: 'generic',
+  ORIENTDB: 'generic',
+  CASSANDRA: 'generic',
+  DATABEND: 'generic',
+  DATABRICKS: 'generic',
+  YASHANDB: 'oracle',
+  IRIS: 'generic',
+  ACCESS: 'generic',
+  ATHENA: 'generic',
 }
 
 /** 非 SQL 数据源：补全不介入，交给各自的 NoSQL 专用能力。 */
 const NON_SQL_DB_TYPES = new Set([
   'MONGODB', 'MONGODBNATIVE', 'MONGODB_NATIVE', 'REDIS', 'KAFKA',
-  'ELASTICSEARCH', 'NEO4J', 'ARANGODB',
+  'ELASTICSEARCH', 'NEO4J', 'ARANGODB', 'ZOOKEEPER', 'RABBITMQ',
+  'ROCKETMQ', 'PULSAR', 'QDRANT', 'MILVUS', 'WEAVIATE', 'CHROMA',
 ])
 
 export function isNonSqlDbType(dbType?: string): boolean {

@@ -6,6 +6,7 @@ import com.magicsqlai.kafka.config.KafkaConnectionManager;
 import com.magicsqlai.pulsar.config.PulsarConnectionManager;
 import com.magicsqlai.rabbitmq.config.RabbitMqConnectionManager;
 import com.magicsqlai.rocketmq.config.RocketMqConnectionManager;
+import com.magicsqlai.vector.config.VectorConnectionManager;
 import com.magicsqlai.zookeeper.config.ZooKeeperConnectionManager;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -34,8 +35,9 @@ class DataSourceResourceCleanupServiceImplTest {
         RabbitMqConnectionManager rabbitmq = mock(RabbitMqConnectionManager.class);
         RocketMqConnectionManager rocketmq = mock(RocketMqConnectionManager.class);
         PulsarConnectionManager pulsar = mock(PulsarConnectionManager.class);
+        VectorConnectionManager vector = mock(VectorConnectionManager.class);
         DataSourceResourceCleanupServiceImpl service =
-                new DataSourceResourceCleanupServiceImpl(mongo, redis, kafka, zookeeper, rabbitmq, rocketmq, pulsar);
+                new DataSourceResourceCleanupServiceImpl(mongo, redis, kafka, zookeeper, rabbitmq, rocketmq, pulsar, vector);
 
         service.cleanup(991L);
         service.cleanup(991L);
@@ -47,6 +49,7 @@ class DataSourceResourceCleanupServiceImplTest {
         verify(rabbitmq, org.mockito.Mockito.times(2)).removeConnection(991L);
         verify(rocketmq, org.mockito.Mockito.times(2)).removeConnection(991L);
         verify(pulsar, org.mockito.Mockito.times(2)).removeConnection(991L);
+        verify(vector, org.mockito.Mockito.times(2)).removeConnection(991L);
     }
 
     @Test
@@ -58,8 +61,9 @@ class DataSourceResourceCleanupServiceImplTest {
         RabbitMqConnectionManager rabbitmq = mock(RabbitMqConnectionManager.class);
         RocketMqConnectionManager rocketmq = mock(RocketMqConnectionManager.class);
         PulsarConnectionManager pulsar = mock(PulsarConnectionManager.class);
+        VectorConnectionManager vector = mock(VectorConnectionManager.class);
         DataSourceResourceCleanupServiceImpl service =
-                new DataSourceResourceCleanupServiceImpl(mongo, redis, kafka, zookeeper, rabbitmq, rocketmq, pulsar);
+                new DataSourceResourceCleanupServiceImpl(mongo, redis, kafka, zookeeper, rabbitmq, rocketmq, pulsar, vector);
 
         TransactionSynchronizationManager.initSynchronization();
         service.cleanupAfterCommit(993L);
@@ -83,6 +87,7 @@ class DataSourceResourceCleanupServiceImplTest {
         verify(rabbitmq).removeConnection(993L);
         verify(rocketmq).removeConnection(993L);
         verify(pulsar).removeConnection(993L);
+        verify(vector).removeConnection(993L);
     }
 
     @Test
@@ -94,9 +99,10 @@ class DataSourceResourceCleanupServiceImplTest {
         RabbitMqConnectionManager rabbitmq = mock(RabbitMqConnectionManager.class);
         RocketMqConnectionManager rocketmq = mock(RocketMqConnectionManager.class);
         PulsarConnectionManager pulsar = mock(PulsarConnectionManager.class);
+        VectorConnectionManager vector = mock(VectorConnectionManager.class);
         doThrow(new IllegalStateException("mongo close failed")).when(mongo).removeClient(992L);
         DataSourceResourceCleanupServiceImpl service =
-                new DataSourceResourceCleanupServiceImpl(mongo, redis, kafka, zookeeper, rabbitmq, rocketmq, pulsar);
+                new DataSourceResourceCleanupServiceImpl(mongo, redis, kafka, zookeeper, rabbitmq, rocketmq, pulsar, vector);
 
         service.cleanup(992L);
 
@@ -106,5 +112,6 @@ class DataSourceResourceCleanupServiceImplTest {
         verify(rabbitmq).removeConnection(992L);
         verify(rocketmq).removeConnection(992L);
         verify(pulsar).removeConnection(992L);
+        verify(vector).removeConnection(992L);
     }
 }

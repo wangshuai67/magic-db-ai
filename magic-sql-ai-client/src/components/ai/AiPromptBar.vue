@@ -244,10 +244,10 @@ function handleDesignTable(text: string) {
 <style scoped>
 .ai-prompt-bar {
   position: fixed;
-  top: 88px;
+  top: 148px;
   left: 50%;
   width: min(560px, calc(100vw - 48px));
-  max-height: min(680px, calc(100vh - 120px));
+  max-height: min(680px, calc(100vh - 180px));
   overflow: auto;
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
@@ -269,7 +269,7 @@ function handleDesignTable(text: string) {
 /* 设计表结果是数据字典表格 + SQL，生成后需要更大的展示空间 */
 .ai-prompt-bar.is-design-mode {
   width: min(960px, calc(100vw - 48px));
-  max-height: min(760px, calc(100vh - 112px));
+  max-height: min(760px, calc(100vh - 180px));
 }
 
 .ai-prompt-bar,

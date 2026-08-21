@@ -4,7 +4,7 @@
       <div class="vector-title">
         <h2>{{ collectionName }}</h2>
         <p>
-          Qdrant · Collection
+          {{ productName }} · Collection
           <el-tag v-if="dimensionBadge" size="small" effect="plain" class="vector-dim-badge">{{ dimensionBadge }}</el-tag>
         </p>
       </div>
@@ -105,6 +105,16 @@ const tab = computed(() => tabStore.tabs.find(t => t.id === props.tabId))
 const info = computed(() => tab.value?.vectorInfo)
 const connectionId = computed(() => Number(tab.value?.connectionId || 0))
 const collectionName = computed(() => info.value?.collection || tab.value?.title || '')
+const dbType = computed(() => info.value?.dbType || 'QDRANT')
+const productName = computed(() => {
+  switch (String(dbType.value).trim().toUpperCase().replace(/[\s_-]+/g, '')) {
+    case 'MILVUS': return 'Milvus'
+    case 'WEAVIATE': return 'Weaviate'
+    case 'CHROMA':
+    case 'CHROMADB': return 'ChromaDB'
+    default: return 'Qdrant'
+  }
+})
 const dimension = ref<number | null>(info.value?.dimension ?? null)
 const dimensionBadge = computed(() => formatDimensionBadge(dimension.value))
 
@@ -122,6 +132,7 @@ function buildRequestText(mode: VectorOperationMode = operationMode.value): stri
   return buildVectorRequestText({
     collection: collectionName.value,
     mode,
+    dbType: dbType.value,
     dimension: dimension.value,
     vectorText: searchVector.value,
     topK: searchTopK.value
@@ -192,6 +203,7 @@ function formatCell(value: unknown): string {
 }
 
 loadDetail()
+watch([connectionId, collectionName], loadDetail)
 </script>
 
 <style scoped>

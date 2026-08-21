@@ -56,7 +56,7 @@ class Db64SupportCoverageTest {
             DbTypeEnum.KINGBASE, DbTypeEnum.KINGBASE_ES, DbTypeEnum.GBASE8S, DbTypeEnum.XUGUDB,
             DbTypeEnum.BIGQUERY, DbTypeEnum.ELASTICSEARCH, DbTypeEnum.GBASE8A,
             DbTypeEnum.ZOOKEEPER, DbTypeEnum.RABBITMQ, DbTypeEnum.ROCKETMQ, DbTypeEnum.PULSAR,
-            DbTypeEnum.QDRANT);
+            DbTypeEnum.QDRANT, DbTypeEnum.MILVUS, DbTypeEnum.WEAVIATE, DbTypeEnum.CHROMA);
 
     @Test
     void capabilityManifestCoversEveryDbType() {

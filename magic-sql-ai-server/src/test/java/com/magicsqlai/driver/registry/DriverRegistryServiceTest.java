@@ -17,8 +17,8 @@ class DriverRegistryServiceTest {
     void loadsClasspathRegistryAndIndexesBundledDrivers() {
         DriverRegistryService service = new DriverRegistryService(new ObjectMapper());
 
-        assertEquals(15, service.registry().revision());
-        assertEquals(52, service.registry().drivers().size());
+        assertEquals(16, service.registry().revision());
+        assertEquals(55, service.registry().drivers().size());
         assertEquals("mysql", service.findDriver("MYSQL").orElseThrow().id());
         assertEquals("mysql", service.findDriver("SELECTDB").orElseThrow().id());
         assertEquals("mysql", service.findDriver("MANTICORE").orElseThrow().id());
@@ -27,6 +27,9 @@ class DriverRegistryServiceTest {
         assertEquals("postgresql", service.findDriver("QUESTDB").orElseThrow().id());
         assertEquals("NATIVE", service.findDriver("redis").orElseThrow().runtimeKind());
         assertEquals("NATIVE", service.findDriver("QDRANT").orElseThrow().runtimeKind());
+        assertEquals("NATIVE", service.findDriver("MILVUS").orElseThrow().runtimeKind());
+        assertEquals("NATIVE", service.findDriver("WEAVIATE").orElseThrow().runtimeKind());
+        assertEquals("NATIVE", service.findDriver("CHROMA").orElseThrow().runtimeKind());
         RegistryDriver neo4j = service.findDriver("NEO4J").orElseThrow();
         assertEquals("neo4j", neo4j.id());
         assertEquals("CNB_CURATED", neo4j.distribution());
@@ -139,7 +142,7 @@ class DriverRegistryServiceTest {
         assertEquals(ArtifactSourceType.VENDOR_DIRECT,
                 athena.artifactSets().get(0).artifacts().get(0).effectiveSourceType());
 
-        assertEquals(16, service.registry().drivers().stream()
+        assertEquals(19, service.registry().drivers().stream()
                 .filter(driver -> "BUNDLED".equals(driver.distribution())).count());
         assertEquals(36, service.registry().drivers().stream().filter(RegistryDriver::isCurated).count());
         assertTrue(service.findArtifactSet("missing").isEmpty());
@@ -449,7 +452,10 @@ class DriverRegistryServiceTest {
                 bundled("rabbitmq", "NATIVE", "RABBITMQ", ""),
                 bundled("rocketmq", "NATIVE", "ROCKETMQ", ""),
                 bundled("pulsar", "NATIVE", "PULSAR", ""),
-                bundled("qdrant", "NATIVE", "QDRANT", ""));
+                bundled("qdrant", "NATIVE", "QDRANT", ""),
+                bundled("milvus", "NATIVE", "MILVUS", ""),
+                bundled("weaviate", "NATIVE", "WEAVIATE", ""),
+                bundled("chroma", "NATIVE", "CHROMA", ""));
     }
 
     private static RegistryDriver bundled(String id, String kind, String dbType, String driverClass) {

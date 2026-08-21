@@ -38,7 +38,6 @@ import java.util.regex.Pattern;
  * 仅输入 collection 名时自动生成默认 scroll 模板。
  */
 @Slf4j
-@Service
 @RequiredArgsConstructor
 public class QdrantVectorServiceImpl implements VectorService {
 

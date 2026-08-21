@@ -78,10 +78,13 @@ import AiResultDialog from '../../ai/AiResultDialog.vue'
 import { useTabStore } from '../../../stores/tabs'
 import { useDataSourceStore } from '../../../stores/datasource'
 import { getTableDetail } from '../../../api/metadata'
+import { getMySqlPartitions } from '../../../api/mysqlPartitions'
 import { explainSql } from '../../../api/ai'
 import { injectVirtualPk } from '../../../utils/dmlGenerator'
 import DIcon from '../../DIcon.vue'
 import type { WorkbenchBrowserResult } from '../../../types/workbench'
+import type { MySqlPartition } from '../../../types/mysqlPartition'
+import { flattenMySqlPartitionRows } from '../../../utils/mysqlPartitionRows'
 
 const props = defineProps<{ tabId: string }>()
 
@@ -162,9 +165,43 @@ async function loadMeta() {
   loading.value = true
   status.value = 'loading'
   try {
-    const detail = await getTableDetail(dsId, info.tableKey, info.dbName, info.schemaName)
     const t = info.tableKey
     const d = info.dbName
+    if (info.metaKey === 'partitions') {
+      const response = await getMySqlPartitions(dsId, d, t)
+      const partitions = (Array.isArray(response) ? response : (response as any)?.data || []) as MySqlPartition[]
+      const rows = flattenMySqlPartitionRows(partitions)
+      resultState.value = {
+        breadcrumb: `${d} · ${t} · 分区`,
+        subtitle: '来自 information_schema.PARTITIONS',
+        kind: 'grid',
+        viewType: 'meta',
+        dbName: d,
+        tableKey: t,
+        metaKey: 'partitions',
+        readOnly: true,
+        columns: [
+          { prop: 'partition_name', label: '分区名', minWidth: 140 },
+          { prop: 'subpartition_name', label: '子分区名', minWidth: 140 },
+          { prop: 'ordinal', label: '顺序', width: 60 },
+          { prop: 'method', label: '方法', width: 130 },
+          { prop: 'expression', label: '表达式', minWidth: 180 },
+          { prop: 'description', label: '边界', minWidth: 160 },
+          { prop: 'table_rows', label: '行数', width: 100, dataType: 'number' },
+          { prop: 'avg_row_length', label: '平均行长', width: 100, dataType: 'number' },
+          { prop: 'data_length', label: '数据长度', width: 110, dataType: 'number' },
+          { prop: 'index_length', label: '索引长度', width: 110, dataType: 'number' },
+          { prop: 'data_free', label: '空闲空间', width: 110, dataType: 'number' },
+          { prop: 'comment', label: '注释', minWidth: 140 },
+          { prop: 'tablespace', label: '表空间', minWidth: 120 }
+        ],
+        rows: injectVirtualPk(rows as any)
+      }
+      status.value = 'loaded'
+      return
+    }
+
+    const detail = await getTableDetail(dsId, t, d, info.schemaName)
     if (info.metaKey === 'columns') {
       const rows = (detail.columns || []).map((c: any, i: number) => {
         let dt = c.dataType

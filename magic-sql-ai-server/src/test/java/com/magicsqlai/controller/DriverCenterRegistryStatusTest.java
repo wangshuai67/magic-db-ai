@@ -298,7 +298,11 @@ class DriverCenterRegistryStatusTest {
                 .andExpect(jsonPath("$.data[*].id", hasItem("redis")))
                 .andExpect(jsonPath("$.data[*].id", hasItem("kafka")));
 
-        for (String driverKey : List.of("redis", "kafka", "mongodb-native")) {
+        for (Object[] nativeDriver : List.of(
+                new Object[]{"redis", "nosql", "other"},
+                new Object[]{"kafka", "mq", "mq"},
+                new Object[]{"mongodb-native", "nosql", "document-search"})) {
+            String driverKey = (String) nativeDriver[0];
             mockMvc.perform(get("/api/drivers/{driverKey}", driverKey))
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.data.id").value(driverKey))
@@ -306,7 +310,8 @@ class DriverCenterRegistryStatusTest {
                     .andExpect(jsonPath("$.data.runtimeKind").value("NATIVE"))
                     .andExpect(jsonPath("$.data.registryManaged").value(true))
                     .andExpect(jsonPath("$.data.availability").value("BUILT_IN"))
-                    .andExpect(jsonPath("$.data.category").value("nosql"))
+                    .andExpect(jsonPath("$.data.category").value(nativeDriver[1]))
+                    .andExpect(jsonPath("$.data.primaryCategory").value(nativeDriver[2]))
                     .andExpect(jsonPath("$.data.description").value(org.hamcrest.Matchers.endsWith(" Native 客户端")))
                     .andExpect(jsonPath("$.data.driverClass").value(""))
                     .andExpect(jsonPath("$.data.sampleUrl").value(""))
@@ -317,6 +322,21 @@ class DriverCenterRegistryStatusTest {
                 .eq(DriverDescriptor::getDriverKey, "redis")));
         assertEquals(1L, descriptorMapper.selectCount(new LambdaQueryWrapper<DriverDescriptor>()
                 .eq(DriverDescriptor::getDriverKey, "kafka")));
+
+        for (Object[] vector : List.of(
+                new Object[]{"qdrant", 6333},
+                new Object[]{"milvus", 19530},
+                new Object[]{"weaviate", 8080},
+                new Object[]{"chroma", 8000})) {
+            mockMvc.perform(get("/api/drivers/{driverKey}", vector[0]))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.category").value("vector"))
+                    .andExpect(jsonPath("$.data.defaultPort").value(vector[1]))
+                    .andExpect(jsonPath("$.data.distribution").value("BUNDLED"))
+                    .andExpect(jsonPath("$.data.runtimeKind").value("NATIVE"))
+                    .andExpect(jsonPath("$.data.availability").value("BUILT_IN"))
+                    .andExpect(jsonPath("$.data.libraries", hasSize(0)));
+        }
     }
 
     @Test

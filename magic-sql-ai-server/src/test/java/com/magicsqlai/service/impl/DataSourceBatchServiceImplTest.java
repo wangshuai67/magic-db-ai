@@ -15,6 +15,7 @@ import com.magicsqlai.service.DataSourceResourceCleanupService;
 import com.magicsqlai.service.DataSourceService;
 import com.magicsqlai.vo.DataSourceBatchResultVO;
 import com.magicsqlai.vo.DataSourceVO;
+import com.magicsqlai.vector.service.VectorService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -41,6 +42,7 @@ class DataSourceBatchServiceImplTest {
     private DataSourceService dataSourceService;
     private DataSourcePasswordCrypto passwordCrypto;
     private DataSourceResourceCleanupService cleanupService;
+    private VectorService vectorService;
     private DataSourceBatchServiceImpl service;
 
     @BeforeEach
@@ -49,6 +51,7 @@ class DataSourceBatchServiceImplTest {
         dataSourceService = mock(DataSourceService.class);
         passwordCrypto = mock(DataSourcePasswordCrypto.class);
         cleanupService = mock(DataSourceResourceCleanupService.class);
+        vectorService = mock(VectorService.class);
         service = new DataSourceBatchServiceImpl(
                 mapper,
                 dataSourceService,
@@ -56,7 +59,8 @@ class DataSourceBatchServiceImplTest {
                 cleanupService,
                 mock(MongoConnectionManager.class),
                 mock(RedisConnectionManager.class),
-                mock(KafkaConnectionManager.class));
+                mock(KafkaConnectionManager.class),
+                vectorService);
     }
 
     @Test
@@ -129,6 +133,18 @@ class DataSourceBatchServiceImplTest {
         assertEquals(List.of("连接成功", "重复的数据源 ID", "数据源不存在", "数据源 ID 不能为空"),
                 result.getItems().stream().map(item -> item.getMessage()).toList());
         verify(dataSourceService).testConnection(1L);
+    }
+
+    @Test
+    void batchTestRoutesVectorTypesThroughVectorService() {
+        when(mapper.selectById(10L)).thenReturn(dataSource(10L, "milvus", "MILVUS"));
+        when(vectorService.testConnection(10L)).thenReturn(true);
+
+        DataSourceBatchResultVO result = service.testConnections(ids(10L));
+
+        assertEquals(1, result.getSuccess());
+        verify(vectorService).testConnection(10L);
+        verify(dataSourceService, never()).testConnection(10L);
     }
 
     @Test

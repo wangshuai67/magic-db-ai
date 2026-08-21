@@ -116,6 +116,32 @@ describe('结果运行标签（resultRuns）', () => {
     expect(store.activeTab!.resultState.breadcrumb).toBe('新结果-集1')
   })
 
+  it('后台运行收尾保留自己的结果，不回读前台的 resultState', () => {
+    const store = useTabStore()
+    const tabId = store.activeTab!.id
+
+    const first = store.beginResultRun(tabId, { sql: 'SELECT 1', executionId: 'e1' })!
+    store.finishResultRun(tabId, first.id, { status: 'success', result: result('旧结果'), executionId: 'e1' })
+
+    const second = store.beginResultRun(tabId, { sql: 'SELECT 2', executionId: 'e2', newTab: true })!
+    store.setActiveResultRun(tabId, first.id)
+
+    // WorkbenchView 的成功路径就是这两步：先 updateTabResult 落归档，再 finishResultRun 补终态。
+    // 第二步不能带 result —— 后台运行时 tab.resultState 还是前台那份。
+    store.updateTabResult(tabId, result('新结果'), undefined, undefined, second.id)
+    expect(store.finishResultRun(tabId, second.id, {
+      status: 'success', preservePayload: true, rowCount: 7, elapsedMs: 12, executionId: 'e2'
+    })).toBe(true)
+
+    const run2 = store.activeTab!.resultRuns.find(r => r.id === second.id)!
+    expect(run2.result?.breadcrumb).toBe('新结果')
+    expect(run2.status).toBe('success')
+    expect(run2.rowCount).toBe(7)
+    // 前台仍然是用户正在看的旧结果
+    expect(store.activeTab!.resultState.breadcrumb).toBe('旧结果')
+    expect(store.activeTab!.resultRuns.find(r => r.id === first.id)?.result?.breadcrumb).toBe('旧结果')
+  })
+
   it('指定 runId 且该运行在前台时，扁平字段同步刷新（与旧行为一致）', () => {
     const store = useTabStore()
     const tabId = store.activeTab!.id
@@ -233,6 +259,65 @@ describe('结果运行标签（resultRuns）', () => {
 
     store.setActiveResultRun(tabId, second.id)
     expect(store.activeTab!.resultState.queryContext?.baseSql).toBe('SELECT id FROM b')
+  })
+
+  it('切换运行还原各自的分页、搜索、排序、视图模式与输出页签', () => {
+    const store = useTabStore()
+    const tabId = store.activeTab!.id
+
+    const first = store.beginResultRun(tabId, { sql: 'SELECT id FROM a', executionId: 'e1' })!
+    store.finishResultRun(tabId, first.id, { status: 'success', result: result('A'), executionId: 'e1' })
+    store.updateTabResultUi(tabId, {
+      resultPage: 3,
+      resultPageSize: 200,
+      resultSearch: 'abc',
+      resultSort: { prop: 'id', order: 'descending' },
+      activeResultTab: 'messages',
+      dataViewMode: 'json',
+      showDataTab: true,
+      showTableListTab: false
+    })
+
+    const second = store.beginResultRun(tabId, { sql: 'SELECT id FROM b', executionId: 'e2', newTab: true })!
+    store.finishResultRun(tabId, second.id, { status: 'success', result: result('B'), executionId: 'e2' })
+    // 新运行从干净状态开始，不继承上一个运行的第 3 页与搜索词
+    expect(store.activeTab!.resultPage).toBe(1)
+    expect(store.activeTab!.resultSearch).toBe('')
+    store.updateTabResultUi(tabId, { resultPage: 2, dataViewMode: 'grid', activeResultTab: 'data' })
+
+    store.setActiveResultRun(tabId, first.id)
+    expect(store.activeTab!.resultState.breadcrumb).toBe('A')
+    expect(store.activeTab!.resultPage).toBe(3)
+    expect(store.activeTab!.resultPageSize).toBe(200)
+    expect(store.activeTab!.resultSearch).toBe('abc')
+    expect(store.activeTab!.resultSort).toEqual({ prop: 'id', order: 'descending' })
+    expect(store.activeTab!.activeResultTab).toBe('messages')
+    expect(store.activeTab!.dataViewMode).toBe('json')
+    expect(store.activeTab!.showTableListTab).toBe(false)
+
+    store.setActiveResultRun(tabId, second.id)
+    expect(store.activeTab!.resultState.breadcrumb).toBe('B')
+    expect(store.activeTab!.resultPage).toBe(2)
+    expect(store.activeTab!.resultSearch).toBe('')
+    expect(store.activeTab!.dataViewMode).toBe('grid')
+    expect(store.activeTab!.activeResultTab).toBe('data')
+  })
+
+  it('超时收尾只改状态，不删除已归档的结果', () => {
+    const store = useTabStore()
+    const tabId = store.activeTab!.id
+
+    const first = store.beginResultRun(tabId, { sql: 'SELECT 1', executionId: 'e1' })!
+    store.finishResultRun(tabId, first.id, { status: 'success', result: result('可用结果'), executionId: 'e1' })
+
+    const slow = store.beginResultRun(tabId, { sql: 'SELECT SLEEP(99)', executionId: 'e2' })!
+    store.finishResultRun(tabId, slow.id, {
+      status: 'timed_out', error: '查询超时（30 秒）', preservePayload: true, executionId: 'e2'
+    })
+    expect(store.activeTab!.resultRuns[0].status).toBe('timed_out')
+    expect(store.activeTab!.resultRuns[0].error).toContain('超时')
+    expect(store.activeTab!.resultRuns[0].result?.breadcrumb).toBe('可用结果')
+    expect(store.activeTab!.resultState.breadcrumb).toBe('可用结果')
   })
 
   it('关闭活动结果标签后选中相邻的结果，运行中的不能关闭', () => {
@@ -359,7 +444,7 @@ describe('结果运行标签（resultRuns）', () => {
 
     store.persistToLocalStorage()
     const raw = localStorage.getItem('workbench.tabs') || ''
-    expect(raw).toContain('"version":3')
+    expect(raw).toContain('"version":4')
     expect(raw).not.toContain('resultRuns')
     // SQL 全文本身仍按既有行为持久化，但结果集与归档不落盘
     expect(raw).not.toContain('"result"')

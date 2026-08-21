@@ -31,7 +31,8 @@ describe('Greenplum JDBC PostgreSQL-family support', () => {
     expect(source).toContain('function mergeFrontendBuiltinDbTypes')
     expect(source).toContain('resolveDatabasePresentation(meta.name)')
     expect(source).not.toContain('const COMMON_REL_DBS')
-    expect(source).toContain("Greenplum: { port: 5432, databaseName: 'postgres', username: 'postgres' }")
+    // 不锁右花括号：后续给默认值补字段（如 schema）不该让这条断言变红
+    expect(source).toContain("Greenplum: { port: 5432, databaseName: 'postgres', username: 'postgres'")
   })
 
   it('uses PostgreSQL-compatible SQL export quoting and binary literals', () => {

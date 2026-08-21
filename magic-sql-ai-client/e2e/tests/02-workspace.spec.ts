@@ -128,6 +128,44 @@ test.describe('工作台 - 多 Tab 操作', () => {
       }
     }
   })
+
+  test('标签总览与 Ctrl+Tab 在 Monaco 聚焦时按冻结 MRU 连续循环', async ({ page }) => {
+    await page.addInitScript(() => localStorage.removeItem('workbench.tabs'))
+    await page.goto('/workspace')
+    const newTabBtn = page.locator('.el-tabs__new-tab').first()
+    await expect(newTabBtn).toBeVisible({ timeout: 10000 })
+    await newTabBtn.click()
+    await newTabBtn.click()
+
+    const activeTitle = page.locator('.el-tabs__item.is-active .tab-title-text')
+    await expect(activeTitle).toHaveText('SQL 3')
+    await expect(page.getByTestId('tab-switcher-trigger')).toContainText('3')
+
+    const monaco = page.locator('.monaco-editor').first()
+    await expect(monaco).toBeVisible({ timeout: 10000 })
+    await monaco.click()
+    await page.keyboard.down('Control')
+    await page.keyboard.press('Tab')
+    await expect(activeTitle).toHaveText('SQL 2')
+    await page.keyboard.press('Tab')
+    await expect(activeTitle).toHaveText('SQL 1')
+    await page.keyboard.down('Shift')
+    await page.keyboard.press('Tab')
+    await expect(activeTitle).toHaveText('SQL 2')
+    await page.keyboard.up('Shift')
+    await page.keyboard.up('Control')
+
+    await page.keyboard.down('Control')
+    await page.keyboard.press('Tab')
+    await page.keyboard.up('Control')
+    await expect(activeTitle).toHaveText('SQL 3')
+
+    await page.getByTestId('tab-switcher-trigger').click()
+    const overviewItems = page.getByTestId('tab-switcher-item')
+    await expect(overviewItems).toHaveCount(3)
+    await overviewItems.filter({ hasText: 'SQL 2' }).click()
+    await expect(activeTitle).toHaveText('SQL 2')
+  })
 })
 
 // ============================================================

@@ -89,14 +89,16 @@ export function readElfMachine(filePath) {
 export function validateLinuxPayload(rootDir) {
   const resourcesDir = findUniqueDirectory(rootDir, dir => (
     fs.existsSync(path.join(dir, 'app.asar'))
-    && fs.existsSync(path.join(dir, 'backend', 'app.jar'))
+    && fs.existsSync(path.join(dir, 'backend', 'runtime', 'BOOT-INF', 'classpath.idx'))
     && fs.existsSync(path.join(dir, 'jre', 'release'))
   ), 'resources payload')
   const appRoot = path.dirname(resourcesDir)
   const executable = path.join(appRoot, 'magic-sql-ai-client')
   const java = path.join(resourcesDir, 'jre', 'bin', 'java')
   const appAsar = path.join(resourcesDir, 'app.asar')
-  const backendJar = path.join(resourcesDir, 'backend', 'app.jar')
+  // 安装版后端是解包后的摊平 classpath（比 -jar 快约 2.4s，见 electron/backendLaunch.cjs）。
+  const backendRuntime = path.join(resourcesDir, 'backend', 'runtime')
+  const backendIndex = path.join(backendRuntime, 'BOOT-INF', 'classpath.idx')
   const bridge = path.join(resourcesDir, 'mcp-bridge', 'mcp-stdio.cjs')
   const desktop = findUniqueFile(rootDir, file => file.endsWith('.desktop'), 'desktop entry')
 
@@ -110,7 +112,24 @@ export function validateLinuxPayload(rootDir) {
     errors.push(`内嵌 Java 不是 Linux x86-64 ELF：${java}`)
   }
   if (!fs.existsSync(appAsar) || fs.statSync(appAsar).size < 1024 * 1024) errors.push('resources/app.asar 缺失或异常过小')
-  if (!fs.existsSync(backendJar) || fs.statSync(backendJar).size < 1024 * 1024) errors.push('resources/backend/app.jar 缺失或异常过小')
+  // 逐项核对 classpath.idx 列出的 jar：少几个 jar 会在运行时变成难查的 NoClassDefFoundError。
+  if (!fs.existsSync(backendIndex)) {
+    errors.push('resources/backend/runtime/BOOT-INF/classpath.idx 缺失，后端无法以摊平 classpath 启动')
+  } else {
+    const entries = fs.readFileSync(backendIndex, 'utf8')
+      .split(/\r?\n/)
+      .map(line => /^-\s*"?([^"]+?)"?$/.exec(line.trim()))
+      .filter(Boolean)
+      .map(m => m[1])
+    if (entries.length === 0) errors.push('resources/backend/runtime 的 classpath.idx 为空或无法解析')
+    const missing = entries.filter(rel => !fs.existsSync(path.join(backendRuntime, ...rel.split('/'))))
+    if (missing.length > 0) {
+      errors.push(`resources/backend/runtime 缺少 ${missing.length}/${entries.length} 个依赖 jar（如 ${missing.slice(0, 3).join(', ')}）`)
+    }
+    if (!fs.existsSync(path.join(backendRuntime, 'BOOT-INF', 'classes', 'com', 'magicsqlai', 'MagicSqlAiServerApplication.class'))) {
+      errors.push('resources/backend/runtime 缺少 MagicSqlAiServerApplication.class')
+    }
+  }
   if (!fs.existsSync(bridge) || fs.statSync(bridge).size === 0) errors.push('resources/mcp-bridge/mcp-stdio.cjs 缺失或为空')
 
   const release = parseJavaRelease(fs.readFileSync(path.join(resourcesDir, 'jre', 'release'), 'utf8'))
@@ -124,7 +143,7 @@ export function validateLinuxPayload(rootDir) {
     if (release[key] !== expected) errors.push(`JRE ${key}=${JSON.stringify(release[key])}，期望 ${JSON.stringify(expected)}`)
   }
 
-  return { rootDir, resourcesDir, executable, java, appAsar, backendJar, bridge, desktop, release, errors }
+  return { rootDir, resourcesDir, executable, java, appAsar, backendRuntime, backendIndex, bridge, desktop, release, errors }
 }
 
 function walk(rootDir, onEntry) {
@@ -187,17 +206,22 @@ async function verifyRuntimeAndJar(payload, label) {
   if (!/openjdk version "21\.0\.11"/.test(combinedVersion)) {
     throw new Error(`${label} 内嵌 Java 版本异常：${combinedVersion}`)
   }
-  await assertCommand('unzip', ['-tqq', payload.backendJar], `${label} 后端 jar 完整性`)
-  const entries = await assertCommand('unzip', ['-Z1', payload.backendJar], `${label} 后端 jar 目录读取`)
-  if (!entries.split(/\r?\n/).some(entry => entry.startsWith('BOOT-INF/classes/'))) {
-    throw new Error(`${label} 后端 jar 不是有效 Spring Boot jar（缺少 BOOT-INF/classes）`)
-  }
+  // 抽查 classpath.idx 首个依赖 jar 的完整性：解包目录的整体齐全性已在
+  // validateLinuxPayload 里逐项核对过，这里只确认 jar 本身没在打包中被破坏。
+  const firstJar = fs.readFileSync(payload.backendIndex, 'utf8')
+    .split(/\r?\n/)
+    .map(line => /^-\s*"?([^"]+?)"?$/.exec(line.trim()))
+    .filter(Boolean)
+    .map(m => m[1])[0]
+  if (!firstJar) throw new Error(`${label} classpath.idx 无有效条目`)
+  await assertCommand('unzip', ['-tqq', path.join(payload.backendRuntime, ...firstJar.split('/'))],
+    `${label} 后端依赖 jar 完整性`)
 }
 
 function payloadDigest(payload) {
   return {
     appAsar: sha256(payload.appAsar),
-    backendJar: sha256(payload.backendJar),
+    backendIndex: sha256(payload.backendIndex),
     jreRelease: sha256(path.join(payload.resourcesDir, 'jre', 'release')),
     mcpBridge: sha256(payload.bridge),
   }

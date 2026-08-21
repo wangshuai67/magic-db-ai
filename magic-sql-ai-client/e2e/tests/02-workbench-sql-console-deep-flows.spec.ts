@@ -13,7 +13,6 @@ import {
 } from '../helpers/api-helpers'
 import {
   dropConsoleTable,
-  resultRunTabs,
   resultSetTabs,
   seedConsoleTable,
   placeCursorOnLine,
@@ -26,7 +25,6 @@ import {
  *
  * 覆盖的是「已有 spec 没覆盖」的那部分：
  *  - 运行选中（真实设置 monaco selection，而不是靠光标兜底）
- *  - 在新结果标签中运行（.sql-ico-run-new-tab → 运行标签栏出现 2 个标签）
  *  - 多结果集标签切换，以及「有插入有查询」时标签的顺序与数量
  *  - 分页翻页 / 改每页条数
  *  - Grid / Tree / JSON / Form 视图切换
@@ -49,7 +47,6 @@ const SEED_ROWS = 250
 // 那样「运行选中」的断言就永远是假绿。必须带 .sql-action-btn 限定。
 const RUN_CURRENT = '.sql-action-btn.sql-ico-run'
 const RUN_ALL = '.sql-action-btn.sql-ico-run-all'
-const RUN_NEW_TAB = '.sql-ico-run-new-tab'
 
 interface VendorCtx {
   db: DatabaseConfig
@@ -278,28 +275,6 @@ for (const db of getRelationalDatabases()) {
       expect(payload.sql.trim().replace(/;$/, '')).toBe(target)
       await waitForGrid(page)
       await expect(page.locator('.result .result-grid-wrap')).toContainText('row_0003', { timeout: 20000 })
-    })
-
-    test('在新结果标签中运行：运行标签栏出现两个标签且可切换', async ({ page }) => {
-      const c = ctx!
-      await setEditorValue(page, `${orderedSelect(c)}`)
-      await runAndCapture(page, RUN_ALL)
-      await waitForGrid(page)
-
-      // 第二次改用「在新结果标签中运行」，旧结果不能被顶掉
-      await setEditorValue(page, `SELECT ${qt('label', c.dialect)} FROM ${qt(c.table, c.dialect)} WHERE ${qt('id', c.dialect)} = 42`)
-      await runAndCapture(page, RUN_NEW_TAB)
-      await waitForGrid(page)
-
-      const runTabs = resultRunTabs(page)
-      await expect(runTabs).toHaveCount(2, { timeout: 20000 })
-      // 当前激活的是新那个，内容应是 row_0042
-      await expect(page.locator('.result .result-grid-wrap')).toContainText('row_0042', { timeout: 20000 })
-
-      // 切回第一个运行标签，应重新看到第 1 行
-      await runTabs.first().click()
-      await expect(runTabs.first()).toHaveClass(/is-active/, { timeout: 10000 })
-      await expect(page.locator('.result .result-grid-wrap')).toContainText('row_0001', { timeout: 20000 })
     })
 
     test('多条查询：每条一个结果集标签，切换后看到各自的数据', async ({ page }) => {

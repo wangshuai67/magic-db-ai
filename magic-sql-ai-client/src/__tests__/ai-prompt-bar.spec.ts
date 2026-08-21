@@ -1,6 +1,13 @@
 import { flushPromises, mount } from '@vue/test-utils'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import AiPromptBar from '../components/ai/AiPromptBar.vue'
+
+const SFC_SOURCE = readFileSync(
+  resolve(__dirname, '../components/ai/AiPromptBar.vue'),
+  'utf-8'
+)
 
 const mocks = vi.hoisted(() => ({
   generateSql: vi.fn(),
@@ -76,6 +83,17 @@ describe('AiPromptBar 精简输入界面', () => {
     expect(wrapper.find('.ai-context-info').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('Enter')
     expect(wrapper.text()).not.toContain('主库')
+  })
+
+  it('桌面端弹框下移到编辑器输入区且保持原输入框高度', () => {
+    const promptBarCss = SFC_SOURCE.match(/\.ai-prompt-bar \{([\s\S]*?)\n\}/)?.[1]
+    const designModeCss = SFC_SOURCE.match(/\.ai-prompt-bar\.is-design-mode \{([\s\S]*?)\n\}/)?.[1]
+    const inputCss = SFC_SOURCE.match(/\.ai-prompt-input \{\s+display: block;([\s\S]*?)\n\}/)?.[1]
+
+    expect(promptBarCss).toContain('top: 148px;')
+    expect(promptBarCss).toContain('max-height: min(680px, calc(100vh - 180px));')
+    expect(designModeCss).toContain('max-height: min(760px, calc(100vh - 180px));')
+    expect(inputCss).toContain('min-height: 96px;')
   })
 
   it('从设置传入默认 provider，未配置时省略 provider 值', async () => {

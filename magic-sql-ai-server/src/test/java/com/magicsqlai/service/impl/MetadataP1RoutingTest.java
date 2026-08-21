@@ -131,6 +131,35 @@ class MetadataP1RoutingTest {
     }
 
     @Test
+    void neo4jDatabaseRouteUsesActiveCatalogWithoutListingDatabases() throws Exception {
+        Connection connection = mock(Connection.class);
+        DatabaseMetaData metaData = mock(DatabaseMetaData.class);
+        when(connection.getCatalog()).thenReturn("neo4j");
+
+        List<String> databases = withConnection("Neo4j", "configured", connection,
+                () -> service.getDatabases(7L));
+
+        assertEquals(List.of("neo4j"), databases);
+        verify(connection, never()).getMetaData();
+        verify(metaData, never()).getCatalogs();
+    }
+
+    @Test
+    void neo4jDatabaseRouteFallsBackToConfiguredDatabase() throws Exception {
+        Connection connection = mock(Connection.class);
+        DatabaseMetaData metaData = mock(DatabaseMetaData.class);
+        when(connection.getCatalog()).thenReturn(" ");
+        when(connection.getMetaData()).thenReturn(metaData);
+
+        List<String> databases = withConnection("Neo4j", "configured", connection,
+                () -> service.getDatabases(7L));
+
+        assertEquals(List.of("configured"), databases);
+        verify(connection, never()).getMetaData();
+        verify(metaData, never()).getCatalogs();
+    }
+
+    @Test
     void sparkDatabaseRouteUsesShowDatabases() throws Exception {
         Connection connection = mock(Connection.class);
         Statement statement = mock(Statement.class);
@@ -296,11 +325,21 @@ class MetadataP1RoutingTest {
     }
 
     private <T> T withConnection(String dbType, Connection connection, SqlSupplier<T> action) throws Exception {
-        return withConnections(dbType, List.of(connection), action);
+        return withConnection(dbType, null, connection, action);
+    }
+
+    private <T> T withConnection(String dbType, String databaseName, Connection connection,
+                                 SqlSupplier<T> action) throws Exception {
+        configureDataSource(dbType, databaseName);
+        return withConnections(List.of(connection), action);
     }
 
     private <T> T withConnections(String dbType, List<Connection> connections, SqlSupplier<T> action) throws Exception {
-        configureDataSource(dbType);
+        configureDataSource(dbType, null);
+        return withConnections(connections, action);
+    }
+
+    private <T> T withConnections(List<Connection> connections, SqlSupplier<T> action) throws Exception {
         javax.sql.DataSource jdbcDataSource = mock(javax.sql.DataSource.class);
         Connection first = connections.get(0);
         Connection[] remaining = connections.subList(1, connections.size()).toArray(Connection[]::new);
@@ -313,9 +352,14 @@ class MetadataP1RoutingTest {
     }
 
     private void configureDataSource(String dbType) {
+        configureDataSource(dbType, null);
+    }
+
+    private void configureDataSource(String dbType, String databaseName) {
         DataSource config = new DataSource();
         config.setId(7L);
         config.setDbType(dbType);
+        config.setDatabaseName(databaseName);
         config.setPassword("");
         when(mapper.selectById(7L)).thenReturn(config);
     }

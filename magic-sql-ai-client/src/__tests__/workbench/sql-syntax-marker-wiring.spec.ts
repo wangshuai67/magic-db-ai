@@ -210,10 +210,14 @@ vi.mock('../../stores/tabs', () => ({
     createTab: vi.fn(() => activeTab), switchTab: vi.fn(),
     updateTabSql: vi.fn((_id: string, sql: string) => { activeTab.sql = sql }),
     updateTabResult: vi.fn(), updateTabResultUi: vi.fn(), updateTabConnection: vi.fn(),
+    setMaxResultRuns: vi.fn(),
+    // 这些用例不测结果标签，beginResultRun 返回 undefined 表示没建归档，视图按 run?.id 兜底
+    beginResultRun: vi.fn(),
+    finishResultRun: vi.fn(),
     setTabRunning: vi.fn(), setTabLastExecution: vi.fn(), markTabSaved: vi.fn(),
     persistToLocalStorage: vi.fn(), isTabDirty: vi.fn(() => false),
     removeTab: vi.fn(), removeOtherTabs: vi.fn(), removeRightTabs: vi.fn(),
-    removeAllTabs: vi.fn(), saveViewState: vi.fn(), setMaxResultRuns: vi.fn(),
+    removeAllTabs: vi.fn(), saveViewState: vi.fn(),
   }),
 }))
 

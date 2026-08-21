@@ -35,6 +35,10 @@
         <el-button type="primary" @click="onCreateDriver"><DIcon name="create" :size="14" class="btn-icon" /> {{ translateOr('driverCenter.createDriver', '新建驱动') }}</el-button>
       </div>
 
+      <div v-if="hasDegradedCatalog" class="catalog-stale-warning" role="status">
+        当前后端驱动目录尚未同步向量库；兼容卡片仅用于浏览，请重启当前版本后端完成目录播种。
+      </div>
+
       <div class="category-tabs">
         <button
           v-for="cat in availableCategories"
@@ -237,7 +241,7 @@
             <el-table-column :label="translateOr('driverCenter.colActions', '操作')" min-width="110" align="center">
               <template #default="{ row, $index }">
                 <span v-if="isBundledDriver(selectedDriver)">内置</span>
-                <template v-else>
+                <template v-else-if="!selectedDriver.degradedCatalog">
                   <span v-if="isLocalUploadOnly(selectedDriver, row)" class="local-upload-only">仅支持本地上传</span>
                   <el-button
                     v-if="canDownloadLib(selectedDriver, row) && !isDriverTaskActive(getLibraryDownloadTask(selectedDriver.id, $index))"
@@ -314,30 +318,30 @@
       </el-tabs>
 
       <div class="detail-actions">
-        <el-button size="small" @click="onCopyDriver"><DIcon name="row_copy" :size="14" class="btn-icon" /> {{ translateOr('driverCenter.btnCopyDriver', '复制驱动') }}</el-button>
+        <el-button v-if="!selectedDriver.degradedCatalog" size="small" @click="onCopyDriver"><DIcon name="row_copy" :size="14" class="btn-icon" /> {{ translateOr('driverCenter.btnCopyDriver', '复制驱动') }}</el-button>
         <el-tag v-if="selectedDriver.distribution === 'MANUAL_ONLY'" type="warning" size="small">
           仅支持手动上传 JAR
         </el-tag>
         <el-button
-          v-if="!isBundledDriver(selectedDriver)"
+          v-if="!selectedDriver.degradedCatalog && !isBundledDriver(selectedDriver)"
           size="small" type="primary"
           :disabled="!hasDownloadableMissingLibs"
           :loading="downloadingAll"
           @click="onDownloadAll"
         ><DIcon name="import" :size="14" class="btn-icon" /> {{ translateOr('driverCenter.btnDownloadDriver', '下载驱动') }}</el-button>
         <el-button
-          v-if="!isBundledDriver(selectedDriver)"
+          v-if="!selectedDriver.degradedCatalog && !isBundledDriver(selectedDriver)"
           size="small"
           :loading="uploadingJar"
           @click="onUploadJarFromDetail()"
         ><DIcon name="export" :size="14" class="btn-icon" /> {{ translateOr('driverCenter.btnUploadJar', '上传 JAR') }}</el-button>
         <el-button
-          v-if="!isBundledDriver(selectedDriver)"
+          v-if="!selectedDriver.degradedCatalog && !isBundledDriver(selectedDriver)"
           size="small"
           @click="onEditDriver"
         ><DIcon name="edit" :size="14" class="btn-icon" /> {{ translateOr('driverCenter.btnEdit', '编辑') }}</el-button>
         <el-button
-          v-if="selectedDriver.custom"
+          v-if="!selectedDriver.degradedCatalog && selectedDriver.custom"
           size="small" type="danger"
           @click="onDeleteDriver"
         ><DIcon name="delete" :size="14" class="btn-icon" /> {{ translateOr('driverCenter.btnDelete', '删除') }}</el-button>
@@ -640,6 +644,8 @@ import DbIcon from '../components/DbIcon.vue'
 import { openExternal } from '../utils/openExternal'
 import { invalidateDriverStatusCache } from '../composables/useDriverInstallStatus'
 import {
+  DATABASE_PRIMARY_CATEGORY_ORDER,
+  getDatabasePrimaryCategoryLabel,
   resolveDatabasePresentation,
   type DatabasePresentation,
   type DatabasePrimaryCategory,
@@ -659,24 +665,16 @@ type DriverBrowseCategory = 'all' | 'promoted' | DatabasePrimaryCategory
 const browseCategories: readonly { key: DriverBrowseCategory; label: string }[] = [
   { key: 'all', label: '全部' },
   { key: 'promoted', label: '常用' },
-  { key: 'relational', label: '关系型' },
-  { key: 'analytics', label: '分析/数仓' },
-  { key: 'embedded', label: '嵌入式' },
-  { key: 'document-search', label: '文档/搜索' },
-  { key: 'timeseries', label: '时序' },
-  { key: 'mq', label: '消息队列' },
-  { key: 'graph', label: '图数据库' },
-  { key: 'other', label: '其他' },
+  ...DATABASE_PRIMARY_CATEGORY_ORDER.map(key => ({
+    key,
+    label: getDatabasePrimaryCategoryLabel(key),
+  })),
 ]
 
-const editCategories = [
-  { key: 'sql', label: 'SQL' },
-  { key: 'analytic', label: '分析型' },
-  { key: 'embedded', label: '嵌入式' },
-  { key: 'nosql', label: 'NoSQL' },
-  { key: 'timeseries', label: '时序' },
-  { key: 'graph', label: '图数据库' },
-]
+const editCategories = DATABASE_PRIMARY_CATEGORY_ORDER.map(key => ({
+  key,
+  label: getDatabasePrimaryCategoryLabel(key),
+}))
 
 const drivers = ref<DriverInfo[]>([])
 const selectedId = ref<string | null>(null)
@@ -756,7 +754,7 @@ interface EditForm {
 
 const editForm = reactive<EditForm>({
   name: '', driverClass: '', sampleUrl: '', defaultPort: '',
-  defaultDatabase: '', defaultUser: '', category: 'sql',
+  defaultDatabase: '', defaultUser: '', category: 'relational',
   description: '', webUrl: '', icon: 'icon-database',
   providerId: 'generic', embedded: false, anonymousAccess: false,
   allowsEmptyPassword: false, propagateDriverProperties: false,
@@ -796,6 +794,7 @@ onUnmounted(() => {
 
 // Computed
 const activeDrivers = computed(() => drivers.value.filter(d => !d.disabled))
+const hasDegradedCatalog = computed(() => activeDrivers.value.some(driver => driver.degradedCatalog))
 const facetDrivers = computed(() => domesticOnly.value
   ? activeDrivers.value.filter(isDomesticDriver)
   : activeDrivers.value)
@@ -821,6 +820,7 @@ const filteredDrivers = computed(() => {
         driver.driverClass,
         driver.description,
         driver.category,
+        driver.primaryCategory,
         presentation.primaryCategory,
         driverCategoryLabel(driver),
         ...presentation.aliases,
@@ -875,12 +875,16 @@ function driverPresentation(driver: DriverInfo): DatabasePresentation {
   return resolveDatabasePresentation(driver.id)
 }
 
+function driverPrimaryCategory(driver: DriverInfo): DatabasePrimaryCategory {
+  return driver.primaryCategory ?? driverPresentation(driver).primaryCategory
+}
+
 function browseCategoryLabel(category: DatabasePrimaryCategory): string {
-  return browseCategories.find(item => item.key === category)?.label ?? category
+  return getDatabasePrimaryCategoryLabel(category)
 }
 
 function driverCategoryLabel(driver: DriverInfo): string {
-  return browseCategoryLabel(driverPresentation(driver).primaryCategory)
+  return browseCategoryLabel(driverPrimaryCategory(driver))
 }
 
 function isPromotedDriver(driver: DriverInfo): boolean {
@@ -894,7 +898,7 @@ function isDomesticDriver(driver: DriverInfo): boolean {
 function driverMatchesCategory(driver: DriverInfo, category: DriverBrowseCategory): boolean {
   if (category === 'all') return true
   if (category === 'promoted') return isPromotedDriver(driver)
-  return driverPresentation(driver).primaryCategory === category
+  return driverPrimaryCategory(driver) === category
 }
 
 function selectCategory(category: DriverBrowseCategory) {
@@ -911,7 +915,8 @@ function isInstalled(d: DriverInfo) {
 
 function canDownloadLib(driver: DriverInfo, lib: DriverLibrary) {
   return Boolean(
-    driver.registryManaged
+    !driver.degradedCatalog
+    && driver.registryManaged
     && driver.distribution === 'CNB_CURATED'
     && !isBundledDriver(driver)
     && lib.status === 'missing'
@@ -949,7 +954,8 @@ function canUploadJarLib(lib: DriverLibrary) {
 
 function canImportOfflinePackage(driver: DriverInfo, lib: DriverLibrary) {
   return Boolean(
-    driver.registryManaged
+    !driver.degradedCatalog
+    && driver.registryManaged
     && driver.distribution === 'CNB_CURATED'
     && !isBundledDriver(driver)
     && lib.type === 'maven'
@@ -1226,6 +1232,7 @@ async function onShowDownloadHistory() {
 }
 
 function onImportOfflinePackage(libIndex: number) {
+  if (selectedDriver.value?.degradedCatalog) return
   offlineZipTargetIndex.value = libIndex
   offlineZipInputRef.value?.click()
 }
@@ -1263,7 +1270,7 @@ async function onOfflineZipSelected(event: Event) {
 
 async function onRemoveLib(libIndex: number) {
   const d = selectedDriver.value
-  if (!d) return
+  if (!d || d.degradedCatalog) return
   try {
     await ElMessageBox.confirm('确认移除该驱动库？', '提示', { type: 'warning' })
     await removeDriverLib(d.id, libIndex)
@@ -1275,7 +1282,7 @@ async function onRemoveLib(libIndex: number) {
 
 async function onDownloadAll() {
   const driver = selectedDriver.value
-  if (!driver) return
+  if (!driver || driver.degradedCatalog) return
   const libraryIndexes = driver.libraries
     .map((library, index) => canDownloadLib(driver, library) ? index : -1)
     .filter(index => index >= 0)
@@ -1292,7 +1299,7 @@ async function onDownloadAll() {
 }
 
 function onUploadJarFromDetail(replaceIndex: number | null = null) {
-  if (!selectedDriver.value) return
+  if (!selectedDriver.value || selectedDriver.value.degradedCatalog) return
   jarUploadTarget.value = 'detail'
   jarUploadReplaceIndex.value = replaceIndex
   jarInputRef.value?.click()
@@ -1345,7 +1352,7 @@ async function onJarFileSelected(event: Event) {
 
 async function onCopyDriver() {
   const d = selectedDriver.value
-  if (!d) return
+  if (!d || d.degradedCatalog) return
   const copy = await apiCopyDriver(d.id)
   drivers.value.push(copy)
   selectedId.value = copy.id
@@ -1354,7 +1361,7 @@ async function onCopyDriver() {
 
 async function onDeleteDriver() {
   const d = selectedDriver.value
-  if (!d) return
+  if (!d || d.degradedCatalog) return
   try {
     await ElMessageBox.confirm(
       `确认从驱动中心删除「${d.name}」？删除后将不再显示。`,
@@ -1376,7 +1383,7 @@ function onCreateDriver() {
   foundClasses.value = []
   Object.assign(editForm, {
     name: '', driverClass: '', sampleUrl: '', defaultPort: '',
-    defaultDatabase: '', defaultUser: '', category: 'sql',
+    defaultDatabase: '', defaultUser: '', category: 'relational',
     description: '', webUrl: '', icon: 'icon-database',
     providerId: 'generic', embedded: false, anonymousAccess: false,
     allowsEmptyPassword: false, propagateDriverProperties: false,
@@ -1388,7 +1395,7 @@ function onCreateDriver() {
 
 function onEditDriver() {
   const d = selectedDriver.value
-  if (!d) return
+  if (!d || d.degradedCatalog) return
   editDialogTitle.value = translateOr('driverCenter.dialogTitleEdit', '编辑驱动') + ' — ' + d.name
   editingId.value = d.id
   editTab.value = 'settings'
@@ -1402,7 +1409,7 @@ function onEditDriver() {
     defaultPort: String(clone.defaultPort ?? ''),
     defaultDatabase: clone.defaultDatabase,
     defaultUser: clone.defaultUser,
-    category: clone.category,
+    category: clone.primaryCategory ?? driverPrimaryCategory(d),
     description: clone.description,
     webUrl: clone.webUrl,
     icon: clone.icon,
@@ -1444,6 +1451,7 @@ async function onSaveEdit() {
         defaultDatabase: editForm.defaultDatabase,
         defaultUser: editForm.defaultUser,
         category: editForm.category,
+        primaryCategory: editForm.category as DatabasePrimaryCategory,
         description: editForm.description,
         webUrl: editForm.webUrl,
         providerId: editForm.providerId,
@@ -1465,7 +1473,8 @@ async function onSaveEdit() {
       id: '',
       name: editForm.name || '未命名驱动',
       description: editForm.description || '',
-      category: (editForm.category as DriverInfo['category']) || 'sql',
+      category: editForm.category || 'relational',
+      primaryCategory: (editForm.category as DatabasePrimaryCategory) || 'relational',
       driverClass: editForm.driverClass || '',
       sampleUrl: editForm.sampleUrl || '',
       defaultPort: port,
@@ -1682,6 +1691,15 @@ async function onResetDefaults() {
 .driver-count { font-size: 12px; color: var(--text-secondary); white-space: nowrap; }
 .list-toolbar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .list-toolbar :deep(.el-button + .el-button) { margin-left: 0; }
+.catalog-stale-warning {
+  padding: 7px 10px;
+  border: 1px solid color-mix(in srgb, var(--warning-color) 35%, var(--border-color));
+  border-radius: 6px;
+  color: var(--text-secondary);
+  background: color-mix(in srgb, var(--warning-color) 8%, transparent);
+  font-size: 12px;
+  line-height: 1.5;
+}
 .search-input { flex: 1 1 260px; min-width: 200px; }
 .sort-select { flex: 0 0 104px; }
 

@@ -1,6 +1,6 @@
 {
   "schemaVersion": "driver-registry-v1",
-  "revision": 15,
+  "revision": 16,
   "minimumAppVersion": "2026.8.1201",
   "repositories": [
     {
@@ -6795,6 +6795,89 @@
         "javaMajor": 17,
         "appRange": ">=2026.8.1901",
         "notes": "Qdrant access goes through the REST API using the JDK HTTP client; it must not be routed through JDBC."
+      }
+    },
+    {
+      "id": "milvus",
+      "displayName": "Milvus",
+      "distribution": "BUNDLED",
+      "runtimeKind": "NATIVE",
+      "sampleUrl": "",
+      "expectedClasses": [
+        "java.net.http.HttpClient"
+      ],
+      "driverClass": "",
+      "dbTypes": [
+        "MILVUS"
+      ],
+      "aliases": [],
+      "bundledCoordinates": [],
+      "license": {
+        "spdx": "Apache-2.0",
+        "reviewStatus": "BUNDLED_DEPENDENCY",
+        "redistributable": true,
+        "notice": "Native client uses the JDK built-in HTTP client from the packaged runtime; no standalone artifact hash is asserted here."
+      },
+      "compatibility": {
+        "javaMajor": 17,
+        "appRange": ">=2026.8.1901",
+        "notes": "Milvus access goes through the v2 REST API using the JDK HTTP client; it must not be routed through JDBC."
+      }
+    },
+    {
+      "id": "weaviate",
+      "displayName": "Weaviate",
+      "distribution": "BUNDLED",
+      "runtimeKind": "NATIVE",
+      "sampleUrl": "",
+      "expectedClasses": [
+        "java.net.http.HttpClient"
+      ],
+      "driverClass": "",
+      "dbTypes": [
+        "WEAVIATE"
+      ],
+      "aliases": [],
+      "bundledCoordinates": [],
+      "license": {
+        "spdx": "BSD-3-Clause",
+        "reviewStatus": "BUNDLED_DEPENDENCY",
+        "redistributable": true,
+        "notice": "Native client uses the JDK built-in HTTP client from the packaged runtime; no standalone artifact hash is asserted here."
+      },
+      "compatibility": {
+        "javaMajor": 17,
+        "appRange": ">=2026.8.1901",
+        "notes": "Weaviate access goes through the REST and GraphQL APIs using the JDK HTTP client; it must not be routed through JDBC."
+      }
+    },
+    {
+      "id": "chroma",
+      "displayName": "ChromaDB",
+      "distribution": "BUNDLED",
+      "runtimeKind": "NATIVE",
+      "sampleUrl": "",
+      "expectedClasses": [
+        "java.net.http.HttpClient"
+      ],
+      "driverClass": "",
+      "dbTypes": [
+        "CHROMA"
+      ],
+      "aliases": [
+        "chromadb"
+      ],
+      "bundledCoordinates": [],
+      "license": {
+        "spdx": "Apache-2.0",
+        "reviewStatus": "BUNDLED_DEPENDENCY",
+        "redistributable": true,
+        "notice": "Native client uses the JDK built-in HTTP client from the packaged runtime; no standalone artifact hash is asserted here."
+      },
+      "compatibility": {
+        "javaMajor": 17,
+        "appRange": ">=2026.8.1901",
+        "notes": "ChromaDB access goes through the v2 REST API using the JDK HTTP client; it must not be routed through JDBC."
       }
     },
     {

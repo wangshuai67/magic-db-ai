@@ -407,11 +407,11 @@ describe('ConnectionsView 阶段 3 共享 SSH 配置接线', () => {
     expect(payload.sshUsername).toBe('back')
   })
 
-  it('shouldSendPreviewUrl 同步 profile 模式：文件型库 + 共享 SSH 配置时仍不发送预览 URL', async () => {
+  it('shouldSendPreviewUrl 同步 profile 模式：共享 SSH 配置时仍不发送预览 URL', async () => {
+    // 原用例用 SQLite 承载，但文件型库本地就能打开、没有可隧道的主机，
+    // supportsSsh 已明确排除，SSH 页签不再渲染。这条真正的主题是
+    // 「profile 模式下不发预览 URL」，改用支持 SSH 的库承载。
     const wrapper = await openCreateDialog()
-    const sqlite = wrapper.findAll('.db-type-item').find(item => item.text().includes('SQLite'))
-    if (!sqlite) throw new Error('SQLite db type not found')
-    await sqlite.trigger('click')
     await enableSsh(wrapper)
     await switchToProfileMode(wrapper)
     await selectProfileViaManager(wrapper, { id: 9, name: '跳板机A', host: 'bastion.internal', port: 22, username: 'ops' })
@@ -420,16 +420,26 @@ describe('ConnectionsView 阶段 3 共享 SSH 配置接线', () => {
     await flushPromises()
 
     const payload = hoisted.create.mock.calls[0][0]
-    expect(payload.dbType).toBe('SQLite')
     expect(payload.sshEnabled).toBe(1)
     expect(payload.sshProfileId).toBe(9)
     expect(payload.url).toBeUndefined()
   })
 
+  it('文件型库不提供 SSH 隧道入口', async () => {
+    const wrapper = await openCreateDialog()
+    const sqlite = wrapper.findAll('.db-type-item').find(item => item.text().includes('SQLite'))
+    if (!sqlite) throw new Error('SQLite db type not found')
+    await sqlite.trigger('click')
+    await flushPromises()
+    // 本地文件没有可隧道的远端主机，SSH 开关整个不渲染
+    expect(wrapper.find('[data-testid="ssh-enabled-switch"]').exists()).toBe(false)
+  })
+
   it('profile 测试连接：精确发送 profileId 和数据库密码，失败后展示脱敏 AI 诊断', async () => {
     hoisted.testConnectionWithoutSave.mockRejectedValue(new Error('connect timeout'))
     const wrapper = await openCreateDialog()
-    await wrapper.find('input[placeholder="留空则使用保存的密码"]').setValue('db-secret')
+    // 用 data-testid 定位，不跟 passwordPlaceholder 的文案（创建/编辑态文案不同）
+    await wrapper.find('[data-testid="generic-password-field"] input').setValue('db-secret')
     await enableSsh(wrapper)
     await switchToProfileMode(wrapper)
     await selectProfileViaManager(wrapper, { id: 9, name: '跳板机A', host: 'bastion.internal', port: 22, username: 'ops' })

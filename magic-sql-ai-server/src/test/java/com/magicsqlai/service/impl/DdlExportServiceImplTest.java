@@ -26,6 +26,33 @@ class DdlExportServiceImplTest {
     private final DdlExportServiceImpl service = new DdlExportServiceImpl(null, null, null);
 
     @Test
+    void mysqlTableDdlUsesShowCreateAndPreservesPartitionClause() throws Exception {
+        JdbcTemplate jdbc = mock(JdbcTemplate.class);
+        String nativeDdl = "CREATE TABLE `orders` (\n"
+                + "  `created_at` date NOT NULL\n"
+                + ") ENGINE=InnoDB PARTITION BY RANGE COLUMNS (`created_at`) ("
+                + "PARTITION p2026 VALUES LESS THAN ('2027-01-01'))";
+        when(jdbc.query(eq("SHOW CREATE TABLE `sales`.`orders`"), any(RowMapper.class)))
+                .thenReturn(List.of(nativeDdl));
+
+        String ddl = invokeShowCreateTableDdl(jdbc, "sales", null, "orders", "MYSQL");
+
+        assertEquals(nativeDdl + ";\n", ddl);
+        assertTrue(ddl.contains("PARTITION BY RANGE COLUMNS"));
+    }
+
+    @Test
+    void mysqlTableDdlEscapesQualifiedIdentifiers() throws Exception {
+        JdbcTemplate jdbc = mock(JdbcTemplate.class);
+        when(jdbc.query(eq("SHOW CREATE TABLE `sales``db`.`order``items`"), any(RowMapper.class)))
+                .thenReturn(List.of("CREATE TABLE `order``items` (`id` bigint)"));
+
+        String ddl = invokeShowCreateTableDdl(jdbc, "sales`db", null, "order`items", "MYSQL");
+
+        assertEquals("CREATE TABLE `order``items` (`id` bigint);\n", ddl);
+    }
+
+    @Test
     void sqlServerObjectDdlReturnsModuleDefinitionWithBatchSeparator() throws Exception {
         JdbcTemplate jdbc = mock(JdbcTemplate.class);
         when(jdbc.queryForObject(
@@ -220,6 +247,14 @@ class DdlExportServiceImplTest {
         StringBuilder ddl = new StringBuilder();
         method.invoke(service, table, dbType, ddl, includeIndexes, includeForeignKeys);
         return ddl.toString();
+    }
+
+    private String invokeShowCreateTableDdl(JdbcTemplate jdbc, String databaseName, String schemaName,
+                                             String tableName, String dbType) throws Exception {
+        Method method = DdlExportServiceImpl.class.getDeclaredMethod("showCreateTableDdl",
+                JdbcTemplate.class, String.class, String.class, String.class, String.class);
+        method.setAccessible(true);
+        return (String) method.invoke(service, jdbc, databaseName, schemaName, tableName, dbType);
     }
 
     private String invokeSqlServerGetObjectDdl(JdbcTemplate jdbc, String databaseName, String schemaName,

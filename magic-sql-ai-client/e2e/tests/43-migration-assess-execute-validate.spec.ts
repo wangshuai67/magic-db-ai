@@ -123,6 +123,12 @@ test('从插件市场依次完成迁移评估、执行向导和一致性校验�
       return
     }
 
+    // app shell 在 main.ts 里无条件拉一次能力清单，与迁移无关，给空数组即可
+    if (method === 'GET' && url.pathname === '/api/db-types/capabilities') {
+      await fulfill(route, [])
+      return
+    }
+
     if (method === 'GET' && url.pathname === '/api/users/bootstrap') {
       await fulfill(route, {
         initialized: true,

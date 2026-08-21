@@ -24,9 +24,9 @@ class PulsarConnectionManagerTest {
         config.setPassword("token-value");
 
         HttpRequest request = manager.request(config, "GET",
-                "/admin/v2/persistent/acme/ns one/orders/a?b/subscription/sub/role #1/position/1", null);
+                "/admin/v2/persistent/acme/ns one/orders/a%2Fb%3Fposition/subscription/sub%2Frole #1/position/1", null);
 
-        assertEquals(URI.create("https://pulsar.example/base/admin/v2/persistent/acme/ns%20one/orders%2Fa%3Fb/subscription/sub%2Frole%20%231/position/1"),
+        assertEquals(URI.create("https://pulsar.example/base/admin/v2/persistent/acme/ns%20one/orders/a%252Fb%253Fposition/subscription/sub%252Frole%20%231/position/1"),
                 request.uri());
         assertEquals("Bearer token-value", request.headers().firstValue("Authorization").orElseThrow());
         assertEquals("application/json", request.headers().firstValue("Accept").orElseThrow());

@@ -3,6 +3,7 @@ package com.magicsqlai.rocketmq.config;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.magicsqlai.common.BusinessException;
 import com.magicsqlai.entity.DataSource;
+import org.apache.rocketmq.remoting.protocol.body.ClusterInfo;
 import org.apache.rocketmq.tools.admin.DefaultMQAdminExt;
 import org.junit.jupiter.api.Test;
 
@@ -81,6 +82,7 @@ class RocketMqConnectionManagerTest {
     @Test
     void probeUsesShortLivedAdminAndShutsItDown() throws Exception {
         DefaultMQAdminExt probe = mock(DefaultMQAdminExt.class);
+        when(probe.examineBrokerClusterInfo()).thenReturn(new ClusterInfo());
         StubManager manager = new StubManager(probe);
         DataSource config = config(null, "mq-a", 9876, "{}");
 

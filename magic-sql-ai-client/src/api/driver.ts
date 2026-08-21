@@ -1,5 +1,17 @@
 import request from '../utils/request'
 import { publishAppNotification } from '../notifications/events'
+import { FRONTEND_NATIVE_VECTOR_DB_TYPES } from '../catalog/frontendBuiltinDbTypes'
+
+export type DriverPrimaryCategory =
+  | 'relational'
+  | 'analytics'
+  | 'embedded'
+  | 'document-search'
+  | 'timeseries'
+  | 'mq'
+  | 'graph'
+  | 'vector'
+  | 'other'
 
 export interface DriverLibrary {
   id?: number
@@ -29,7 +41,8 @@ export interface DriverInfo {
   id: string
   name: string
   description: string
-  category: 'sql' | 'analytic' | 'embedded' | 'timeseries' | 'nosql' | 'graph'
+  category: string
+  primaryCategory?: DriverPrimaryCategory
   driverClass: string
   sampleUrl: string
   defaultPort: number | ''
@@ -57,6 +70,8 @@ export interface DriverInfo {
   driverParameters?: Record<string, string>
   createTime?: string
   updateTime?: string
+  /** Frontend-only compatibility row shown when a successful response comes from a stale backend catalog. */
+  degradedCatalog?: boolean
 }
 
 export type DriverDownloadTaskStatus =
@@ -159,9 +174,24 @@ interface ApiResult<T> {
   data: T
 }
 
+function toLegacyCategory(category: string): string {
+  return {
+    relational: 'sql',
+    analytics: 'analytic',
+    embedded: 'embedded',
+    'document-search': 'nosql',
+    timeseries: 'timeseries',
+    mq: 'mq',
+    graph: 'graph',
+    vector: 'vector',
+    other: 'nosql',
+  }[category] || category
+}
+
 function toPayload(driver: DriverInfo): DriverPayload {
   return {
     ...driver,
+    category: toLegacyCategory(driver.primaryCategory ?? driver.category),
     defaultPort: driver.defaultPort === '' ? null : driver.defaultPort,
     libraries: driver.libraries || [],
     connectionProperties: driver.connectionProperties || {},
@@ -209,9 +239,55 @@ async function getDriverListSilently(): Promise<DriverInfo[]> {
   return result.data
 }
 
+function vectorFallbackPort(name: string): number {
+  const ports: Record<string, number> = {
+    QDRANT: 6333,
+    MILVUS: 19530,
+    WEAVIATE: 8080,
+    CHROMA: 8000,
+  }
+  return ports[name]
+}
+
+function mergeStaleBackendVectorCatalog(list: DriverInfo[]): DriverInfo[] {
+  const merged = list.map(normalize)
+  const ids = new Set(merged.map(driver => driver.id.trim().toLowerCase()))
+  for (const meta of FRONTEND_NATIVE_VECTOR_DB_TYPES) {
+    const id = meta.name.toLowerCase()
+    if (ids.has(id)) continue
+    merged.push(normalize({
+      id,
+      name: meta.displayName,
+      description: `${meta.displayName} Native 客户端（后端目录待重启同步）`,
+      category: 'vector',
+      primaryCategory: 'vector',
+      driverClass: '',
+      sampleUrl: '',
+      defaultPort: vectorFallbackPort(meta.name),
+      defaultDatabase: '',
+      defaultUser: '',
+      webUrl: '',
+      icon: 'icon-DB',
+      embedded: false,
+      promoted: false,
+      custom: false,
+      distribution: 'BUNDLED',
+      runtimeKind: 'NATIVE',
+      registryManaged: false,
+      availability: 'UNKNOWN',
+      libraries: [],
+      connectionProperties: {},
+      driverParameters: {},
+      disabled: false,
+      degradedCatalog: true,
+    }))
+  }
+  return merged
+}
+
 export async function getDriverList(): Promise<DriverInfo[]> {
   const list = await getDriverListSilently()
-  return list.map(normalize)
+  return mergeStaleBackendVectorCatalog(list)
 }
 
 export async function getDriverDetail(id: string): Promise<DriverInfo | undefined> {

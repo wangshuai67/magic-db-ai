@@ -48,8 +48,8 @@ export const DEFAULT_SETTINGS = {
   // 不阻塞首屏；介意这次额外查询的用户可以在设置里关掉。
   // 结果不足一页时总数本来就能免费推导出来，这个开关对小结果集没有影响。
   autoCalculateTotalRows: true,
-  // 每个 SQL Tab 保留多少个结果标签。每个结果都攥着一整页数据，大表下就是几十 MB，
-  // 所以这是拿内存换「回头看上一次执行」的能力，超出上限按 LRU 淘汰（活动/固定/运行中的不动）。
+  // 每个 SQL 标签保留几份结果归档。默认 5：够用来对照前几次执行，又不至于把大结果集
+  // 无限堆在内存里。归档只在内存，不写 localStorage。
   maxResultRuns: DEFAULT_MAX_RESULT_RUNS,
   autoCommit: true,
   // 多语句脚本里某句失败后是否停下。默认 true（停下，便于定位第一处错误），

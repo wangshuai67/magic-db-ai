@@ -323,12 +323,12 @@ describe('ConnectionsView - HTTP Proxy Feature', () => {
     }))
   })
 
-  it('不支持代理的 PostgreSQL 不提供导入入口并禁用开关', async () => {
+  it('不支持代理的 PostgreSQL 隐藏代理页签和导入入口', async () => {
     const wrapper = await mountCreateView()
     await selectDbType(wrapper, 'PostgreSQL')
 
     expect(wrapper.findAll('button').some(button => button.text().includes('导入系统代理'))).toBe(false)
-    expect(wrapper.find('[data-label="启用 HTTP 代理"] input[type="checkbox"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.find('[data-label="代理"]').exists()).toBe(false)
     expect(hoisted.detectSystemProxy).not.toHaveBeenCalled()
   })
 

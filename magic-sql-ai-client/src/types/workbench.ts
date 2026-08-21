@@ -102,7 +102,7 @@ export interface WorkbenchBrowserResult {
   loadedHighWater?: number
   /** 服务端分页：当前使用的SQL（翻页时重新执行） */
   paginationSql?: string
-  /** 阶段 4：当前页/数据库筛选排序的分层查询上下文，随结果运行一同归档。 */
+  /** 当前页/数据库筛选排序的分层查询上下文，随当前结果保留。 */
   queryContext?: ResultQueryContext
   /** 当前结果集来源的表名（用于DML生成） */
   tableName?: string
@@ -140,17 +140,14 @@ export interface ExecutionMessage {
   rowCount?: number
 }
 
-/**
- * 一次执行的终态。`running` 是前端本地态（请求还没回来），
- * 其余四个与后端 `SqlResultVO.status` 对齐。
- */
+/** 一次执行的终态；`running` 是它的中间态 */
 export type SqlRunStatus = 'running' | 'success' | 'error' | 'cancelled' | 'timed_out'
 
 /**
- * 结果区随运行一起归档的 UI 片段。
+ * 结果标签自己的 UI 快照。
  *
- * 分页/排序/搜索必须跟着运行走：归档下来的行是「某一页」的行，
- * 切回来时如果把页码重置成 1，页脚会和实际展示的数据对不上。
+ * 分页 / 搜索 / 排序都是「这一份结果」的属性而不是 tab 的属性：切回上一次执行时
+ * 如果沿用当前标签的第 3 页，用户看到的会是另一个结果集的页码。
  */
 export interface ResultRunUiState {
   resultPage: number
@@ -164,44 +161,36 @@ export interface ResultRunUiState {
 }
 
 /**
- * 一次执行 = 一个结果运行（result run）。
+ * 一次 SQL 执行的结果归档。
  *
- * 结果运行是「按执行归档」的一层，和多语句的「结果 1/2/3」是两个不同维度：
- * 一次执行里的多个结果集都放在同一个 run 的 `resultSets` 里，切换结果集不会新建 run。
- *
- * 只保存在内存里，不进 localStorage —— 结果集可能很大，持久化会拖慢整个 tab 的保存路径。
+ * 一次执行 = 一个 run；多语句脚本的「结果 1/2/3」留在同一个 run 的 `resultSets` 里，
+ * 不各自开标签。归档只活在内存里（`PersistedTab` 不含它），刷新后不恢复。
  */
 export interface QueryResultRun {
   id: string
-  /** 递增序号，用于生成标签标题并支持「关闭右侧结果」 */
+  /** 展示用序号，只增不减：关掉中间的结果不会让后面的标签改名 */
   sequence: number
-  /** 标签标题，默认 `结果 N` */
   title: string
-  /** 服务端回显的执行标识，用于丢弃过期响应 */
+  /** 本次执行的后端标识；迟到的旧响应靠它被丢弃 */
   executionId?: string
-  /** 本次执行的完整 SQL（仅内存，不持久化） */
   sql: string
-  /** SQL 摘要，用于标签 tooltip */
+  /** 单行 SQL 摘要，供标签 tooltip 使用 */
   sqlPreview: string
-  /** 执行时所在的数据库/schema，切换连接后 tooltip 仍能说明来源 */
   database?: string
   startedAt: number
   finishedAt?: number
   status: SqlRunStatus
   elapsedMs?: number
   rowCount?: number
-  /** 当前展示的结果（单语句时就是全部） */
   result?: WorkbenchBrowserResult
-  /** 多语句执行时的结果集列表；单结果时保持为空，与 tab 上的扁平字段语义一致 */
   resultSets: WorkbenchBrowserResult[]
   activeResultSetIndex: number
   executionMessages: ExecutionMessage[]
   error?: string
-  /** 结果区 UI 快照（分页/排序/搜索/视图），切回该运行时一起恢复 */
   ui?: ResultRunUiState
-  /** 用户固定的结果不参与 LRU 淘汰 */
+  /** 固定的结果不参与 LRU 淘汰，也不被「关闭其他」带走 */
   pinned?: boolean
-  /** 正在导出/编辑中，不参与 LRU 淘汰 */
+  /** 正在导出 / 编辑提交中；与固定同样受淘汰保护 */
   busy?: boolean
 }
 
