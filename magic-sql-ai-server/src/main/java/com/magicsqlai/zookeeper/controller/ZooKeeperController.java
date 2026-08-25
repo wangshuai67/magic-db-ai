@@ -3,6 +3,8 @@ package com.magicsqlai.zookeeper.controller;
 import com.magicsqlai.common.Result;
 import com.magicsqlai.dto.DataSourceDTO;
 import com.magicsqlai.zookeeper.dto.ZooKeeperChildrenRequest;
+import com.magicsqlai.zookeeper.dto.ZooKeeperCreateNodeRequest;
+import com.magicsqlai.zookeeper.dto.ZooKeeperDeleteNodeRequest;
 import com.magicsqlai.zookeeper.dto.ZooKeeperNodeRequest;
 import com.magicsqlai.zookeeper.dto.ZooKeeperUpdateNodeRequest;
 import com.magicsqlai.zookeeper.service.ZooKeeperService;
@@ -41,8 +43,20 @@ public class ZooKeeperController {
         return Result.success(zooKeeperService.readNode(request));
     }
 
+    @PostMapping("/node/create")
+    public Result<Void> createNode(@Valid @RequestBody ZooKeeperCreateNodeRequest request) {
+        zooKeeperService.createNode(request);
+        return Result.success();
+    }
+
     @PostMapping("/node/update")
     public Result<ZooKeeperUpdateResultVO> updateNode(@Valid @RequestBody ZooKeeperUpdateNodeRequest request) {
         return Result.success(zooKeeperService.updateNode(request));
+    }
+
+    @PostMapping("/node/delete")
+    public Result<Void> deleteNode(@Valid @RequestBody ZooKeeperDeleteNodeRequest request) {
+        zooKeeperService.deleteNode(request);
+        return Result.success();
     }
 }

@@ -8,16 +8,23 @@ import com.magicsqlai.dto.DataSourceBatchFolderDTO;
 import com.magicsqlai.dto.DataSourceBatchIdsDTO;
 import com.magicsqlai.dto.DataSourceDTO;
 import com.magicsqlai.entity.DataSource;
+import com.magicsqlai.enums.DbTypeEnum;
 import com.magicsqlai.kafka.config.KafkaConnectionManager;
 import com.magicsqlai.mapper.DataSourceMapper;
+import com.magicsqlai.pulsar.service.PulsarService;
+import com.magicsqlai.rabbitmq.service.RabbitMqService;
+import com.magicsqlai.rocketmq.service.RocketMqService;
 import com.magicsqlai.service.DataSourcePasswordCrypto;
 import com.magicsqlai.service.DataSourceResourceCleanupService;
 import com.magicsqlai.service.DataSourceService;
 import com.magicsqlai.vo.DataSourceBatchResultVO;
 import com.magicsqlai.vo.DataSourceVO;
 import com.magicsqlai.vector.service.VectorService;
+import com.magicsqlai.zookeeper.service.ZooKeeperService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 
@@ -42,7 +49,14 @@ class DataSourceBatchServiceImplTest {
     private DataSourceService dataSourceService;
     private DataSourcePasswordCrypto passwordCrypto;
     private DataSourceResourceCleanupService cleanupService;
+    private MongoConnectionManager mongoConnectionManager;
+    private RedisConnectionManager redisConnectionManager;
+    private KafkaConnectionManager kafkaConnectionManager;
     private VectorService vectorService;
+    private RabbitMqService rabbitMqService;
+    private RocketMqService rocketMqService;
+    private PulsarService pulsarService;
+    private ZooKeeperService zooKeeperService;
     private DataSourceBatchServiceImpl service;
 
     @BeforeEach
@@ -51,16 +65,27 @@ class DataSourceBatchServiceImplTest {
         dataSourceService = mock(DataSourceService.class);
         passwordCrypto = mock(DataSourcePasswordCrypto.class);
         cleanupService = mock(DataSourceResourceCleanupService.class);
+        mongoConnectionManager = mock(MongoConnectionManager.class);
+        redisConnectionManager = mock(RedisConnectionManager.class);
+        kafkaConnectionManager = mock(KafkaConnectionManager.class);
         vectorService = mock(VectorService.class);
+        rabbitMqService = mock(RabbitMqService.class);
+        rocketMqService = mock(RocketMqService.class);
+        pulsarService = mock(PulsarService.class);
+        zooKeeperService = mock(ZooKeeperService.class);
         service = new DataSourceBatchServiceImpl(
                 mapper,
                 dataSourceService,
                 passwordCrypto,
                 cleanupService,
-                mock(MongoConnectionManager.class),
-                mock(RedisConnectionManager.class),
-                mock(KafkaConnectionManager.class),
-                vectorService);
+                mongoConnectionManager,
+                redisConnectionManager,
+                kafkaConnectionManager,
+                vectorService,
+                rabbitMqService,
+                rocketMqService,
+                pulsarService,
+                zooKeeperService);
     }
 
     @Test
@@ -136,15 +161,83 @@ class DataSourceBatchServiceImplTest {
     }
 
     @Test
-    void batchTestRoutesVectorTypesThroughVectorService() {
-        when(mapper.selectById(10L)).thenReturn(dataSource(10L, "milvus", "MILVUS"));
-        when(vectorService.testConnection(10L)).thenReturn(true);
+    void batchTestRoutesJdbcTypesThroughDataSourceService() {
+        when(mapper.selectById(10L)).thenReturn(dataSource(10L, "mysql", "MYSQL"));
+        when(dataSourceService.testConnection(10L)).thenReturn(true);
 
         DataSourceBatchResultVO result = service.testConnections(ids(10L));
 
         assertEquals(1, result.getSuccess());
-        verify(vectorService).testConnection(10L);
-        verify(dataSourceService, never()).testConnection(10L);
+        verify(dataSourceService).testConnection(10L);
+        verify(mongoConnectionManager, never()).testConnection(any(DataSource.class));
+        verify(redisConnectionManager, never()).testConnection(any(DataSource.class));
+        verify(kafkaConnectionManager, never()).testConnection(any(DataSource.class));
+        verify(vectorService, never()).testConnection(10L);
+        verify(rabbitMqService, never()).testConnection(10L);
+        verify(rocketMqService, never()).testConnection(10L);
+        verify(pulsarService, never()).testConnection(10L);
+        verify(zooKeeperService, never()).testConnection(10L);
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = DbTypeEnum.class, names = {"MONGODB_NATIVE", "REDIS", "KAFKA"})
+    void batchTestKeepsExistingManagerRoutes(DbTypeEnum dbType) {
+        when(mapper.selectById(11L)).thenReturn(dataSource(11L, dbType.name(), dbType.name()));
+        switch (dbType) {
+            case MONGODB_NATIVE -> when(mongoConnectionManager.testConnection(any(DataSource.class))).thenReturn(true);
+            case REDIS -> when(redisConnectionManager.testConnection(any(DataSource.class))).thenReturn(true);
+            case KAFKA -> when(kafkaConnectionManager.testConnection(any(DataSource.class))).thenReturn(true);
+            default -> throw new IllegalArgumentException("Unexpected database type: " + dbType);
+        }
+
+        DataSourceBatchResultVO result = service.testConnections(ids(11L));
+
+        assertEquals(1, result.getSuccess());
+        switch (dbType) {
+            case MONGODB_NATIVE -> verify(mongoConnectionManager).testConnection(any(DataSource.class));
+            case REDIS -> verify(redisConnectionManager).testConnection(any(DataSource.class));
+            case KAFKA -> verify(kafkaConnectionManager).testConnection(any(DataSource.class));
+            default -> throw new IllegalArgumentException("Unexpected database type: " + dbType);
+        }
+        verify(dataSourceService, never()).testConnection(11L);
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = DbTypeEnum.class, names = {"QDRANT", "MILVUS", "WEAVIATE", "CHROMA"})
+    void batchTestKeepsExistingVectorRoutes(DbTypeEnum dbType) {
+        when(mapper.selectById(12L)).thenReturn(dataSource(12L, dbType.name(), dbType.name()));
+        when(vectorService.testConnection(12L)).thenReturn(true);
+
+        DataSourceBatchResultVO result = service.testConnections(ids(12L));
+
+        assertEquals(1, result.getSuccess());
+        verify(vectorService).testConnection(12L);
+        verify(dataSourceService, never()).testConnection(12L);
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = DbTypeEnum.class, names = {"RABBITMQ", "ROCKETMQ", "PULSAR", "ZOOKEEPER"})
+    void batchTestRoutesNativeBrokerAndCoordinationTypesThroughDedicatedServices(DbTypeEnum dbType) {
+        when(mapper.selectById(13L)).thenReturn(dataSource(13L, dbType.name(), dbType.name()));
+        switch (dbType) {
+            case RABBITMQ -> when(rabbitMqService.testConnection(13L)).thenReturn(true);
+            case ROCKETMQ -> when(rocketMqService.testConnection(13L)).thenReturn(true);
+            case PULSAR -> when(pulsarService.testConnection(13L)).thenReturn(true);
+            case ZOOKEEPER -> when(zooKeeperService.testConnection(13L)).thenReturn(true);
+            default -> throw new IllegalArgumentException("Unexpected database type: " + dbType);
+        }
+
+        DataSourceBatchResultVO result = service.testConnections(ids(13L));
+
+        assertEquals(1, result.getSuccess());
+        switch (dbType) {
+            case RABBITMQ -> verify(rabbitMqService).testConnection(13L);
+            case ROCKETMQ -> verify(rocketMqService).testConnection(13L);
+            case PULSAR -> verify(pulsarService).testConnection(13L);
+            case ZOOKEEPER -> verify(zooKeeperService).testConnection(13L);
+            default -> throw new IllegalArgumentException("Unexpected database type: " + dbType);
+        }
+        verify(dataSourceService, never()).testConnection(13L);
     }
 
     @Test

@@ -12,6 +12,9 @@ import com.magicsqlai.entity.DataSource;
 import com.magicsqlai.enums.DbTypeEnum;
 import com.magicsqlai.kafka.config.KafkaConnectionManager;
 import com.magicsqlai.mapper.DataSourceMapper;
+import com.magicsqlai.pulsar.service.PulsarService;
+import com.magicsqlai.rabbitmq.service.RabbitMqService;
+import com.magicsqlai.rocketmq.service.RocketMqService;
 import com.magicsqlai.service.DataSourceBatchService;
 import com.magicsqlai.service.DataSourcePasswordCrypto;
 import com.magicsqlai.service.DataSourceResourceCleanupService;
@@ -20,6 +23,7 @@ import com.magicsqlai.vo.DataSourceBatchItemVO;
 import com.magicsqlai.vo.DataSourceBatchResultVO;
 import com.magicsqlai.vo.DataSourceVO;
 import com.magicsqlai.vector.service.VectorService;
+import com.magicsqlai.zookeeper.service.ZooKeeperService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.BeanUtils;
 import org.springframework.stereotype.Service;
@@ -52,6 +56,10 @@ public class DataSourceBatchServiceImpl implements DataSourceBatchService {
     private final RedisConnectionManager redisConnectionManager;
     private final KafkaConnectionManager kafkaConnectionManager;
     private final VectorService vectorService;
+    private final RabbitMqService rabbitMqService;
+    private final RocketMqService rocketMqService;
+    private final PulsarService pulsarService;
+    private final ZooKeeperService zooKeeperService;
 
     @Override
     public DataSourceVO duplicate(Long id) {
@@ -174,6 +182,10 @@ public class DataSourceBatchServiceImpl implements DataSourceBatchService {
                 case MONGODB_NATIVE -> mongoConnectionManager.testConnection(withDecryptedSecrets(entity));
                 case REDIS -> redisConnectionManager.testConnection(withDecryptedSecrets(entity));
                 case KAFKA -> kafkaConnectionManager.testConnection(withDecryptedSecrets(entity));
+                case RABBITMQ -> rabbitMqService.testConnection(id);
+                case ROCKETMQ -> rocketMqService.testConnection(id);
+                case PULSAR -> pulsarService.testConnection(id);
+                case ZOOKEEPER -> zooKeeperService.testConnection(id);
                 case QDRANT, MILVUS, WEAVIATE, CHROMA -> vectorService.testConnection(id);
                 default -> dataSourceService.testConnection(id);
             };

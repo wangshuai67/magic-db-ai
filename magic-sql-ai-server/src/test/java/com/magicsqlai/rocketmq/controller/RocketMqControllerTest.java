@@ -39,7 +39,7 @@ class RocketMqControllerTest {
         when(service.viewMessage(any())).thenReturn(new RocketMqMessageVO());
         when(service.consumerGroups(any())).thenReturn(new RocketMqConsumerGroupPageVO());
 
-        postJson("/api/rocketmq/test-connection", "{\"id\":7,\"dbType\":\"ROCKETMQ\"}")
+        postJson("/api/rocketmq/test-connection", "{\"id\":7,\"name\":\"RocketMQ Test\",\"dbType\":\"ROCKETMQ\"}")
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data").value(true));
         postJson("/api/rocketmq/topics", "{\"dataSourceId\":7}").andExpect(status().isOk());
         postJson("/api/rocketmq/topic-detail", "{\"dataSourceId\":7,\"topicName\":\"orders\"}")

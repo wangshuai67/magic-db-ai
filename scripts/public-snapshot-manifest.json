@@ -379,6 +379,7 @@
       "scripts/public-snapshot-manifest.json",
       "scripts/verify-public-snapshot.mjs",
       "magic-sql-ai-client/src/assets/icons/database/NOTICE.md",
+      "magic-sql-ai-server/src/test/java/com/magicsqlai/driver/registry/P1DriverRegistryCurationTest.java",
       "magic-sql-ai-server/src/main/resources/driver-registry/driver-registry-v1.json"
     ],
     "reviewedExampleWindowsPaths": [

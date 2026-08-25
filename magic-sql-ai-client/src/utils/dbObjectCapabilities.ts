@@ -164,7 +164,12 @@ const VIEW_ONLY_TYPES = new Set([
   'TDENGINE',
   'XUGUDB',
 ])
-const NO_SQL_TYPES = new Set(['MONGODB', 'MONGODBNATIVE', 'REDIS', 'KAFKA', 'NEO4J', 'ORIENTDB', 'ARANGODB'])
+const NO_SQL_TYPES = new Set([
+  'MONGODB', 'MONGODBNATIVE', 'REDIS', 'KAFKA', 'NEO4J', 'ORIENTDB', 'ARANGODB',
+  // 消息队列 / 协调服务 / 向量库没有表 / 视图对象，语义与 KAFKA 一致，全部置空。
+  'RABBITMQ', 'ROCKETMQ', 'PULSAR', 'ZOOKEEPER',
+  'QDRANT', 'MILVUS', 'WEAVIATE', 'CHROMA',
+])
 
 const READ_ONLY_SQL_ACTIONS: ActionMap = {
   table: { openData: true, openSql: true, generateSelect: true },

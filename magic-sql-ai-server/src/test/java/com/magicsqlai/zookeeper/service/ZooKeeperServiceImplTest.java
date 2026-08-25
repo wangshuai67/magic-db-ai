@@ -7,6 +7,8 @@ import com.magicsqlai.enums.DbTypeEnum;
 import com.magicsqlai.service.NativeDataSourceResolver;
 import com.magicsqlai.zookeeper.config.ZooKeeperConnectionManager;
 import com.magicsqlai.zookeeper.dto.ZooKeeperChildrenRequest;
+import com.magicsqlai.zookeeper.dto.ZooKeeperCreateNodeRequest;
+import com.magicsqlai.zookeeper.dto.ZooKeeperDeleteNodeRequest;
 import com.magicsqlai.zookeeper.dto.ZooKeeperNodeRequest;
 import com.magicsqlai.zookeeper.dto.ZooKeeperUpdateNodeRequest;
 import com.magicsqlai.zookeeper.exception.ZooKeeperVersionConflictException;
@@ -14,11 +16,14 @@ import com.magicsqlai.zookeeper.vo.ZooKeeperChildrenPageVO;
 import com.magicsqlai.zookeeper.vo.ZooKeeperNodeVO;
 import org.apache.curator.framework.CuratorFramework;
 import org.apache.curator.framework.api.BackgroundPathAndBytesable;
+import org.apache.curator.framework.api.CreateBuilder;
+import org.apache.curator.framework.api.DeleteBuilder;
 import org.apache.curator.framework.api.ExistsBuilder;
 import org.apache.curator.framework.api.GetChildrenBuilder;
 import org.apache.curator.framework.api.GetDataBuilder;
 import org.apache.curator.framework.api.SetDataBuilder;
 import org.apache.curator.framework.api.WatchPathable;
+import org.apache.zookeeper.CreateMode;
 import org.apache.zookeeper.KeeperException;
 import org.apache.zookeeper.data.Stat;
 import org.junit.jupiter.api.BeforeEach;
@@ -208,6 +213,163 @@ class ZooKeeperServiceImplTest {
     }
 
     @Test
+    void createAndDeleteReuseAllowWriteGate() {
+        BusinessException createError = assertThrows(BusinessException.class,
+                () -> service.createNode(createRequest("/config", false)));
+        BusinessException deleteError = assertThrows(BusinessException.class,
+                () -> service.deleteNode(deleteRequest("/config", 0, false)));
+
+        assertEquals(403, createError.getCode());
+        assertEquals(403, deleteError.getCode());
+        assertTrue(createError.getMessage().contains("allowWrite=true"));
+        assertTrue(deleteError.getMessage().contains("allowWrite=true"));
+        verifyNoInteractions(client);
+    }
+
+    @Test
+    void prodCreateReusesExactUpdateProductionConfirmation() {
+        config.setEnvironment("PROD");
+        config.setProperties("{\"allowWrite\":true}");
+
+        BusinessException error = assertThrows(BusinessException.class,
+                () -> service.createNode(createRequest("/config", false)));
+
+        assertEquals(400, error.getCode());
+        assertTrue(error.getMessage().contains("UPDATE PROD"));
+        verifyNoInteractions(client);
+    }
+
+    @Test
+    void createIsPersistentAndDoesNotCreateParentsByDefault() throws Exception {
+        config.setProperties("{\"allowWrite\":true}");
+        CreateBuilder create = mock(CreateBuilder.class, RETURNS_DEEP_STUBS);
+        when(client.create()).thenReturn(create);
+
+        service.createNode(createRequest("/config", false));
+
+        verify(create).withMode(CreateMode.PERSISTENT);
+        verify(create, never()).creatingParentsIfNeeded();
+    }
+
+    @Test
+    void createParentsMustBeExplicit() throws Exception {
+        config.setProperties("{\"allowWrite\":true}");
+        CreateBuilder create = mock(CreateBuilder.class, RETURNS_DEEP_STUBS);
+        when(client.create()).thenReturn(create);
+
+        service.createNode(createRequest("/parent/config", true));
+
+        verify(create).creatingParentsIfNeeded();
+    }
+
+    @Test
+    void nodeExistsMapsToConflict() throws Exception {
+        config.setProperties("{\"allowWrite\":true}");
+        CreateBuilder create = mock(CreateBuilder.class, RETURNS_DEEP_STUBS);
+        when(client.create()).thenReturn(create);
+        when(create.withMode(CreateMode.PERSISTENT)
+                .forPath(eq("/config"), any(byte[].class)))
+                .thenThrow(new KeeperException.NodeExistsException("/config"));
+
+        BusinessException error = assertThrows(BusinessException.class,
+                () -> service.createNode(createRequest("/config", false)));
+
+        assertEquals(409, error.getCode());
+        assertTrue(error.getMessage().contains("already exists"));
+    }
+
+    @Test
+    void deleteUsesExpectedVersionAndDoesNotRecurseByDefault() throws Exception {
+        config.setProperties("{\"allowWrite\":true}");
+        DeleteBuilder delete = mock(DeleteBuilder.class, RETURNS_DEEP_STUBS);
+        when(client.delete()).thenReturn(delete);
+
+        service.deleteNode(deleteRequest("/config", 3, false));
+
+        verify(delete).withVersion(3);
+        verify(delete, never()).deletingChildrenIfNeeded();
+    }
+
+    @Test
+    void malformedClientInputIsRejectedBeforeResolutionAndCuratorAccess() {
+        ZooKeeperCreateNodeRequest invalidBase64 = createRequest("/config", false);
+        invalidBase64.setEncoding("BASE64");
+        invalidBase64.setPayload("not base64!");
+
+        BusinessException base64 = assertThrows(BusinessException.class,
+                () -> service.createNode(invalidBase64));
+        BusinessException path = assertThrows(BusinessException.class,
+                () -> service.readNode(nodeRequest("/bad\u0001path")));
+        ZooKeeperUpdateNodeRequest invalidVersion = updateRequest("/config", "UTF8", "value", 0);
+        invalidVersion.setExpectedVersion(null);
+        BusinessException version = assertThrows(BusinessException.class,
+                () -> service.updateNode(invalidVersion));
+
+        assertEquals(400, base64.getCode());
+        assertTrue(base64.getMessage().contains("BASE64"));
+        assertEquals(400, path.getCode());
+        assertTrue(path.getMessage().contains("path"));
+        assertEquals(400, version.getCode());
+        assertTrue(version.getMessage().contains("expectedVersion"));
+        verifyNoInteractions(resolver, client);
+    }
+
+    @Test
+    void nonRecursiveNotEmptyMapsToConflict() throws Exception {
+        config.setProperties("{\"allowWrite\":true}");
+        DeleteBuilder delete = mock(DeleteBuilder.class, RETURNS_DEEP_STUBS);
+        when(client.delete()).thenReturn(delete);
+        when(delete.withVersion(3).forPath("/parent"))
+                .thenThrow(new KeeperException.NotEmptyException("/parent"));
+
+        BusinessException error = assertThrows(BusinessException.class,
+                () -> service.deleteNode(deleteRequest("/parent", 3, false)));
+
+        assertEquals(409, error.getCode());
+        assertTrue(error.getMessage().contains("recursive=true"));
+    }
+
+    @Test
+    void deleteNoNodeAndBadVersionHaveExplicitMappings() throws Exception {
+        config.setProperties("{\"allowWrite\":true}");
+        DeleteBuilder delete = mock(DeleteBuilder.class, RETURNS_DEEP_STUBS);
+        when(client.delete()).thenReturn(delete);
+        when(delete.withVersion(3).forPath("/gone"))
+                .thenThrow(new KeeperException.NoNodeException("/gone"));
+
+        BusinessException missing = assertThrows(BusinessException.class,
+                () -> service.deleteNode(deleteRequest("/gone", 3, false)));
+        assertEquals(404, missing.getCode());
+        assertTrue(missing.getMessage().contains("/gone"));
+
+        when(delete.withVersion(3).forPath("/versioned"))
+                .thenThrow(new KeeperException.BadVersionException("/versioned"));
+        ExistsBuilder exists = mock(ExistsBuilder.class);
+        when(client.checkExists()).thenReturn(exists);
+        Stat current = new Stat();
+        current.setVersion(8);
+        when(exists.forPath("/versioned")).thenReturn(current);
+
+        ZooKeeperVersionConflictException conflict = assertThrows(ZooKeeperVersionConflictException.class,
+                () -> service.deleteNode(deleteRequest("/versioned", 3, false)));
+        assertEquals(409, conflict.getCode());
+        assertEquals("/versioned", conflict.getPath());
+        assertEquals(3, conflict.getExpectedVersion());
+        assertEquals(8, conflict.getActualVersion());
+    }
+
+    @Test
+    void rootDeleteIsRejectedBeforeResolutionOrCuratorAccess() {
+        BusinessException error = assertThrows(BusinessException.class,
+                () -> service.deleteNode(deleteRequest("/", 0, true)));
+
+        assertEquals(400, error.getCode());
+        assertTrue(error.getMessage().contains("cannot be deleted"));
+        verify(resolver, never()).resolveSaved(anyLong(), any(DbTypeEnum.class));
+        verifyNoInteractions(client);
+    }
+
+    @Test
     void missingNodeMapsToNotFound() throws Exception {
         GetDataBuilder builder = mock(GetDataBuilder.class);
         @SuppressWarnings("unchecked")
@@ -235,6 +397,25 @@ class ZooKeeperServiceImplTest {
         ZooKeeperNodeRequest request = new ZooKeeperNodeRequest();
         request.setDataSourceId(9L);
         request.setPath(path);
+        return request;
+    }
+
+    private ZooKeeperCreateNodeRequest createRequest(String path, boolean createParents) {
+        ZooKeeperCreateNodeRequest request = new ZooKeeperCreateNodeRequest();
+        request.setDataSourceId(9L);
+        request.setPath(path);
+        request.setEncoding("UTF8");
+        request.setPayload("value");
+        request.setCreateParents(createParents);
+        return request;
+    }
+
+    private ZooKeeperDeleteNodeRequest deleteRequest(String path, int expectedVersion, boolean recursive) {
+        ZooKeeperDeleteNodeRequest request = new ZooKeeperDeleteNodeRequest();
+        request.setDataSourceId(9L);
+        request.setPath(path);
+        request.setExpectedVersion(expectedVersion);
+        request.setRecursive(recursive);
         return request;
     }
 

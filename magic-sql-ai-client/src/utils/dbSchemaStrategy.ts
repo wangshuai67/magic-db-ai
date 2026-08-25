@@ -15,6 +15,8 @@ const CATALOG_ONLY_TYPES = new Set([
   'MONGODB', 'MONGODBNATIVE', 'REDIS', 'NEO4J', 'ORIENTDB',
   'SELECTDB', 'GOLDENDB', 'TDSQL', 'POLARDB', 'GREATSQL', 'SPARK', 'APACHESPARK',
   'PERCONA', 'MATRIXONE', 'GREPTIMEDB', 'AURORAMYSQL', 'SCYLLADB', 'KYUUBI', 'BYCONITY',
+  // 与后端 DbTypeEnum.SchemaStrategy 对齐（缺省兜底同为 CATALOG_ONLY，显式登记以便审计）。
+  'CASSANDRA', 'DATABEND', 'DATABRICKS', 'ATHENA', 'ARANGODB',
 ])
 
 const CATALOG_THEN_SCHEMA_TYPES = new Set([
@@ -31,9 +33,17 @@ const SCHEMA_ONLY_TYPES = new Set([
   'ORACLE', 'DM', 'DAMENG', 'GBASE8S', 'INFORMIX', 'OCEANBASEORACLE', 'XUGUDB', 'XUGU',
   'IOTDB', 'APACHEIOTDB', 'SAPHANA', 'FIREBIRD', 'TERADATA', 'EXASOL',
   'ORACLEAUTONOMOUS',
+  // YashanDB 与 InterSystems IRIS 均为 schema 寻址（YashanDB 兼容 Oracle），后端同为 SCHEMA_ONLY。
+  'YASHANDB', 'IRIS',
 ])
 
-const FLAT_TYPES = new Set(['SQLITE', 'KAFKA', 'DUCKDB', 'MANTICORE', 'MANTICORESEARCH'])
+const FLAT_TYPES = new Set([
+  'SQLITE', 'KAFKA', 'DUCKDB', 'MANTICORE', 'MANTICORESEARCH',
+  // 嵌入式 Access 无库 / schema 层级；消息队列、协调服务与向量库为原生协议，对象名不限定。
+  'ACCESS',
+  'RABBITMQ', 'ROCKETMQ', 'PULSAR', 'ZOOKEEPER',
+  'QDRANT', 'MILVUS', 'WEAVIATE', 'CHROMA',
+])
 const IOTDB_TYPES = new Set(['IOTDB', 'APACHEIOTDB'])
 
 /** 归一化 dbType：大写并去掉空格 / 下划线 / 连字符，兼容 "SQL Server"、"oceanbase_oracle" 等写法 */

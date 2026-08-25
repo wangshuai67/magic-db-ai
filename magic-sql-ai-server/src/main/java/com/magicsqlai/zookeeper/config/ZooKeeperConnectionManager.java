@@ -63,9 +63,22 @@ public class ZooKeeperConnectionManager {
         ClientSettings settings = settings(config);
         try (CuratorFramework client = startClient(settings)) {
             return client.checkExists().forPath(ROOT_NAMESPACE) != null;
+        } catch (BusinessException e) {
+            // startClient 的超时/中断异常本身已带可读原因，直接透传
+            throw e;
         } catch (Exception e) {
-            return false;
+            // 不能把异常吞成 false：测试连接失败必须把根因带回响应
+            throw new BusinessException("ZooKeeper connection test failed: " + rootCauseMessage(e), e);
         }
+    }
+
+    private static String rootCauseMessage(Throwable error) {
+        Throwable root = error;
+        while (root.getCause() != null && root.getCause() != root) {
+            root = root.getCause();
+        }
+        String message = root.getMessage();
+        return message == null || message.isBlank() ? root.getClass().getSimpleName() : message;
     }
 
     public void removeConnection(Long dataSourceId) {

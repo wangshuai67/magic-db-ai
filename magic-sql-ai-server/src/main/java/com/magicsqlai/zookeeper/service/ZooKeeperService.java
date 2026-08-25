@@ -2,6 +2,8 @@ package com.magicsqlai.zookeeper.service;
 
 import com.magicsqlai.dto.DataSourceDTO;
 import com.magicsqlai.zookeeper.dto.ZooKeeperChildrenRequest;
+import com.magicsqlai.zookeeper.dto.ZooKeeperCreateNodeRequest;
+import com.magicsqlai.zookeeper.dto.ZooKeeperDeleteNodeRequest;
 import com.magicsqlai.zookeeper.dto.ZooKeeperNodeRequest;
 import com.magicsqlai.zookeeper.dto.ZooKeeperUpdateNodeRequest;
 import com.magicsqlai.zookeeper.vo.ZooKeeperChildrenPageVO;
@@ -18,5 +20,9 @@ public interface ZooKeeperService {
 
     ZooKeeperNodeVO readNode(ZooKeeperNodeRequest request);
 
+    void createNode(ZooKeeperCreateNodeRequest request);
+
     ZooKeeperUpdateResultVO updateNode(ZooKeeperUpdateNodeRequest request);
+
+    void deleteNode(ZooKeeperDeleteNodeRequest request);
 }

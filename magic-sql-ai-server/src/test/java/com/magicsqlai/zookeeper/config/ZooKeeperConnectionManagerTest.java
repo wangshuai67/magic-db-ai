@@ -97,6 +97,36 @@ class ZooKeeperConnectionManagerTest {
     }
 
     @Test
+    void unreachableProbeFailsWithReadableTimeoutMessage() throws Exception {
+        CuratorFramework probe = startedClient();
+        when(probe.blockUntilConnected(anyInt(), eq(java.util.concurrent.TimeUnit.MILLISECONDS)))
+                .thenReturn(false);
+        StubManager manager = new StubManager(probe);
+
+        BusinessException error = assertThrows(BusinessException.class,
+                () -> manager.testConnection(config(null, "zk-a", 2181, "{}")));
+
+        assertTrue(error.getMessage().contains("timed out"));
+        assertTrue(error.getMessage().contains("10000"));
+        // startClient 超时分支先 closeQuietly 再抛异常，catch(RuntimeException) 会再关一次，允许重复关闭
+        verify(probe, atLeastOnce()).close();
+    }
+
+    @Test
+    void probeFailureCarriesRootCauseMessage() throws Exception {
+        CuratorFramework probe = startedClient();
+        when(probe.checkExists().forPath("/"))
+                .thenThrow(new RuntimeException("probe failed", new java.net.ConnectException("Connection refused")));
+        StubManager manager = new StubManager(probe);
+
+        BusinessException error = assertThrows(BusinessException.class,
+                () -> manager.testConnection(config(null, "zk-a", 2181, "{}")));
+
+        assertTrue(error.getMessage().contains("Connection refused"));
+        verify(probe).close();
+    }
+
+    @Test
     void savedClientsReuseFingerprintReplaceChangedConfigAndInvalidate() throws Exception {
         CuratorFramework first = startedClient();
         CuratorFramework second = startedClient();

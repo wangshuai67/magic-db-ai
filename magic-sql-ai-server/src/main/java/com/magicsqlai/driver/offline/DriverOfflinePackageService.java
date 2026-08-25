@@ -34,6 +34,9 @@ import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.CopyOption;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.OpenOption;
@@ -72,6 +75,8 @@ public class DriverOfflinePackageService {
     private static final Pattern DRIVE_PATH = Pattern.compile("^[A-Za-z]:.*");
     private static final Pattern SHA256 = Pattern.compile("[0-9a-f]{64}");
     private static final Pattern CHECKSUM_LINE = Pattern.compile("^([0-9a-f]{64})  ([^\\r\\n]+)$");
+    private static final DirectoryMover NIO_DIRECTORY_MOVER =
+            (source, target, options) -> Files.move(source, target, options);
 
     private final DriverDescriptorMapper descriptorMapper;
     private final DriverLibraryMapper libraryMapper;
@@ -82,6 +87,7 @@ public class DriverOfflinePackageService {
     private final DriverRuntimeService driverRuntimeService;
     private final Path driversRoot;
     private final Limits limits;
+    private final DirectoryMover directoryMover;
 
     @Autowired
     public DriverOfflinePackageService(DriverDescriptorMapper descriptorMapper,
@@ -105,6 +111,20 @@ public class DriverOfflinePackageService {
                                 DriverRuntimeService driverRuntimeService,
                                 Path driversRoot,
                                 Limits limits) {
+        this(descriptorMapper, libraryMapper, objectMapper, currentRegistry, artifactVerifier,
+                lifecycleCoordinator, driverRuntimeService, driversRoot, limits, NIO_DIRECTORY_MOVER);
+    }
+
+    DriverOfflinePackageService(DriverDescriptorMapper descriptorMapper,
+                                DriverLibraryMapper libraryMapper,
+                                ObjectMapper objectMapper,
+                                DriverRegistryService currentRegistry,
+                                DriverArtifactVerifier artifactVerifier,
+                                DriverLifecycleCoordinator lifecycleCoordinator,
+                                DriverRuntimeService driverRuntimeService,
+                                Path driversRoot,
+                                Limits limits,
+                                DirectoryMover directoryMover) {
         this.descriptorMapper = descriptorMapper;
         this.libraryMapper = libraryMapper;
         this.objectMapper = objectMapper;
@@ -114,6 +134,7 @@ public class DriverOfflinePackageService {
         this.driverRuntimeService = driverRuntimeService;
         this.driversRoot = driversRoot.toAbsolutePath().normalize();
         this.limits = limits;
+        this.directoryMover = directoryMover;
     }
 
     @Transactional
@@ -656,9 +677,44 @@ public class DriverOfflinePackageService {
     private void atomicMove(Path source, Path target) {
         try {
             createSecureParents(driversRoot, target.getParent());
-            Files.move(source, target, StandardCopyOption.ATOMIC_MOVE);
         } catch (IOException e) {
             throw new BusinessException("离线驱动包无法原子安装: " + rootMessage(e), e);
+        }
+
+        try {
+            try {
+                directoryMover.move(source, target, StandardCopyOption.ATOMIC_MOVE);
+            } catch (AtomicMoveNotSupportedException e) {
+                directoryMover.move(source, target);
+            }
+        } catch (IOException moveError) {
+            try {
+                copyDirectory(source, target);
+                // Best effort: verifier-held Windows handles may delay staging cleanup.
+                deleteDirectory(source);
+            } catch (IOException | RuntimeException copyError) {
+                deleteDirectory(target);
+                copyError.addSuppressed(moveError);
+                throw new BusinessException("离线驱动包无法原子安装: " + rootMessage(copyError), copyError);
+            }
+        }
+    }
+
+    private void copyDirectory(Path source, Path target) throws IOException {
+        if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
+            throw new FileAlreadyExistsException(target.toString());
+        }
+        try (var walk = Files.walk(source)) {
+            for (Path current : walk.toList()) {
+                Path destination = target.resolve(source.relativize(current));
+                if (Files.isDirectory(current, LinkOption.NOFOLLOW_LINKS)) {
+                    Files.createDirectories(destination);
+                } else {
+                    Files.createDirectories(destination.getParent());
+                    Files.copy(current, destination, StandardCopyOption.REPLACE_EXISTING,
+                            StandardCopyOption.COPY_ATTRIBUTES);
+                }
+            }
         }
     }
 
@@ -828,6 +884,11 @@ public class DriverOfflinePackageService {
 
     private static BusinessException invalid(String message) {
         return new BusinessException(400, message);
+    }
+
+    @FunctionalInterface
+    interface DirectoryMover {
+        void move(Path source, Path target, CopyOption... options) throws IOException;
     }
 
     record Limits(int maxEntries, long maxEntryBytes, long maxExpandedBytes,

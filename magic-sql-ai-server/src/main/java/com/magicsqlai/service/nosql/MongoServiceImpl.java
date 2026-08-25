@@ -1,14 +1,14 @@
 package com.magicsqlai.service.nosql;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.magicsqlai.common.BusinessException;
 import com.magicsqlai.config.mongo.MongoConnectionManager;
 import com.magicsqlai.dto.DataSourceDTO;
 import com.magicsqlai.dto.mongo.MongoCollectionDetailRequest;
 import com.magicsqlai.dto.mongo.MongoExecuteRequest;
 import com.magicsqlai.entity.DataSource;
+import com.magicsqlai.enums.DbTypeEnum;
 import com.magicsqlai.service.DataSourcePasswordCrypto;
-import com.magicsqlai.service.DataSourceService;
+import com.magicsqlai.service.NativeDataSourceResolver;
 import com.magicsqlai.vo.NoSqlResultVO;
 import com.magicsqlai.vo.mongo.CollectionIndexVO;
 import com.magicsqlai.vo.mongo.CollectionInfoVO;
@@ -42,7 +42,7 @@ import java.util.stream.StreamSupport;
 public class MongoServiceImpl implements MongoService {
 
     private final MongoConnectionManager connectionManager;
-    private final DataSourceService dataSourceService;
+    private final NativeDataSourceResolver dataSourceResolver;
     private final DataSourcePasswordCrypto passwordCrypto;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
@@ -50,33 +50,204 @@ public class MongoServiceImpl implements MongoService {
             "^\\s*db\\.(\\w+)\\.(\\w+)\\((.*)\\)\\s*;?\\s*$", Pattern.DOTALL);
 
     /**
-     * 将 MongoDB Shell 语法（ObjectId("...")、ISODate("...") 等）
+     * 将 MongoDB Shell 表达式（ObjectId("...")、ISODate("...") 等）
      * 转换为 MongoDB Extended JSON，以便 Document.parse() 正确解析。
      */
     public static String preprocessMongoScript(String input) {
         if (input == null || input.isBlank()) return input;
-        String s = input;
-        // ObjectId("xxx") → {"$oid":"xxx"}
-        s = s.replaceAll("ObjectId\\s*\\(\\s*\"([^\"]+)\"\\s*\\)", "{\"$oid\":\"$1\"}");
-        // ISODate("xxx") / new Date("xxx") → {"$date":"xxx"}
-        s = s.replaceAll("(?:ISODate|new\\s+Date)\\s*\\(\\s*\"([^\"]+)\"\\s*\\)", "{\"$date\":\"$1\"}");
-        // NumberLong("xxx") → {"$numberLong":"xxx"}
-        s = s.replaceAll("NumberLong\\s*\\(\\s*\"([^\"]+)\"\\s*\\)", "{\"$numberLong\":\"$1\"}");
-        // NumberInt("xxx") → {"$numberInt":"xxx"}
-        s = s.replaceAll("NumberInt\\s*\\(\\s*\"([^\"]+)\"\\s*\\)", "{\"$numberInt\":\"$1\"}");
-        // NumberDecimal("xxx") → {"$numberDecimal":"xxx"}
-        s = s.replaceAll("NumberDecimal\\s*\\(\\s*\"([^\"]+)\"\\s*\\)", "{\"$numberDecimal\":\"$1\"}");
-        return quoteUnquotedFieldNames(s);
+        return quoteUnquotedFieldNames(replaceShellMacros(input));
+    }
+
+    /**
+     * 轻量扫描 Mongo Shell 宏，只处理字符串和注释之外的独立调用表达式。
+     */
+    private static String replaceShellMacros(String input) {
+        StringBuilder out = new StringBuilder(input.length() + 16);
+        char quote = 0;
+        boolean escaped = false;
+        boolean lineComment = false;
+        boolean blockComment = false;
+
+        for (int i = 0; i < input.length(); i++) {
+            char current = input.charAt(i);
+            char next = i + 1 < input.length() ? input.charAt(i + 1) : '\0';
+
+            if (lineComment) {
+                out.append(current);
+                if (current == '\r' || current == '\n') {
+                    lineComment = false;
+                }
+                continue;
+            }
+            if (blockComment) {
+                out.append(current);
+                if (current == '*' && next == '/') {
+                    out.append(next);
+                    i++;
+                    blockComment = false;
+                }
+                continue;
+            }
+            if (quote != 0) {
+                out.append(current);
+                if (escaped) {
+                    escaped = false;
+                } else if (current == '\\') {
+                    escaped = true;
+                } else if (current == quote) {
+                    quote = 0;
+                }
+                continue;
+            }
+
+            if (current == '/' && next == '/') {
+                out.append("//");
+                i++;
+                lineComment = true;
+                continue;
+            }
+            if (current == '/' && next == '*') {
+                out.append("/*");
+                i++;
+                blockComment = true;
+                continue;
+            }
+            if (current == '\'' || current == '"') {
+                out.append(current);
+                quote = current;
+                continue;
+            }
+
+            int macroEnd = appendShellMacro(input, i, out);
+            if (macroEnd > i) {
+                i = macroEnd - 1;
+            } else {
+                out.append(current);
+            }
+        }
+        return out.toString();
+    }
+
+    /** 返回宏结束位置；当前位置不是受支持的独立宏表达式时返回 offset。 */
+    private static int appendShellMacro(String input, int offset, StringBuilder out) {
+        if (offset > 0) {
+            char previous = input.charAt(offset - 1);
+            if (isMongoFieldPart(previous) || previous == '.') {
+                return offset;
+            }
+        }
+
+        String jsonKey;
+        int cursor;
+        if (matchesMongoToken(input, offset, "ObjectId")) {
+            jsonKey = "$oid";
+            cursor = offset + "ObjectId".length();
+        } else if (matchesMongoToken(input, offset, "ISODate")) {
+            jsonKey = "$date";
+            cursor = offset + "ISODate".length();
+        } else if (matchesMongoToken(input, offset, "NumberLong")) {
+            jsonKey = "$numberLong";
+            cursor = offset + "NumberLong".length();
+        } else if (matchesMongoToken(input, offset, "NumberInt")) {
+            jsonKey = "$numberInt";
+            cursor = offset + "NumberInt".length();
+        } else if (matchesMongoToken(input, offset, "NumberDecimal")) {
+            jsonKey = "$numberDecimal";
+            cursor = offset + "NumberDecimal".length();
+        } else if (matchesMongoToken(input, offset, "new")) {
+            cursor = offset + "new".length();
+            int beforeWhitespace = cursor;
+            cursor = skipMongoWhitespace(input, cursor);
+            if (cursor == beforeWhitespace || !matchesMongoToken(input, cursor, "Date")) {
+                return offset;
+            }
+            jsonKey = "$date";
+            cursor += "Date".length();
+        } else {
+            return offset;
+        }
+
+        cursor = skipMongoWhitespace(input, cursor);
+        if (cursor >= input.length() || input.charAt(cursor) != '(') {
+            return offset;
+        }
+        cursor = skipMongoWhitespace(input, cursor + 1);
+        if (cursor >= input.length() || input.charAt(cursor) != '"') {
+            return offset;
+        }
+
+        int argumentStart = cursor;
+        boolean escaped = false;
+        cursor++;
+        while (cursor < input.length()) {
+            char current = input.charAt(cursor);
+            if (escaped) {
+                escaped = false;
+            } else if (current == '\\') {
+                escaped = true;
+            } else if (current == '"') {
+                break;
+            }
+            cursor++;
+        }
+        if (cursor >= input.length()) {
+            return offset;
+        }
+
+        int argumentEnd = cursor + 1;
+        cursor = skipMongoWhitespace(input, argumentEnd);
+        if (cursor >= input.length() || input.charAt(cursor) != ')') {
+            return offset;
+        }
+
+        out.append("{\"").append(jsonKey).append("\":")
+                .append(input, argumentStart, argumentEnd).append('}');
+        return cursor + 1;
+    }
+
+    private static boolean matchesMongoToken(String input, int offset, String token) {
+        if (!input.regionMatches(offset, token, 0, token.length())) {
+            return false;
+        }
+        int end = offset + token.length();
+        return end >= input.length() || !isMongoFieldPart(input.charAt(end));
+    }
+
+    private static int skipMongoWhitespace(String input, int offset) {
+        int cursor = offset;
+        while (cursor < input.length() && Character.isWhitespace(input.charAt(cursor))) {
+            cursor++;
+        }
+        return cursor;
     }
 
     private static String quoteUnquotedFieldNames(String input) {
         StringBuilder out = new StringBuilder(input.length() + 16);
         boolean inString = false;
         boolean escaped = false;
+        boolean lineComment = false;
+        boolean blockComment = false;
         char stringQuote = 0;
 
         for (int i = 0; i < input.length(); i++) {
             char c = input.charAt(i);
+            char next = i + 1 < input.length() ? input.charAt(i + 1) : '\0';
+            if (lineComment) {
+                out.append(c);
+                if (c == '\r' || c == '\n') {
+                    lineComment = false;
+                }
+                continue;
+            }
+            if (blockComment) {
+                out.append(c);
+                if (c == '*' && next == '/') {
+                    out.append(next);
+                    i++;
+                    blockComment = false;
+                }
+                continue;
+            }
             if (inString) {
                 out.append(c);
                 if (escaped) {
@@ -89,6 +260,18 @@ public class MongoServiceImpl implements MongoService {
                 continue;
             }
 
+            if (c == '/' && next == '/') {
+                out.append("//");
+                i++;
+                lineComment = true;
+                continue;
+            }
+            if (c == '/' && next == '*') {
+                out.append("/*");
+                i++;
+                blockComment = true;
+                continue;
+            }
             if (c == '"' || c == '\'') {
                 inString = true;
                 stringQuote = c;
@@ -398,13 +581,7 @@ public class MongoServiceImpl implements MongoService {
     }
 
     private DataSource getConfig(Long dataSourceId) {
-        DataSource config = dataSourceService.getById(dataSourceId);
-        if (config == null) {
-            throw new BusinessException("数据源不存在");
-        }
-        // 解密密码
-        config.setPassword(passwordCrypto.decryptIfPresent(config.getPassword()));
-        return config;
+        return dataSourceResolver.resolveSaved(dataSourceId, DbTypeEnum.MONGODB_NATIVE);
     }
 
     private Map<String, Object> documentToMap(Document doc) {

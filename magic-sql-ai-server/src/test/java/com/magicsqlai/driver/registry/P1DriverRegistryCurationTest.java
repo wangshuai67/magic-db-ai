@@ -162,16 +162,16 @@ class P1DriverRegistryCurationTest {
             }
         }
 
-        assertEquals(11, registry.path("revision").asInt());
-        assertEquals(7, allowlist.path("revision").asInt());
-        assertEquals(35, registrySets.size());
-        assertEquals(35, approvedLocks.size());
+        assertEquals(16, registry.path("revision").asInt());
+        assertEquals(8, allowlist.path("revision").asInt());
+        assertEquals(36, registrySets.size());
+        assertEquals(36, approvedLocks.size());
         assertEquals(registrySets.keySet(), approvedLocks.keySet());
         assertEquals(registryDriverBySet, approvedDriverBySet);
         registrySets.forEach((id, set) -> {
             assertEquals(set, approvedLocks.get(id), id);
             assertTrue(set.path("dependencyClosureComplete").asBoolean(), id);
-            boolean athena = "athena".equals(registryDriverBySet.get(id));
+            String driverId = registryDriverBySet.get(id);
             long rootMatches = 0;
             for (JsonNode artifact : set.path("artifacts")) {
                 if (artifact.path("gavec").equals(set.path("rootGavec"))) {
@@ -179,11 +179,20 @@ class P1DriverRegistryCurationTest {
                 }
                 assertTrue(artifact.path("size").asLong() > 0, id);
                 assertTrue(artifact.path("sha256").asText().matches("[0-9a-f]{64}"), id);
-                if (athena) {
+                if ("athena".equals(driverId)) {
                     assertEquals("https://downloads.athena.us-east-1.amazonaws.com/drivers/JDBC/3.7.0/"
                             + "athena-jdbc-3.7.0-with-dependencies.jar",
                             artifact.path("canonicalSource").asText(), id);
                     assertEquals("VENDOR_DIRECT", artifact.path("sourceType").asText(), id);
+                } else if ("gbase8a".equals(driverId)) {
+                    String archiveUrl = "https://cnb.cool/dbxio.com/dbx/-/releases/download/agents-v0.2.86/"
+                            + "dbx-agent-gbase8a-0.1.41.tar.zst";
+                    assertEquals(archiveUrl, artifact.path("canonicalSource").asText(), id);
+                    assertEquals("VENDOR_DIRECT", artifact.path("sourceType").asText(), id);
+                    assertEquals(archiveUrl, artifact.path("archiveSource").path("url").asText(), id);
+                    assertEquals("TAR_ZSTD", artifact.path("archiveSource").path("format").asText(), id);
+                    assertEquals("drivers/dbx-agent-gbase8a-0.1.41.jar",
+                            artifact.path("archiveSource").path("memberPath").asText(), id);
                 } else {
                     assertTrue(!artifact.has("sourceType")
                             || "MAVEN_CENTRAL".equals(artifact.path("sourceType").asText()), id);

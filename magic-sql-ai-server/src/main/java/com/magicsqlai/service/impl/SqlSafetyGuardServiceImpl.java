@@ -47,6 +47,25 @@ public class SqlSafetyGuardServiceImpl implements SqlSafetyGuardService {
     private static final Pattern WITH_PATTERN = Pattern.compile(
             "^\\s*WITH\\s+", Pattern.CASE_INSENSITIVE);
     private static final Pattern WORD_PATTERN = Pattern.compile("[A-Za-z_][A-Za-z0-9_]*");
+    /**
+     * Cypher 只读入口；在词法清洗后允许 EXPLAIN/PROFILE、USE 图名和 CYPHER option=value 前缀。
+     * 前缀只负责证明查询入口，写操作与管理命令仍由全局关键词扫描优先拦截。
+     */
+    private static final Pattern CYPHER_READ_PATTERN = Pattern.compile(
+            "^\\s*(?:(?:EXPLAIN|PROFILE)\\s+)*"
+                    + "(?:USE\\s+[A-Za-z_][A-Za-z0-9_.-]*\\s+)?"
+                    + "(?:CYPHER(?:\\s+[A-Za-z_][A-Za-z0-9_]*\\s*=\\s*[A-Za-z0-9_.-]+)+\\s+)?"
+                    + "(?:RETURN|MATCH|OPTIONAL\\s+MATCH|WITH|UNWIND|SHOW)\\b",
+            Pattern.CASE_INSENSITIVE);
+    /** Cypher 写操作关键词，仅在词法清洗后的真实代码中匹配。 */
+    private static final Pattern CYPHER_WRITE_PATTERN = Pattern.compile(
+            "\\b(CREATE|MERGE|INSERT|SET|REMOVE|DELETE|DETACH|DROP|ALTER|RENAME)\\b",
+            Pattern.CASE_INSENSITIVE);
+    /** 权限、数据库和服务器管理命令不属于可执行的只读查询。 */
+    private static final Pattern CYPHER_ADMIN_PATTERN = Pattern.compile(
+            "\\b(?:DENY|GRANT|REVOKE|(?:START|STOP)\\s+DATABASE|ENABLE\\s+SERVER|DEALLOCATE(?:\\s+DATABASES?)?|TERMINATE\\s+TRANSACTIONS?)\\b",
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern CYPHER_CALL_PATTERN = Pattern.compile("\\bCALL\\b", Pattern.CASE_INSENSITIVE);
 
     /** WITH 之后允许出现的写操作顶层动词 */
     private static final java.util.Set<String> CTE_WRITE_VERBS =
@@ -62,6 +81,10 @@ public class SqlSafetyGuardServiceImpl implements SqlSafetyGuardService {
 
     @Override
     public SqlSafetyCheckVO inspect(String sql, String dbType) {
+        // Neo4j 等图数据库使用 Cypher，Druid 不建模；走专用 Cypher 判定
+        if (isCypherDialect(dbType)) {
+            return inspectCypher(sql);
+        }
         // dbType != null 时优先尝试 Druid AST 主路径（准确率更高，字符串/注释内关键词不误报）
         if (dbType != null) {
             DruidSqlAnalyzer.ParseResult parseResult = druidSqlAnalyzer.parse(sql, dbType);
@@ -233,6 +256,158 @@ public class SqlSafetyGuardServiceImpl implements SqlSafetyGuardService {
         result.setRiskLevel(readOnly ? "LOW" : "MEDIUM");
         result.setReason(readOnly ? "只读语句，可执行" : "写入语句，需按策略确认");
         return result;
+    }
+
+    /** 是否为 Cypher 方言（当前仅 Neo4j；OrientDB 等图库走 SQL 路径） */
+    private static boolean isCypherDialect(String dbType) {
+        if (dbType == null || dbType.isBlank()) {
+            return false;
+        }
+        try {
+            return com.magicsqlai.enums.DbTypeEnum.fromName(dbType) == com.magicsqlai.enums.DbTypeEnum.NEO4J;
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+    }
+
+    /**
+     * Cypher 判定路径：保持明确的只读入口；EXPLAIN/PROFILE 都必须检查内部操作，
+     * 且多语句中的写操作或管理命令优先拦截。只读默认策略下无法识别的语句一律拒绝。
+     */
+    private SqlSafetyCheckVO inspectCypher(String sql) {
+        SqlSafetyCheckVO result = new SqlSafetyCheckVO();
+        String normalized = sanitizeCypher(sql).trim();
+
+        if (normalized.isEmpty()) {
+            result.setSafe(false);
+            result.setRiskLevel("HIGH");
+            result.setReason("SQL 为空，禁止执行");
+            result.setReadOnly(false);
+            return result;
+        }
+
+        boolean dangerous = DANGEROUS_PATTERN.matcher(normalized).find();
+        boolean adminCommand = CYPHER_ADMIN_PATTERN.matcher(normalized).find();
+        boolean opaqueCall = CYPHER_CALL_PATTERN.matcher(normalized).find();
+        boolean writeOperation = CYPHER_WRITE_PATTERN.matcher(normalized).find();
+        boolean readOnly = !writeOperation && !dangerous && !adminCommand && !opaqueCall
+                && CYPHER_READ_PATTERN.matcher(normalized).find();
+
+        result.setReadOnly(readOnly);
+
+        if (dangerous) {
+            result.setSafe(false);
+            result.setRiskLevel("HIGH");
+            result.setReason("检测到高危关键词（DROP/TRUNCATE/GRANT/REVOKE/BACKUP/RESTORE/SHUTDOWN/KILL/FLUSH）");
+            return result;
+        }
+
+        if (adminCommand) {
+            result.setSafe(false);
+            result.setRiskLevel("HIGH");
+            result.setReason("检测到高危 Cypher 权限、数据库或服务器管理命令");
+            return result;
+        }
+
+        if (opaqueCall) {
+            result.setSafe(false);
+            result.setRiskLevel("HIGH");
+            result.setReason("CALL/EXEC/EXECUTE 调用存储过程或函数，无法检测其内部是否包含高危操作，默认按高危处理");
+            return result;
+        }
+
+        if (sqlSafetyConfig.isReadOnlyDefault() && !readOnly) {
+            result.setSafe(false);
+            result.setRiskLevel("MEDIUM");
+            result.setReason(writeOperation
+                    ? "当前策略为只读模式，写入语句默认禁止"
+                    : "当前策略为只读模式，无法识别语句类型，默认禁止");
+            return result;
+        }
+
+        if (!readOnly && !writeOperation) {
+            result.setSafe(true);
+            result.setRiskLevel("MEDIUM");
+            result.setReason("无法识别语句类型，已放行，请人工确认");
+            return result;
+        }
+
+        result.setSafe(true);
+        result.setRiskLevel(readOnly ? "LOW" : "MEDIUM");
+        result.setReason(readOnly ? "只读语句，可执行" : "写入语句，需按策略确认");
+        return result;
+    }
+
+    /**
+     * 用等长空白替换 Cypher 字符串、标识符和注释，仅保留可执行 token。
+     * 这样关键词扫描不会命中 //、块注释、字符串或 backtick 标识符中的文本。
+     */
+    private static String sanitizeCypher(String sql) {
+        if (sql == null || sql.isEmpty()) {
+            return "";
+        }
+        StringBuilder sanitized = new StringBuilder(sql.length());
+        char quote = 0;
+        boolean lineComment = false;
+        boolean blockComment = false;
+
+        for (int i = 0; i < sql.length(); i++) {
+            char current = sql.charAt(i);
+            char next = i + 1 < sql.length() ? sql.charAt(i + 1) : '\0';
+
+            if (lineComment) {
+                if (current == '\r' || current == '\n') {
+                    lineComment = false;
+                    sanitized.append(current);
+                } else {
+                    sanitized.append(' ');
+                }
+                continue;
+            }
+
+            if (blockComment) {
+                if (current == '*' && next == '/') {
+                    sanitized.append("  ");
+                    i++;
+                    blockComment = false;
+                } else {
+                    sanitized.append(Character.isWhitespace(current) ? current : ' ');
+                }
+                continue;
+            }
+
+            if (quote != 0) {
+                sanitized.append(Character.isWhitespace(current) ? current : ' ');
+                if (current == '\\' && quote != '`' && next != '\0') {
+                    sanitized.append(Character.isWhitespace(next) ? next : ' ');
+                    i++;
+                } else if (current == quote) {
+                    if (next == quote) {
+                        sanitized.append(' ');
+                        i++;
+                    } else {
+                        quote = 0;
+                    }
+                }
+                continue;
+            }
+
+            if (current == '/' && next == '/') {
+                sanitized.append("  ");
+                i++;
+                lineComment = true;
+            } else if (current == '/' && next == '*') {
+                sanitized.append("  ");
+                i++;
+                blockComment = true;
+            } else if (current == '\'' || current == '"' || current == '`') {
+                sanitized.append(' ');
+                quote = current;
+            } else {
+                sanitized.append(current);
+            }
+        }
+        return sanitized.toString();
     }
 
     /**

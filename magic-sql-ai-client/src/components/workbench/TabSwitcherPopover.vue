@@ -230,6 +230,7 @@ function onKeydown(event: KeyboardEvent) {
 <style scoped>
 .tab-switcher-trigger {
   height: 26px;
+  min-height: 26px;
   flex: 0 0 auto;
   display: inline-flex;
   align-items: center;

@@ -301,7 +301,7 @@
                       <div class="wb-tt-title">{{ editorToolbarText.aiTitle }}</div>
                       <div class="wb-tt-sub">{{ editorToolbarText.aiSub }}</div>
                     </template>
-                    <el-button class="ai-btn-primary sql-action-ai sql-ico-ai-generate" @click="openAiPromptBar">
+                    <el-button class="ai-btn-secondary sql-action-ai sql-ico-ai-generate" @click="openAiPromptBar">
                       <DIcon name="ai_assistant" :size="14" /><span>{{ editorToolbarText.aiButton }}</span>
                     </el-button>
                   </el-tooltip>
@@ -310,12 +310,12 @@
                       <div class="wb-tt-title">{{ translateOr('workbench.aiDesignTableTitle', 'AI 设计表') }}</div>
                       <div class="wb-tt-sub">{{ translateOr('workbench.aiDesignTableSub', '用自然语言描述，AI生成CREATE TABLE') }}</div>
                     </template>
-                    <el-button class="ai-btn-secondary sql-action-ai-design sql-ico-ai-design" @click="openAiDesignPromptBar">
+                    <el-button class="ai-btn-ghost sql-action-ai-design sql-ico-ai-design" @click="openAiDesignPromptBar">
                       <DIcon name="ai_robot" :size="14" /><span>{{ translateOr('workbench.aiDesignTableBtn', 'AI 设计表') }}</span>
                     </el-button>
                   </el-tooltip>
                   <el-dropdown trigger="click" @command="onAiMoreCommand">
-                    <button class="ai-btn-secondary sql-ai-more sql-ico-ai-more" type="button">
+                    <button class="ai-btn-ghost sql-ai-more sql-ico-ai-more" type="button">
                       <span>{{ translateOr('workbench.aiMore', 'AI 更多') }}</span><el-icon :size="12"><ArrowDown /></el-icon>
                     </button>
                     <template #dropdown>
@@ -361,7 +361,7 @@
                       <div class="wb-tt-title">{{ editorToolbarText.aiTitle }}</div>
                       <div class="wb-tt-sub">{{ editorToolbarText.aiSub }}</div>
                     </template>
-                    <el-button class="ai-btn-primary sql-action-ai sql-ico-ai-generate" @click="openAiPromptBar">
+                    <el-button class="ai-btn-secondary sql-action-ai sql-ico-ai-generate" @click="openAiPromptBar">
                       <DIcon name="ai_assistant" :size="14" /><span>{{ editorToolbarText.aiButton }}</span>
                     </el-button>
                   </el-tooltip>
@@ -370,12 +370,12 @@
                       <div class="wb-tt-title">{{ translateOr('workbench.aiDesignTableTitle', 'AI 设计表') }}</div>
                       <div class="wb-tt-sub">{{ translateOr('workbench.aiDesignTableSub', '用自然语言描述，AI生成CREATE TABLE') }}</div>
                     </template>
-                    <el-button class="ai-btn-secondary sql-action-ai-design sql-ico-ai-design" @click="openAiDesignPromptBar">
+                    <el-button class="ai-btn-ghost sql-action-ai-design sql-ico-ai-design" @click="openAiDesignPromptBar">
                       <DIcon name="ai_robot" :size="14" /><span>{{ translateOr('workbench.aiDesignTableBtn', 'AI 设计表') }}</span>
                     </el-button>
                   </el-tooltip>
                   <el-dropdown trigger="click" @command="onAiMoreCommand">
-                    <button class="ai-btn-secondary sql-ai-more sql-ico-ai-more" type="button">
+                    <button class="ai-btn-ghost sql-ai-more sql-ico-ai-more" type="button">
                       <span>{{ translateOr('workbench.aiMore', 'AI 更多') }}</span><el-icon :size="12"><ArrowDown /></el-icon>
                     </button>
                     <template #dropdown>
@@ -11408,7 +11408,7 @@ watch(activeResultTab, () => layoutSqlEditor())
   flex-wrap: nowrap;
   align-items: center;
   gap: 6px;
-  padding: 2px 4px;
+  padding: 5px 10px;
   border: 1px solid var(--border-color);
   border-radius: 6px;
   background: color-mix(in srgb, var(--bg-panel) 92%, var(--bg-elevated));
@@ -11430,28 +11430,42 @@ watch(activeResultTab, () => layoutSqlEditor())
 }
 .sql-tool-group + .sql-tool-group {
   border-left: 1px solid color-mix(in srgb, var(--border-color) 75%, transparent);
-  padding-left: 8px;
-  margin-left: 4px;
+  padding-left: 10px;
+  margin-left: 6px;
 }
 .sql-tool-conn {
-  gap: 8px;
+  gap: 0;
   flex: 1 1 300px;
   min-width: 220px;
   /* PG / SQLServer / Oracle 会多出一个 schema 下拉，需要留出第三级的宽度 */
   max-width: 460px;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  background: var(--bg-elevated);
+  overflow: hidden;
 }
 .sql-tool-conn .sql-mini-select {
   flex: 1 1 0;
   min-width: 0;
+}
+.sql-tool-conn .sql-mini-select + .sql-mini-select {
+  border-left: 1px solid color-mix(in srgb, var(--border-color) 75%, transparent);
+}
+/* 胶囊内的下拉去掉自身边框，融为一个整体 */
+.sql-tool-conn .sql-mini-select :deep(.el-select__wrapper) {
+  min-height: 26px;
+  box-shadow: none !important;
+  border-radius: 0;
+  background: transparent;
+}
+.sql-tool-conn .sql-mini-select:hover :deep(.el-select__wrapper) {
+  background: color-mix(in srgb, var(--bg-hover) 60%, transparent);
 }
 .sql-conn-select { width: 170px; }
 .sql-db-select { width: 130px; }
 .sql-schema-select { width: 120px; }
 .sql-tool-exec {
   gap: 6px;
-  padding: 1px 3px;
-  border-radius: 5px;
-  background: color-mix(in srgb, var(--bg-elevated) 55%, transparent);
 }
 .sql-tool-ai {
   gap: 8px;
@@ -11459,9 +11473,12 @@ watch(activeResultTab, () => layoutSqlEditor())
   margin-left: auto;
 }
 .sql-tool-ai .ai-btn-primary,
-.sql-tool-ai .ai-btn-secondary {
-  height: 30px;
+.sql-tool-ai .ai-btn-secondary,
+.sql-tool-ai .ai-btn-ghost {
+  height: 28px;
+  min-height: 28px;
   min-width: max-content;
+  font-size: 12px;
 }
 .sql-ai-more {
   font-family: inherit;
@@ -11474,11 +11491,11 @@ watch(activeResultTab, () => layoutSqlEditor())
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  height: 26px;
+  height: 28px;
   padding: 0 10px;
   font-size: 12px;
   font-weight: 500;
-  border-radius: 4px;
+  border-radius: 6px;
   border: 1px solid var(--border-color);
   background: var(--bg-elevated);
   color: var(--text-primary);
@@ -11487,12 +11504,21 @@ watch(activeResultTab, () => layoutSqlEditor())
 }
 .sql-tool-exec .sql-ico-run-all {
   order: 1;
+  border-radius: 6px 0 0 6px;
 }
 .sql-tool-exec .sql-ico-run {
   order: 2;
+  margin-left: -1px;
+  border-radius: 0;
 }
 .sql-tool-exec .sql-action-stop {
   order: 3;
+  margin-left: 4px;
+}
+/* 分段按钮 hover 时抬升，保证边框完整可见 */
+.sql-tool-exec .sql-action-btn:hover {
+  position: relative;
+  z-index: 1;
 }
 .sql-action-btn:hover {
   border-color: color-mix(in srgb, var(--accent) 50%, var(--border-color));
@@ -11505,7 +11531,7 @@ watch(activeResultTab, () => layoutSqlEditor())
     color-mix(in srgb, var(--success) 86%, var(--bg-elevated)) 0%,
     color-mix(in srgb, var(--success) 76%, var(--accent-strong)) 100%
   );
-  box-shadow: 0 6px 14px color-mix(in srgb, var(--success) 20%, transparent);
+  box-shadow: 0 1px 3px color-mix(in srgb, var(--success) 24%, transparent);
   color: #fff;
 }
 .sql-action-btn.sql-ico-run-all :deep(.d-icon svg path),
@@ -11519,7 +11545,7 @@ watch(activeResultTab, () => layoutSqlEditor())
 .sql-action-btn.sql-ico-run-all:hover {
   border-color: color-mix(in srgb, var(--success) 76%, var(--border-color));
   filter: brightness(1.05);
-  box-shadow: 0 8px 18px color-mix(in srgb, var(--success) 26%, transparent);
+  box-shadow: 0 2px 6px color-mix(in srgb, var(--success) 28%, transparent);
 }
 .sql-action-btn.sql-ico-run {
   border-color: color-mix(in srgb, var(--accent) 34%, var(--border-color));
@@ -11550,9 +11576,6 @@ watch(activeResultTab, () => layoutSqlEditor())
   box-shadow: none;
 }
 /* 亮色主题：执行区按钮在浅底上过淡（底色/边框只混了 5%~34% 颜色），单独加强 */
-html[data-theme='light'] .sql-tool-exec {
-  background: var(--bg-hover);
-}
 html[data-theme='light'] .sql-action-btn.sql-ico-run-all {
   background: linear-gradient(
     135deg,
@@ -11647,7 +11670,8 @@ html[data-theme='light'] .sql-action-btn.sql-action-stop:hover {
     display: none;
   }
   .sql-tool-ai .ai-btn-primary,
-  .sql-tool-ai .ai-btn-secondary {
+  .sql-tool-ai .ai-btn-secondary,
+  .sql-tool-ai .ai-btn-ghost {
     width: 32px;
     min-width: 32px;
     padding: 0;
@@ -11657,12 +11681,12 @@ html[data-theme='light'] .sql-action-btn.sql-action-stop:hover {
 .sql-ico-btn {
   --el-button-text-color: var(--text-secondary);
   --el-button-hover-text-color: var(--accent);
-  width: 24px;
-  height: 24px;
-  min-height: 24px;
+  width: 28px;
+  height: 28px;
+  min-height: 28px;
   padding: 0;
   margin: 0;
-  border-radius: 4px;
+  border-radius: 6px;
   border: 1px solid transparent;
   background: transparent;
 }
@@ -11679,9 +11703,9 @@ html[data-theme='light'] .sql-action-btn.sql-action-stop:hover {
 }
 @media (max-width: 1180px) {
   .sql-ico-btn {
-    width: 22px;
-    height: 22px;
-    min-height: 22px;
+    width: 24px;
+    height: 24px;
+    min-height: 24px;
   }
 }
 .sql-ico-run {
@@ -11723,7 +11747,7 @@ html[data-theme='light'] .sql-action-btn.sql-action-stop:hover {
   background: color-mix(in srgb, var(--accent) 20%, var(--bg-elevated));
 }
 .sql-mini-select :deep(.el-select__wrapper) {
-  min-height: 24px;
+  min-height: 28px;
   padding: 0 8px;
   font-size: 12px;
   box-shadow: 0 0 0 1px var(--border-color) inset !important;
@@ -11783,9 +11807,12 @@ html[data-theme='light'] .sql-action-btn.sql-action-stop:hover {
 .wb-tabs-strip {
   flex: 1;
   min-width: 0;
+  /* card 型 header 默认取 40px 的 --el-tabs-header-height，这里收敛到与标签同高 */
+  --el-tabs-header-height: 26px;
 }
 .wb-tab-bar :deep(.el-tabs__header) {
   margin: 0;
+  height: 26px;
 }
 .wb-tab-bar :deep(.el-tabs__nav-wrap) {
   overflow: hidden;

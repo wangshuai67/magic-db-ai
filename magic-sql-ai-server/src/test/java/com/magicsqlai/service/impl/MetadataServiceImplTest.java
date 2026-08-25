@@ -16,12 +16,16 @@ import org.springframework.test.context.ActiveProfiles;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DriverManager;
+import java.sql.ResultSet;
+import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.List;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 @SpringBootTest
 @ActiveProfiles("test")
@@ -500,6 +504,21 @@ class MetadataServiceImplTest {
         assertFalse(MetadataServiceImpl.isPrimaryKeyIndex("uq_events_id", Set.of("events_pkey")));
         assertFalse(MetadataServiceImpl.isPrimaryKeyIndex(null, Set.of("events_pkey")));
         assertFalse(MetadataServiceImpl.isPrimaryKeyIndex("events_pkey", Set.of()));
+    }
+
+    @Test
+    void findColumnIgnoreCase_acceptsHiveLowercaseAutoIncrementMetadata() throws SQLException {
+        ResultSet resultSet = mock(ResultSet.class);
+        ResultSetMetaData metadata = mock(ResultSetMetaData.class);
+        when(resultSet.getMetaData()).thenReturn(metadata);
+        when(metadata.getColumnCount()).thenReturn(2);
+        when(metadata.getColumnLabel(1)).thenReturn("column_name");
+        when(metadata.getColumnName(1)).thenReturn("column_name");
+        when(metadata.getColumnLabel(2)).thenReturn("is_auto_increment");
+        when(metadata.getColumnName(2)).thenReturn("is_auto_increment");
+
+        assertEquals(2, MetadataServiceImpl.findColumnIgnoreCase(resultSet, "IS_AUTOINCREMENT"));
+        assertEquals(0, MetadataServiceImpl.findColumnIgnoreCase(resultSet, "MISSING_OPTIONAL_COLUMN"));
     }
 
     @Test

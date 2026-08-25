@@ -12,12 +12,29 @@ export interface ZooKeeperNodeParams {
   path: string
 }
 
+export interface ZooKeeperCreateNodeParams {
+  dataSourceId: number
+  path: string
+  encoding: string
+  payload: string
+  createParents?: boolean
+  productionConfirmation?: string
+}
+
 export interface ZooKeeperUpdateNodeParams {
   dataSourceId: number
   path: string
   expectedVersion: number
   encoding: string
   payload: string
+  productionConfirmation?: string
+}
+
+export interface ZooKeeperDeleteNodeParams {
+  dataSourceId: number
+  path: string
+  expectedVersion: number
+  recursive?: boolean
   productionConfirmation?: string
 }
 
@@ -38,8 +55,16 @@ export function zooKeeperNode(dataSourceId: number, path: string) {
   return request.post('/zookeeper/node', { dataSourceId, path })
 }
 
+export function zooKeeperCreateNode(params: ZooKeeperCreateNodeParams) {
+  return request.post('/zookeeper/node/create', params)
+}
+
 export function zooKeeperUpdateNode(params: ZooKeeperUpdateNodeParams) {
   return request.post('/zookeeper/node/update', params)
+}
+
+export function zooKeeperDeleteNode(params: ZooKeeperDeleteNodeParams) {
+  return request.post('/zookeeper/node/delete', params)
 }
 
 export function zooKeeperTestConnection(dataSource: ZooKeeperTestConnectionParams) {

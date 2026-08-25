@@ -9,6 +9,8 @@ import com.magicsqlai.enums.DbTypeEnum;
 import com.magicsqlai.service.NativeDataSourceResolver;
 import com.magicsqlai.zookeeper.config.ZooKeeperConnectionManager;
 import com.magicsqlai.zookeeper.dto.ZooKeeperChildrenRequest;
+import com.magicsqlai.zookeeper.dto.ZooKeeperCreateNodeRequest;
+import com.magicsqlai.zookeeper.dto.ZooKeeperDeleteNodeRequest;
 import com.magicsqlai.zookeeper.dto.ZooKeeperNodeRequest;
 import com.magicsqlai.zookeeper.dto.ZooKeeperUpdateNodeRequest;
 import com.magicsqlai.zookeeper.exception.ZooKeeperVersionConflictException;
@@ -19,7 +21,10 @@ import com.magicsqlai.zookeeper.vo.ZooKeeperStatVO;
 import com.magicsqlai.zookeeper.vo.ZooKeeperUpdateResultVO;
 import lombok.RequiredArgsConstructor;
 import org.apache.curator.framework.CuratorFramework;
+import org.apache.curator.framework.api.transaction.CuratorOp;
+import org.apache.zookeeper.CreateMode;
 import org.apache.zookeeper.KeeperException;
+import org.apache.zookeeper.common.PathUtils;
 import org.apache.zookeeper.data.Stat;
 import org.springframework.stereotype.Service;
 
@@ -28,9 +33,12 @@ import java.nio.CharBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collections;
+import java.util.Comparator;
+import java.util.Deque;
 import java.util.List;
 import java.util.Locale;
 
@@ -40,10 +48,14 @@ public class ZooKeeperServiceImpl implements ZooKeeperService {
 
     static final int DEFAULT_CHILD_LIMIT = 200;
     static final int MAX_CHILD_LIMIT = 1000;
+    static final int MAX_RECURSIVE_DELETE_NODES = 512;
+    static final long MAX_RECURSIVE_DELETE_REQUEST_BYTES = 512L * 1024L;
     static final String UTF8_ENCODING = "UTF8";
     static final String BASE64_ENCODING = "BASE64";
     static final String PROD_CONFIRMATION = "UPDATE PROD";
 
+    private static final int ESTIMATED_DELETE_OPERATION_OVERHEAD_BYTES = 64;
+    private static final int ESTIMATED_MULTI_TERMINATOR_BYTES = 64;
     private static final String ROOT_PATH = "/";
 
     private final ZooKeeperConnectionManager connectionManager;
@@ -62,10 +74,10 @@ public class ZooKeeperServiceImpl implements ZooKeeperService {
 
     @Override
     public ZooKeeperChildrenPageVO children(ZooKeeperChildrenRequest request) {
-        DataSource config = resolveSaved(request.getDataSourceId());
         String path = normalizePath(request.getPath());
         int limit = normalizeLimit(request.getLimit());
         String lastSeenChild = decodeContinuation(request.getContinuationToken(), request.getDataSourceId(), path);
+        DataSource config = resolveSaved(request.getDataSourceId());
         try {
             List<String> allChildren = new ArrayList<>(connectionManager.getConnection(config)
                     .getChildren().forPath(path));
@@ -100,8 +112,8 @@ public class ZooKeeperServiceImpl implements ZooKeeperService {
 
     @Override
     public ZooKeeperNodeVO readNode(ZooKeeperNodeRequest request) {
-        DataSource config = resolveSaved(request.getDataSourceId());
         String path = normalizePath(request.getPath());
+        DataSource config = resolveSaved(request.getDataSourceId());
         Stat stat = new Stat();
         try {
             byte[] data = connectionManager.getConnection(config).getData().storingStatIn(stat).forPath(path);
@@ -125,22 +137,55 @@ public class ZooKeeperServiceImpl implements ZooKeeperService {
     }
 
     @Override
-    public ZooKeeperUpdateResultVO updateNode(ZooKeeperUpdateNodeRequest request) {
-        DataSource config = resolveSaved(request.getDataSourceId());
+    public void createNode(ZooKeeperCreateNodeRequest request) {
         String path = normalizePath(request.getPath());
-        enforceWriteGates(config, request, path);
         byte[] payload = decodePayload(request.getPayload(), request.getEncoding());
+        DataSource config = resolveSaved(request.getDataSourceId());
+        enforceWriteGates(config, request.getProductionConfirmation(), path);
+        try {
+            CuratorFramework client = connectionManager.getConnection(config);
+            if (request.isCreateParents()) {
+                client.create()
+                        .creatingParentsIfNeeded()
+                        .withMode(CreateMode.PERSISTENT)
+                        .forPath(path, payload);
+            } else {
+                client.create()
+                        .withMode(CreateMode.PERSISTENT)
+                        .forPath(path, payload);
+            }
+        } catch (KeeperException.NodeExistsException e) {
+            throw new BusinessException(409, "ZooKeeper node already exists: " + path);
+        } catch (KeeperException.NoNodeException e) {
+            throw new BusinessException(404, "ZooKeeper parent node not found for: " + path);
+        } catch (KeeperException e) {
+            throw zookeeperFailure("create node", path, e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new BusinessException("Interrupted while creating ZooKeeper node", e);
+        } catch (Exception e) {
+            throw operationFailure("create node", path, e);
+        }
+    }
+
+    @Override
+    public ZooKeeperUpdateResultVO updateNode(ZooKeeperUpdateNodeRequest request) {
+        String path = normalizePath(request.getPath());
+        int expectedVersion = normalizeExpectedVersion(request.getExpectedVersion());
+        byte[] payload = decodePayload(request.getPayload(), request.getEncoding());
+        DataSource config = resolveSaved(request.getDataSourceId());
+        enforceWriteGates(config, request.getProductionConfirmation(), path);
         try {
             CuratorFramework client = connectionManager.getConnection(config);
             Stat stat = client.setData()
-                    .withVersion(request.getExpectedVersion())
+                    .withVersion(expectedVersion)
                     .forPath(path, payload);
             ZooKeeperUpdateResultVO result = new ZooKeeperUpdateResultVO();
             result.setPath(path);
             result.setStat(ZooKeeperStatVO.from(stat));
             return result;
         } catch (KeeperException.BadVersionException e) {
-            throw versionConflict(config, path, request.getExpectedVersion());
+            throw versionConflict(config, path, expectedVersion);
         } catch (KeeperException.NoNodeException e) {
             throw new BusinessException(404, "ZooKeeper node not found: " + path);
         } catch (KeeperException e) {
@@ -153,22 +198,65 @@ public class ZooKeeperServiceImpl implements ZooKeeperService {
         }
     }
 
+    @Override
+    public void deleteNode(ZooKeeperDeleteNodeRequest request) {
+        String path = normalizePath(request.getPath());
+        int expectedVersion = normalizeExpectedVersion(request.getExpectedVersion());
+        if (ROOT_PATH.equals(path)) {
+            throw new BusinessException(400, "ZooKeeper root node cannot be deleted");
+        }
+        DataSource config = resolveSaved(request.getDataSourceId());
+        enforceWriteGates(config, request.getProductionConfirmation(), path);
+        List<VersionedPath> snapshot = List.of();
+        try {
+            CuratorFramework client = connectionManager.getConnection(config);
+            if (request.isRecursive()) {
+                snapshot = collectSubtree(client, path);
+                deleteSubtreeTransaction(client, path, expectedVersion, snapshot);
+            } else {
+                client.delete()
+                        .withVersion(expectedVersion)
+                        .forPath(path);
+            }
+        } catch (KeeperException.BadVersionException e) {
+            throw recursiveVersionConflict(config, path, expectedVersion, snapshot, e);
+        } catch (KeeperException.NoNodeException e) {
+            String failedPath = e.getPath() == null ? path : e.getPath();
+            if (request.isRecursive()) {
+                throw new BusinessException(404,
+                        "ZooKeeper subtree changed or node no longer exists during recursive delete: " + failedPath);
+            }
+            throw new BusinessException(404, "ZooKeeper node not found: " + failedPath);
+        } catch (KeeperException.NotEmptyException e) {
+            String failedPath = e.getPath() == null ? path : e.getPath();
+            if (request.isRecursive()) {
+                throw new BusinessException(409,
+                        "ZooKeeper subtree changed during recursive delete; node is not empty: " + failedPath);
+            }
+            throw new BusinessException(409,
+                    "ZooKeeper node has children; set recursive=true to delete recursively: " + failedPath);
+        } catch (KeeperException e) {
+            throw zookeeperFailure("delete node", path, e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new BusinessException("Interrupted while deleting ZooKeeper node", e);
+        } catch (BusinessException e) {
+            throw e;
+        } catch (Exception e) {
+            throw operationFailure("delete node", path, e);
+        }
+    }
+
     static String normalizePath(String rawPath) {
         if (rawPath == null || rawPath.isBlank()) {
-            throw new BusinessException("ZooKeeper path is required");
+            throw new BusinessException(400, "ZooKeeper path is required");
         }
-        String path = rawPath.trim();
-        if (!path.startsWith(ROOT_PATH)) {
-            throw new BusinessException("ZooKeeper path must be absolute: " + rawPath);
+        try {
+            PathUtils.validatePath(rawPath);
+            return rawPath;
+        } catch (IllegalArgumentException e) {
+            throw new BusinessException(400, "Invalid ZooKeeper path: " + e.getMessage());
         }
-        if (path.length() > 1 && path.endsWith(ROOT_PATH)) {
-            throw new BusinessException("ZooKeeper path must not end with '/': " + rawPath);
-        }
-        if (path.contains("//") || path.indexOf(0) >= 0 || path.contains("/./") || path.contains("/../")
-                || path.endsWith("/.") || path.endsWith("/..")) {
-            throw new BusinessException("Invalid ZooKeeper path: " + rawPath);
-        }
-        return path;
     }
 
     static int normalizeLimit(Integer limit) {
@@ -176,9 +264,17 @@ public class ZooKeeperServiceImpl implements ZooKeeperService {
             return DEFAULT_CHILD_LIMIT;
         }
         if (limit < 1 || limit > MAX_CHILD_LIMIT) {
-            throw new BusinessException("ZooKeeper child limit must be between 1 and " + MAX_CHILD_LIMIT);
+            throw new BusinessException(400,
+                    "ZooKeeper child limit must be between 1 and " + MAX_CHILD_LIMIT);
         }
         return limit;
+    }
+
+    static int normalizeExpectedVersion(Integer expectedVersion) {
+        if (expectedVersion == null || expectedVersion < 0) {
+            throw new BusinessException(400, "ZooKeeper expectedVersion must be non-negative");
+        }
+        return expectedVersion;
     }
 
     static EncodedPayload encodeForRead(byte[] data) {
@@ -196,26 +292,108 @@ public class ZooKeeperServiceImpl implements ZooKeeperService {
 
     static byte[] decodePayload(String payload, String encoding) {
         if (payload == null) {
-            throw new BusinessException("ZooKeeper payload is required");
+            throw new BusinessException(400, "ZooKeeper payload is required");
         }
         String normalized = encoding == null ? "" : encoding.trim().toUpperCase(Locale.ROOT)
                 .replace("-", "").replace("_", "");
         return switch (normalized) {
-            case "UTF8" -> payload.getBytes(StandardCharsets.UTF_8);
+            case "UTF8" -> encodeUtf8(payload);
             case "BASE64" -> decodeBase64(payload);
-            default -> throw new BusinessException("ZooKeeper payload encoding must be UTF8 or BASE64");
+            default -> throw new BusinessException(400,
+                    "ZooKeeper payload encoding must be UTF8 or BASE64");
         };
+    }
+
+    private static byte[] encodeUtf8(String value) {
+        try {
+            ByteBuffer encoded = StandardCharsets.UTF_8.newEncoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .encode(CharBuffer.wrap(value));
+            byte[] bytes = new byte[encoded.remaining()];
+            encoded.get(bytes);
+            return bytes;
+        } catch (CharacterCodingException e) {
+            throw new BusinessException(400, "ZooKeeper UTF8 payload is invalid");
+        }
     }
 
     private static byte[] decodeBase64(String value) {
         try {
             return Base64.getDecoder().decode(value);
         } catch (IllegalArgumentException e) {
-            throw new BusinessException("ZooKeeper BASE64 payload is invalid", e);
+            throw new BusinessException(400, "ZooKeeper BASE64 payload is invalid");
         }
     }
 
-    private void enforceWriteGates(DataSource config, ZooKeeperUpdateNodeRequest request, String path) {
+    static long estimateDeleteOperationBytes(String path) {
+        return ESTIMATED_DELETE_OPERATION_OVERHEAD_BYTES
+                + path.getBytes(StandardCharsets.UTF_8).length;
+    }
+
+    static void enforceRecursiveDeleteLimits(int nodeCount, long estimatedRequestBytes) {
+        if (nodeCount > MAX_RECURSIVE_DELETE_NODES) {
+            throw new BusinessException(413,
+                    "ZooKeeper recursive delete exceeds atomic transaction node limit: "
+                            + nodeCount + " > " + MAX_RECURSIVE_DELETE_NODES);
+        }
+        if (estimatedRequestBytes > MAX_RECURSIVE_DELETE_REQUEST_BYTES) {
+            throw new BusinessException(413,
+                    "ZooKeeper recursive delete exceeds estimated atomic transaction request limit: "
+                            + estimatedRequestBytes + " bytes > "
+                            + MAX_RECURSIVE_DELETE_REQUEST_BYTES + " bytes");
+        }
+    }
+
+    List<VersionedPath> collectSubtree(CuratorFramework client, String rootPath) throws Exception {
+        List<VersionedPath> snapshot = new ArrayList<>();
+        Deque<PathDepth> pending = new ArrayDeque<>();
+        int discoveredNodes = 1;
+        long estimatedRequestBytes = ESTIMATED_MULTI_TERMINATOR_BYTES
+                + estimateDeleteOperationBytes(rootPath);
+        enforceRecursiveDeleteLimits(discoveredNodes, estimatedRequestBytes);
+        pending.push(new PathDepth(rootPath, 0));
+        while (!pending.isEmpty()) {
+            PathDepth current = pending.pop();
+            Stat stat = new Stat();
+            List<String> children = client.getChildren()
+                    .storingStatIn(stat)
+                    .forPath(current.path());
+            snapshot.add(new VersionedPath(current.path(), stat.getVersion(), current.depth()));
+            for (String child : children) {
+                String path = childPath(current.path(), child);
+                discoveredNodes++;
+                estimatedRequestBytes += estimateDeleteOperationBytes(path);
+                enforceRecursiveDeleteLimits(discoveredNodes, estimatedRequestBytes);
+                pending.push(new PathDepth(path, current.depth() + 1));
+            }
+        }
+        snapshot.sort(Comparator.comparingInt(VersionedPath::depth).reversed());
+        return snapshot;
+    }
+
+    private void deleteSubtreeTransaction(CuratorFramework client,
+                                          String rootPath,
+                                          int rootExpectedVersion,
+                                          List<VersionedPath> snapshot) throws Exception {
+        long estimatedRequestBytes = ESTIMATED_MULTI_TERMINATOR_BYTES;
+        for (VersionedPath node : snapshot) {
+            estimatedRequestBytes += estimateDeleteOperationBytes(node.path());
+        }
+        enforceRecursiveDeleteLimits(snapshot.size(), estimatedRequestBytes);
+
+        List<CuratorOp> operations = new ArrayList<>(snapshot.size());
+        for (VersionedPath node : snapshot) {
+            int expectedVersion = rootPath.equals(node.path()) ? rootExpectedVersion : node.version();
+            operations.add(client.transactionOp()
+                    .delete()
+                    .withVersion(expectedVersion)
+                    .forPath(node.path()));
+        }
+        client.transaction().forOperations(operations);
+    }
+
+    private void enforceWriteGates(DataSource config, String productionConfirmation, String path) {
         JsonNode properties = properties(config);
         if (!properties.path("allowWrite").asBoolean(false)) {
             throw new BusinessException(403,
@@ -225,10 +403,31 @@ public class ZooKeeperServiceImpl implements ZooKeeperService {
             throw new BusinessException(403,
                     "ZooKeeper root writes are disabled; set allowRootWrite=true in connection properties");
         }
-        if (isProduction(config) && !PROD_CONFIRMATION.equals(request.getProductionConfirmation())) {
+        if (isProduction(config) && !PROD_CONFIRMATION.equals(productionConfirmation)) {
             throw new BusinessException(400,
                     "ZooKeeper PROD write confirmation must equal '" + PROD_CONFIRMATION + "'");
         }
+    }
+
+    private BusinessException recursiveVersionConflict(DataSource config,
+                                                        String rootPath,
+                                                        int rootExpectedVersion,
+                                                        List<VersionedPath> snapshot,
+                                                        KeeperException.BadVersionException cause) {
+        if (snapshot.isEmpty()) {
+            return versionConflict(config, rootPath, rootExpectedVersion);
+        }
+        String failedPath = cause.getPath();
+        if (failedPath == null) {
+            return new BusinessException(409,
+                    "ZooKeeper subtree version changed during recursive delete: " + rootPath);
+        }
+        int failedExpectedVersion = snapshot.stream()
+                .filter(node -> failedPath.equals(node.path()))
+                .mapToInt(node -> rootPath.equals(node.path()) ? rootExpectedVersion : node.version())
+                .findFirst()
+                .orElse(rootExpectedVersion);
+        return versionConflict(config, failedPath, failedExpectedVersion);
     }
 
     private ZooKeeperVersionConflictException versionConflict(DataSource config, String path, int expectedVersion) {
@@ -330,6 +529,12 @@ public class ZooKeeperServiceImpl implements ZooKeeperService {
     }
 
     record EncodedPayload(String encoding, String payload) {
+    }
+
+    record VersionedPath(String path, int version, int depth) {
+    }
+
+    private record PathDepth(String path, int depth) {
     }
 
     record ContinuationToken(int version, Long dataSourceId, String path, String lastSeenChild) {

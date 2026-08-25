@@ -18,6 +18,11 @@ export function expectedLinuxArtifacts(version: string): {
 
 export function parseJavaRelease(text: string): Record<string, string>
 
+export function validateJavaRuntimeProperties(text: string): {
+  properties: Record<string, string>
+  errors: string[]
+}
+
 export function buildRpmExtractionScript(
   version: string,
   owner?: { uid?: number; gid?: number },
@@ -34,7 +39,8 @@ export function validateLinuxPayload(rootDir: string): {
   executable: string
   java: string
   appAsar: string
-  backendJar: string
+  backendRuntime: string
+  backendIndex: string
   bridge: string
   desktop: string
   release: Record<string, string>

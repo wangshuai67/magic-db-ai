@@ -73,10 +73,13 @@ export function sqlLanguageForDbType(dbType: string | undefined): SqlLanguage {
     case 'SPARK':
     case 'APACHESPARK':
       return 'spark'
+    case 'CLICKHOUSE':
+    case 'BYCONITY':
+      return 'clickhouse'
     case 'DUCKDB':
       return 'duckdb'
     default:
-      // IoTDB / QuestDB / Manticore / SAP HANA / Firebird / ScyllaDB / ByConity deliberately
+      // IoTDB / QuestDB / Manticore / SAP HANA / Firebird / ScyllaDB deliberately
       // stay on conservative ANSI formatting — sql-formatter has no dialect for them.
       return 'sql'
   }

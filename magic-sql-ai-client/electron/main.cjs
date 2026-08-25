@@ -25,6 +25,7 @@ const { registerRendererRecovery } = require('./rendererRecovery.cjs')
 const { enableGpuSafeMode, buildGpuSafeModeRelaunchArgs, isGpuChildProcessFailure } = require('./gpuSafeMode.cjs')
 const { inspectWindowsRendererRuntime, isWindowsDllNotFoundExit, buildRendererDependencyFailureMessage } = require('./windowsRendererRuntime.cjs')
 const { buildAppMenuTemplate } = require('./appMenu.cjs')
+const { isReloadShortcut } = require('./reloadShortcuts.cjs')
 const { createRendererLogger } = require('./rendererLog.cjs')
 const { buildDiagnosticBundle } = require('./diagnosticBundle.cjs')
 const { configureNativeDiagnostics, createNativeDiagnosticRecorder } = require('./nativeDiagnostics.cjs')
@@ -1576,6 +1577,10 @@ function createWindow() {
     title: `MagicDB Studio 内测版 v${require('../package.json').version}`,
     show: false,
     icon: appIcon,
+    // 菜单栏默认隐藏，按 Alt 临时显示。菜单本身保留：缩放/刷新快捷键由菜单
+    // role 提供，且"帮助→导出诊断包"是渲染层白屏时唯一可用的诊断入口。
+    // macOS 下此选项无效（菜单在系统栏），行为不变。
+    autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
@@ -1592,15 +1597,10 @@ function createWindow() {
 
   // In packaged builds Vue uses history-mode routes under file://. A native reload on
   // /workspace would make Chromium request dist/workspace instead of dist/index.html,
-  // resulting in a blank window. Always reload the application entry point instead.
+  // resulting in a blank window. Intercept every reload shortcut (Ctrl/Cmd+R,
+  // Ctrl/Cmd+Shift+R, F5 family) and always reload the application entry point instead.
   mainWindow.webContents.on('before-input-event', (event, input) => {
-    const isReloadShortcut = input.type === 'keyDown'
-      && input.key.toLowerCase() === 'r'
-      && (input.control || input.meta)
-      && !input.alt
-      && !input.shift
-
-    if (!isReloadShortcut) return
+    if (!isReloadShortcut(input)) return
 
     event.preventDefault()
     loadMainWindowContent()

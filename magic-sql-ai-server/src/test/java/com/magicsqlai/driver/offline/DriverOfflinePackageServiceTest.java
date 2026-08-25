@@ -35,14 +35,20 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AccessDeniedException;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
@@ -171,6 +177,51 @@ class DriverOfflinePackageServiceTest {
         assertFalse(List.of(DriverOfflinePackageService.class.getDeclaredFields()).stream()
                 .anyMatch(field -> field.getType().equals(MavenDriverResolver.class)),
                 "offline importer must not inject or invoke MavenDriverResolver");
+        assertNoFiles(tempDir.resolve("demo/.staging"));
+    }
+
+    @Test
+    void atomicAndOrdinaryMoveFailuresFallBackToVerifiedCopy() throws Exception {
+        AtomicInteger moveAttempts = new AtomicInteger();
+        DriverOfflinePackageService.DirectoryMover mover = (source, target, options) -> {
+            moveAttempts.incrementAndGet();
+            if (options.length == 1 && options[0] == StandardCopyOption.ATOMIC_MOVE) {
+                throw new AtomicMoveNotSupportedException(source.toString(), target.toString(), "test fallback");
+            }
+            throw new AccessDeniedException(source.toString(), target.toString(), "test locked staging");
+        };
+        DriverOfflinePackageService service = service(DriverOfflinePackageService.DEFAULT_LIMITS, mover);
+
+        DriverLibraryVO result = service.importPackage("demo", 0,
+                upload(validEntries(baselineRegistry, ARTIFACT, LICENSE)));
+
+        Path installed = Path.of(result.getPath());
+        assertEquals(2, moveAttempts.get());
+        assertTrue(Files.isRegularFile(installed));
+        assertEquals(new String(ARTIFACT, StandardCharsets.UTF_8), Files.readString(installed));
+        assertNoFiles(tempDir.resolve("demo/.staging"));
+    }
+
+    @Test
+    void copyFailureCleansTargetAndSuppressesMoveFailure() throws Exception {
+        AtomicReference<Path> attemptedTarget = new AtomicReference<>();
+        AccessDeniedException moveFailure = new AccessDeniedException(
+                "staging", "terminal", "test locked staging");
+        DriverOfflinePackageService.DirectoryMover mover = (source, target, options) -> {
+            attemptedTarget.set(target);
+            Files.createDirectories(target);
+            Files.writeString(target.resolve("partial-copy"), "partial");
+            throw moveFailure;
+        };
+
+        BusinessException error = assertThrows(BusinessException.class,
+                () -> service(DriverOfflinePackageService.DEFAULT_LIMITS, mover).importPackage(
+                        "demo", 0, upload(validEntries(baselineRegistry, ARTIFACT, LICENSE))));
+
+        assertTrue(error.getCause() instanceof FileAlreadyExistsException);
+        assertEquals(1, error.getCause().getSuppressed().length);
+        assertEquals(moveFailure, error.getCause().getSuppressed()[0]);
+        assertFalse(Files.exists(attemptedTarget.get()));
         assertNoFiles(tempDir.resolve("demo/.staging"));
     }
 
@@ -694,6 +745,12 @@ class DriverOfflinePackageServiceTest {
     private DriverOfflinePackageService service(DriverOfflinePackageService.Limits limits) {
         return new DriverOfflinePackageService(descriptorMapper, libraryMapper, objectMapper,
                 currentRegistry, verifier, coordinator, runtimeService, tempDir, limits);
+    }
+
+    private DriverOfflinePackageService service(DriverOfflinePackageService.Limits limits,
+                                                DriverOfflinePackageService.DirectoryMover mover) {
+        return new DriverOfflinePackageService(descriptorMapper, libraryMapper, objectMapper,
+                currentRegistry, verifier, coordinator, runtimeService, tempDir, limits, mover);
     }
 
     private void deleteRetiredFiles(DriverLibrary retired) {

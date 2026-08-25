@@ -4,6 +4,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.magicsqlai.common.GlobalExceptionHandler;
 import com.magicsqlai.dto.DataSourceDTO;
 import com.magicsqlai.zookeeper.dto.ZooKeeperChildrenRequest;
+import com.magicsqlai.zookeeper.dto.ZooKeeperCreateNodeRequest;
+import com.magicsqlai.zookeeper.dto.ZooKeeperDeleteNodeRequest;
 import com.magicsqlai.zookeeper.dto.ZooKeeperNodeRequest;
 import com.magicsqlai.zookeeper.dto.ZooKeeperUpdateNodeRequest;
 import com.magicsqlai.zookeeper.service.ZooKeeperService;
@@ -131,6 +133,48 @@ class ZooKeeperControllerTest {
     }
 
     @Test
+    void createAndDeleteEndpointsApplyDefaultsAndDelegate() throws Exception {
+        mvc.perform(post("/api/zookeeper/node/create")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"dataSourceId\":9,\"path\":\"/new\",\"payload\":\"\","
+                                + "\"productionConfirmation\":\"UPDATE PROD\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+
+        mvc.perform(post("/api/zookeeper/node/delete")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"dataSourceId\":9,\"path\":\"/new\",\"expectedVersion\":4,"
+                                + "\"productionConfirmation\":\"UPDATE PROD\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+
+        verify(service).createNode(argThat((ZooKeeperCreateNodeRequest request) ->
+                request.getDataSourceId() == 9L
+                        && "/new".equals(request.getPath())
+                        && "UTF8".equals(request.getEncoding())
+                        && "".equals(request.getPayload())
+                        && !request.isCreateParents()
+                        && "UPDATE PROD".equals(request.getProductionConfirmation())));
+        verify(service).deleteNode(argThat((ZooKeeperDeleteNodeRequest request) ->
+                request.getDataSourceId() == 9L
+                        && "/new".equals(request.getPath())
+                        && request.getExpectedVersion() == 4
+                        && !request.isRecursive()
+                        && "UPDATE PROD".equals(request.getProductionConfirmation())));
+    }
+
+    @Test
+    void deleteEndpointRequiresExpectedVersion() throws Exception {
+        mvc.perform(post("/api/zookeeper/node/delete")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"dataSourceId\":9,\"path\":\"/config\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(400));
+
+        verifyNoInteractions(service);
+    }
+
+    @Test
     void updateEndpointRequiresPayloadAndVersion() throws Exception {
         mvc.perform(post("/api/zookeeper/node/update")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -139,6 +183,53 @@ class ZooKeeperControllerTest {
                 .andExpect(jsonPath("$.code").value(400));
 
         verifyNoInteractions(service);
+    }
+
+    @Test
+    void invalidPathEncodingAndBase64BusinessErrorsRemainBadRequests() throws Exception {
+        doThrow(new com.magicsqlai.common.BusinessException(400, "Invalid ZooKeeper path: control character"))
+                .when(service).readNode(any(ZooKeeperNodeRequest.class));
+        doThrow(new com.magicsqlai.common.BusinessException(400,
+                "ZooKeeper payload encoding must be UTF8 or BASE64"))
+                .when(service).createNode(any(ZooKeeperCreateNodeRequest.class));
+        doThrow(new com.magicsqlai.common.BusinessException(400, "ZooKeeper BASE64 payload is invalid"))
+                .when(service).updateNode(any(ZooKeeperUpdateNodeRequest.class));
+
+        mvc.perform(post("/api/zookeeper/node")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"dataSourceId\":9,\"path\":\"/bad\\u0001path\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(400))
+                .andExpect(jsonPath("$.message").value("Invalid ZooKeeper path: control character"));
+        mvc.perform(post("/api/zookeeper/node/create")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"dataSourceId\":9,\"path\":\"/new\",\"encoding\":\"HEX\",\"payload\":\"00\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(400))
+                .andExpect(jsonPath("$.message", org.hamcrest.Matchers.containsString("UTF8 or BASE64")));
+        mvc.perform(post("/api/zookeeper/node/update")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"dataSourceId\":9,\"path\":\"/new\",\"expectedVersion\":0,"
+                                + "\"encoding\":\"BASE64\",\"payload\":\"not base64!\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(400))
+                .andExpect(jsonPath("$.message").value("ZooKeeper BASE64 payload is invalid"));
+    }
+
+    @Test
+    void testConnectionFailureReturnsReadableErrorMessage() throws Exception {
+        DataSourceDTO request = dataSource(null);
+        when(service.testConnection(any(DataSourceDTO.class)))
+                .thenThrow(new com.magicsqlai.common.BusinessException(
+                        "ZooKeeper connection test failed: Connection refused"));
+
+        mvc.perform(post("/api/zookeeper/test-connection")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsBytes(request)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(500))
+                .andExpect(jsonPath("$.message",
+                        org.hamcrest.Matchers.containsString("Connection refused")));
     }
 
     private DataSourceDTO dataSource(Long id) {

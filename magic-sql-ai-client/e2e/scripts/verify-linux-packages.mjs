@@ -133,17 +133,35 @@ export function validateLinuxPayload(rootDir) {
   if (!fs.existsSync(bridge) || fs.statSync(bridge).size === 0) errors.push('resources/mcp-bridge/mcp-stdio.cjs 缺失或为空')
 
   const release = parseJavaRelease(fs.readFileSync(path.join(resourcesDir, 'jre', 'release'), 'utf8'))
-  const expectedRelease = {
-    IMPLEMENTOR: EXPECTED_JRE.implementor,
-    JAVA_VERSION: EXPECTED_JRE.version,
-    OS_NAME: EXPECTED_JRE.os,
-    OS_ARCH: EXPECTED_JRE.arch,
-  }
-  for (const [key, expected] of Object.entries(expectedRelease)) {
-    if (release[key] !== expected) errors.push(`JRE ${key}=${JSON.stringify(release[key])}，期望 ${JSON.stringify(expected)}`)
+  // jlink 产物的 release 文件只保证 JAVA_VERSION 与 MODULES；厂商、系统和架构
+  // 必须通过实际运行 Java 获取，不能沿用完整 JDK release 文件的字段假设。
+  if (release.JAVA_VERSION !== EXPECTED_JRE.version) {
+    errors.push(`JRE JAVA_VERSION=${JSON.stringify(release.JAVA_VERSION)}，期望 ${JSON.stringify(EXPECTED_JRE.version)}`)
   }
 
   return { rootDir, resourcesDir, executable, java, appAsar, backendRuntime, backendIndex, bridge, desktop, release, errors }
+}
+
+export function validateJavaRuntimeProperties(text) {
+  const properties = {}
+  for (const line of text.split(/\r?\n/)) {
+    const match = /^\s*([a-zA-Z0-9_.-]+)\s*=\s*(.*?)\s*$/.exec(line)
+    if (match) properties[match[1]] = match[2]
+  }
+
+  const errors = []
+  const expected = {
+    'java.vendor': EXPECTED_JRE.implementor,
+    'java.version': EXPECTED_JRE.version,
+    'os.name': EXPECTED_JRE.os,
+  }
+  for (const [key, value] of Object.entries(expected)) {
+    if (properties[key] !== value) errors.push(`${key}=${JSON.stringify(properties[key])}，期望 ${JSON.stringify(value)}`)
+  }
+  if (!['amd64', 'x86_64'].includes(properties['os.arch'])) {
+    errors.push(`os.arch=${JSON.stringify(properties['os.arch'])}，期望 "amd64" 或 "x86_64"`)
+  }
+  return { properties, errors }
 }
 
 function walk(rootDir, onEntry) {
@@ -196,15 +214,11 @@ async function assertCommand(command, args, label, options) {
 }
 
 async function verifyRuntimeAndJar(payload, label) {
-  const javaVersion = await assertCommand(payload.java, ['-version'], `${label} 内嵌 Java 启动`)
-    .catch(async error => {
-      const result = await run(payload.java, ['-version'])
-      if (!result.ok) throw error
-      return result.stderr.trim()
-    })
-  const combinedVersion = javaVersion || (await run(payload.java, ['-version'])).stderr
-  if (!/openjdk version "21\.0\.11"/.test(combinedVersion)) {
-    throw new Error(`${label} 内嵌 Java 版本异常：${combinedVersion}`)
+  const javaResult = await run(payload.java, ['-XshowSettings:properties', '-version'])
+  if (!javaResult.ok) throw new Error(`${label} 内嵌 Java 启动失败：${javaResult.stderr || javaResult.stdout}`)
+  const runtime = validateJavaRuntimeProperties(`${javaResult.stdout}\n${javaResult.stderr}`)
+  if (runtime.errors.length) {
+    throw new Error(`${label} 内嵌 Java 属性异常：\n- ${runtime.errors.join('\n- ')}`)
   }
   // 抽查 classpath.idx 首个依赖 jar 的完整性：解包目录的整体齐全性已在
   // validateLinuxPayload 里逐项核对过，这里只确认 jar 本身没在打包中被破坏。

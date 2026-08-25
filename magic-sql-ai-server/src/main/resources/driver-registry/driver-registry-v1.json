@@ -4341,7 +4341,9 @@
                 "spdx": "INTERNAL",
                 "reviewStatus": "TECHNICALLY_REVIEWED",
                 "redistributable": false,
-                "evidence": []
+                "evidence": [
+                  "https://cnb.cool/dbxio.com/dbx/-/releases/download/agents-v0.2.86/dbx-agent-gbase8a-0.1.41.tar.zst"
+                ]
               },
               "sourceType": "VENDOR_DIRECT",
               "archiveSource": {

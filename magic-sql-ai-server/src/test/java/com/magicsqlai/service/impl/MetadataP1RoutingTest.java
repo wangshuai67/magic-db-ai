@@ -5,19 +5,29 @@ import com.magicsqlai.entity.DataSource;
 import com.magicsqlai.mapper.DataSourceMapper;
 import com.magicsqlai.service.DataSourcePasswordCrypto;
 import com.magicsqlai.vo.SchemaHintVO;
+import com.magicsqlai.vo.TableVO;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.MockedStatic;
 
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.sql.ResultSetMetaData;
+import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
@@ -26,6 +36,14 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class MetadataP1RoutingTest {
+
+    private static final List<String> JDBC_GET_COLUMNS_LABELS = List.of(
+            "TABLE_CAT", "TABLE_SCHEM", "TABLE_NAME", "COLUMN_NAME", "DATA_TYPE", "TYPE_NAME",
+            "COLUMN_SIZE", "BUFFER_LENGTH", "DECIMAL_DIGITS", "NUM_PREC_RADIX", "NULLABLE",
+            "REMARKS", "COLUMN_DEF", "SQL_DATA_TYPE", "SQL_DATETIME_SUB", "CHAR_OCTET_LENGTH",
+            "ORDINAL_POSITION", "IS_NULLABLE", "SCOPE_CATALOG", "SCOPE_SCHEMA", "SCOPE_TABLE",
+            "SOURCE_DATA_TYPE", "IS_AUTOINCREMENT", "IS_GENERATEDCOLUMN"
+    );
 
     private DataSourceMapper mapper;
     private DataSourcePasswordCrypto passwordCrypto;
@@ -204,6 +222,76 @@ class MetadataP1RoutingTest {
     }
 
     @Test
+    void getTables_duckdbUsesBaseTableAndKeepsFlatStrategy() throws Exception {
+        Connection connection = mock(Connection.class);
+        DatabaseMetaData metaData = mock(DatabaseMetaData.class);
+        ResultSet resultSet = mock(ResultSet.class);
+        when(connection.getMetaData()).thenReturn(metaData);
+        when(metaData.getTables(null, null, "%", new String[]{"BASE TABLE"})).thenReturn(resultSet);
+        when(resultSet.next()).thenReturn(true, false);
+        when(resultSet.getString("TABLE_NAME")).thenReturn("events");
+
+        List<String> tables = withConnection("DuckDB", connection,
+                () -> service.getTables(7L, "ignored_catalog", "ignored_schema"));
+
+        assertEquals(List.of("events"), tables);
+        verify(metaData).getTables(null, null, "%", new String[]{"BASE TABLE"});
+    }
+
+    @ParameterizedTest
+    @MethodSource("standardTableStrategyCases")
+    void getTables_standardTypesUseTableForEverySchemaStrategy(
+            String dbType, String databaseName, String schemaName,
+            String expectedCatalog, String expectedSchema) throws Exception {
+        Connection connection = mock(Connection.class);
+        DatabaseMetaData metaData = mock(DatabaseMetaData.class);
+        ResultSet resultSet = mock(ResultSet.class);
+        when(connection.getMetaData()).thenReturn(metaData);
+        when(metaData.getTables(expectedCatalog, expectedSchema, "%", new String[]{"TABLE"}))
+                .thenReturn(resultSet);
+        when(resultSet.next()).thenReturn(true, false);
+        when(resultSet.getString("TABLE_NAME")).thenReturn("events");
+
+        List<String> tables = withConnection(dbType, connection,
+                () -> service.getTables(7L, databaseName, schemaName));
+
+        assertEquals(List.of("events"), tables);
+        verify(metaData).getTables(expectedCatalog, expectedSchema, "%", new String[]{"TABLE"});
+    }
+
+    static Stream<Arguments> standardTableStrategyCases() {
+        return Stream.of(
+                Arguments.of("MySQL", "catalog", "ignored", "catalog", null),
+                Arguments.of("PostgreSQL", "catalog", "app", "catalog", "app"),
+                Arguments.of("Oracle", "ignored", "app", null, "app"),
+                Arguments.of("SQLite", "ignored", "ignored", null, null)
+        );
+    }
+
+    @Test
+    void getTableDetail_duckdbCandidateQueryUsesBaseTable() throws Exception {
+        TableDetailCall call = invokeTableDetail("DuckDB", null);
+
+        assertEquals("event_id", call.table().getColumns().get(0).getColumnName());
+        verify(call.metaData()).getTables(null, null, "events", new String[]{"BASE TABLE"});
+    }
+
+    @Test
+    void getTableDetail_hiveAcceptsUppercaseAutoIncrementColumn() throws Exception {
+        assertHiveAutoIncrementColumn("IS_AUTOINCREMENT", true);
+    }
+
+    @Test
+    void getTableDetail_hiveAcceptsLowercaseUnderscoredAutoIncrementColumn() throws Exception {
+        assertHiveAutoIncrementColumn("is_auto_increment", true);
+    }
+
+    @Test
+    void getTableDetail_hiveWithoutAutoIncrementColumnReturnsCorrectColumn() throws Exception {
+        assertHiveAutoIncrementColumn(null, false);
+    }
+
+    @Test
     void questDbRouteKeepsStandardJdbcMetadataAsFirstChoice() throws Exception {
         Connection connection = mock(Connection.class);
         DatabaseMetaData metaData = mock(DatabaseMetaData.class);
@@ -295,6 +383,89 @@ class MetadataP1RoutingTest {
         verify(metaData).getTables("hive", "analytics", "%", new String[]{"TABLE"});
     }
 
+    private void assertHiveAutoIncrementColumn(String metadataLabel, boolean expectedAutoIncrement)
+            throws Exception {
+        TableDetailCall call = invokeTableDetail("Hive", metadataLabel);
+
+        assertEquals(1, call.table().getColumns().size());
+        TableVO.ColumnVO column = call.table().getColumns().get(0);
+        assertEquals("event_id", column.getColumnName());
+        assertEquals("BIGINT", column.getDataType());
+        assertEquals(19, column.getColumnSize());
+        assertEquals(expectedAutoIncrement, column.getAutoIncrement());
+        verify(call.metaData()).getTables("analytics", null, "events", new String[]{"TABLE"});
+    }
+
+    private TableDetailCall invokeTableDetail(String dbType, String autoIncrementLabel) throws Exception {
+        Connection connection = mock(Connection.class);
+        DatabaseMetaData metaData = mock(DatabaseMetaData.class);
+        ResultSet tableInfo = mock(ResultSet.class);
+        ResultSet primaryKeys = mock(ResultSet.class);
+        ResultSet columns = mock(ResultSet.class);
+        ResultSetMetaData columnsMetaData = mock(ResultSetMetaData.class);
+        ResultSet indices = mock(ResultSet.class);
+        ResultSet importedKeys = mock(ResultSet.class);
+
+        boolean duckDb = "DuckDB".equals(dbType);
+        String databaseName = duckDb ? "ignored_catalog" : "analytics";
+        String catalog = duckDb ? null : databaseName;
+        String[] tableTypes = duckDb ? new String[]{"BASE TABLE"} : new String[]{"TABLE"};
+        List<String> columnLabels = new ArrayList<>(JDBC_GET_COLUMNS_LABELS);
+        int autoIncrementIndex = columnLabels.indexOf("IS_AUTOINCREMENT");
+        if (autoIncrementLabel == null) {
+            columnLabels.remove(autoIncrementIndex);
+        } else {
+            columnLabels.set(autoIncrementIndex, autoIncrementLabel);
+        }
+
+        when(connection.getMetaData()).thenReturn(metaData);
+        when(metaData.getTables(catalog, null, "events", tableTypes)).thenReturn(tableInfo);
+        when(tableInfo.next()).thenReturn(false);
+        when(metaData.getPrimaryKeys(catalog, null, "events")).thenReturn(primaryKeys);
+        when(primaryKeys.next()).thenReturn(false);
+        when(metaData.getColumns(catalog, null, "events", "%")).thenReturn(columns);
+        when(columns.getMetaData()).thenReturn(columnsMetaData);
+        when(columnsMetaData.getColumnCount()).thenReturn(columnLabels.size());
+        for (int index = 0; index < columnLabels.size(); index++) {
+            int jdbcIndex = index + 1;
+            String label = columnLabels.get(index);
+            when(columnsMetaData.getColumnLabel(jdbcIndex)).thenReturn(label);
+            when(columnsMetaData.getColumnName(jdbcIndex)).thenReturn(label);
+        }
+        when(columns.next()).thenReturn(true, false);
+        when(columns.getString(anyInt())).thenAnswer(invocation -> {
+            int jdbcIndex = invocation.getArgument(0);
+            if (jdbcIndex < 1 || jdbcIndex > columnLabels.size()) {
+                throw new SQLException("Column index does not exist: " + jdbcIndex);
+            }
+            String label = columnLabels.get(jdbcIndex - 1);
+            return "ISAUTOINCREMENT".equalsIgnoreCase(label.replace("_", "")) ? "YES" : null;
+        });
+        when(columns.getString(anyString())).thenAnswer(invocation -> {
+            String label = invocation.getArgument(0);
+            if (!columnLabels.contains(label)) {
+                throw new SQLException("Column label does not exist: " + label);
+            }
+            return switch (label) {
+                case "COLUMN_NAME" -> "event_id";
+                case "TYPE_NAME" -> "BIGINT";
+                default -> null;
+            };
+        });
+        when(columns.getInt("COLUMN_SIZE")).thenReturn(19);
+        when(columns.wasNull()).thenReturn(true);
+        when(columns.getInt("NULLABLE")).thenReturn(DatabaseMetaData.columnNoNulls);
+        when(metaData.getDatabaseProductName()).thenReturn(dbType);
+        when(metaData.getIndexInfo(catalog, null, "events", false, false)).thenReturn(indices);
+        when(indices.next()).thenReturn(false);
+        when(metaData.getImportedKeys(catalog, null, "events")).thenReturn(importedKeys);
+        when(importedKeys.next()).thenReturn(false);
+
+        TableVO table = withConnection(dbType, databaseName, connection,
+                () -> service.getTableDetail(7L, databaseName, null, "events"));
+        return new TableDetailCall(table, metaData);
+    }
+
     private SchemaHintVO withIotdbContext(SqlSupplier<SchemaHintVO> action) throws Exception {
         Connection listConnection = mock(Connection.class);
         DatabaseMetaData listMetadata = mock(DatabaseMetaData.class);
@@ -362,6 +533,9 @@ class MetadataP1RoutingTest {
         config.setDatabaseName(databaseName);
         config.setPassword("");
         when(mapper.selectById(7L)).thenReturn(config);
+    }
+
+    private record TableDetailCall(TableVO table, DatabaseMetaData metaData) {
     }
 
     @FunctionalInterface

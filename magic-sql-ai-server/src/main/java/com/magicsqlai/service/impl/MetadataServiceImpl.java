@@ -298,12 +298,15 @@ public class MetadataServiceImpl implements MetadataService {
                 return QuestDbMetadataSupport.listTables(conn, databaseName, schemaName);
             }
             DatabaseMetaData metaData = conn.getMetaData();
+            String[] tableTypes = dbType == DbTypeEnum.DUCKDB
+                    ? new String[]{"BASE TABLE"}
+                    : new String[]{"TABLE"};
 
             switch (strategy) {
-                case CATALOG_ONLY -> rs = metaData.getTables(databaseName, null, "%", new String[]{"TABLE"});
-                case CATALOG_THEN_SCHEMA -> rs = metaData.getTables(databaseName, effectiveSchema, "%", new String[]{"TABLE"});
-                case SCHEMA_ONLY -> rs = metaData.getTables(null, effectiveSchema, "%", new String[]{"TABLE"});
-                case FLAT -> rs = metaData.getTables(null, null, "%", new String[]{"TABLE"});
+                case CATALOG_ONLY -> rs = metaData.getTables(databaseName, null, "%", tableTypes);
+                case CATALOG_THEN_SCHEMA -> rs = metaData.getTables(databaseName, effectiveSchema, "%", tableTypes);
+                case SCHEMA_ONLY -> rs = metaData.getTables(null, effectiveSchema, "%", tableTypes);
+                case FLAT -> rs = metaData.getTables(null, null, "%", tableTypes);
             }
             
             while (rs.next()) {
@@ -678,6 +681,9 @@ public class MetadataServiceImpl implements MetadataService {
             // Try the requested name first, then the driver-declared normalized form, and reuse the actual
             // name returned by the driver for all subsequent metadata and dialect-specific queries.
             String metadataTableName = tableName;
+            String[] tableTypes = dbType == DbTypeEnum.DUCKDB
+                    ? new String[]{"BASE TABLE"}
+                    : new String[]{"TABLE"};
             LinkedHashSet<String> tableNameCandidates = new LinkedHashSet<>();
             tableNameCandidates.add(tableName);
             if (tableName != null) {
@@ -689,7 +695,7 @@ public class MetadataServiceImpl implements MetadataService {
                 }
             }
             for (String candidate : tableNameCandidates) {
-                rs = metaData.getTables(catalog, schema, candidate, new String[]{"TABLE"});
+                rs = metaData.getTables(catalog, schema, candidate, tableTypes);
                 if (rs.next()) {
                     String actualTableName = rs.getString("TABLE_NAME");
                     if (StringUtils.hasText(actualTableName)) {
@@ -720,6 +726,7 @@ public class MetadataServiceImpl implements MetadataService {
             // 获取字段信息
             List<TableVO.ColumnVO> columns = new ArrayList<>();
             rs = metaData.getColumns(catalog, schema, metadataTableName, "%");
+            int autoIncrementColumn = findColumnIgnoreCase(rs, "IS_AUTOINCREMENT");
             while (rs.next()) {
                 TableVO.ColumnVO column = new TableVO.ColumnVO();
                 column.setColumnName(rs.getString("COLUMN_NAME"));
@@ -732,8 +739,10 @@ public class MetadataServiceImpl implements MetadataService {
                 column.setColumnComment(rs.getString("REMARKS"));
                 column.setPrimaryKey(primaryKeys.contains(column.getColumnName()));
                 
-                // 检查是否自增
-                String autoIncrement = rs.getString("IS_AUTOINCREMENT");
+                // JDBC drivers are inconsistent here: Hive exposes the JDBC-standard field as
+                // `is_auto_increment` and performs case-sensitive label lookup. Treat the optional
+                // metadata column as absent instead of failing the entire table detail/DDL flow.
+                String autoIncrement = autoIncrementColumn > 0 ? rs.getString(autoIncrementColumn) : null;
                 column.setAutoIncrement("YES".equalsIgnoreCase(autoIncrement));
                 
                 columns.add(column);
@@ -1610,6 +1619,27 @@ public class MetadataServiceImpl implements MetadataService {
             }
         }
         return names;
+    }
+
+    static int findColumnIgnoreCase(ResultSet resultSet, String expectedLabel) throws SQLException {
+        if (resultSet == null || expectedLabel == null) {
+            return 0;
+        }
+        ResultSetMetaData metadata = resultSet.getMetaData();
+        if (metadata == null) {
+            return 0;
+        }
+        int count = metadata.getColumnCount();
+        String normalizedExpected = expectedLabel.replace("_", "");
+        for (int index = 1; index <= count; index++) {
+            String label = metadata.getColumnLabel(index);
+            String name = metadata.getColumnName(index);
+            if ((label != null && normalizedExpected.equalsIgnoreCase(label.replace("_", "")))
+                    || (name != null && normalizedExpected.equalsIgnoreCase(name.replace("_", "")))) {
+                return index;
+            }
+        }
+        return 0;
     }
 
     private void closeQuietly(AutoCloseable closeable) {
