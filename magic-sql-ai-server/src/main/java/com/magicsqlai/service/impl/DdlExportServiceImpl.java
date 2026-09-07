@@ -46,14 +46,20 @@ public class DdlExportServiceImpl implements DdlExportService {
         }
         TableVO table = metadataService.getTableDetail(dataSourceId, databaseName, schemaName, tableName);
         StringBuilder sb = new StringBuilder();
-        generateTableDdl(table, dbType, sb, includeIndexes, includeForeignKeys);
+        generateTableDdl(table, schemaName, dbType, sb, includeIndexes, includeForeignKeys);
         return sb.toString();
     }
 
     @Override
     public String exportObjectDdl(Long dataSourceId, String databaseName, String schemaName, String objectKind, String objectName) throws SQLException {
+        return exportObjectDdl(dataSourceId, databaseName, schemaName, objectKind, objectName, null);
+    }
+
+    @Override
+    public String exportObjectDdl(Long dataSourceId, String databaseName, String schemaName,
+                                  String objectKind, String objectName, String parentTableName) throws SQLException {
         String dbType = resolveDbType(dataSourceId);
-        return generateObjectDdl(dataSourceId, databaseName, schemaName, objectKind, objectName, dbType);
+        return generateObjectDdl(dataSourceId, databaseName, schemaName, objectKind, objectName, parentTableName, dbType);
     }
 
     @Override
@@ -81,7 +87,7 @@ public class DdlExportServiceImpl implements DdlExportService {
                     }
                 }
                 TableVO table = metadataService.getTableDetail(dataSourceId, databaseName, schemaName, tableName);
-                generateTableDdl(table, dbType, sb, includeIndexes, includeForeignKeys);
+                generateTableDdl(table, schemaName, dbType, sb, includeIndexes, includeForeignKeys);
                 sb.append("\n");
             } catch (Exception e) {
                 sb.append("-- ERROR: Failed to generate DDL for table '").append(tableName).append("': ").append(e.getMessage()).append("\n\n");
@@ -161,9 +167,15 @@ public class DdlExportServiceImpl implements DdlExportService {
 
     private void generateTableDdl(TableVO table, String dbType, StringBuilder sb,
                                   boolean includeIndexes, boolean includeForeignKeys) {
+        generateTableDdl(table, null, dbType, sb, includeIndexes, includeForeignKeys);
+    }
+
+    void generateTableDdl(TableVO table, String schemaName, String dbType, StringBuilder sb,
+                          boolean includeIndexes, boolean includeForeignKeys) {
         boolean isMySQL = isMySQLFamily(dbType);
         boolean isPG = isPGFamily(dbType);
         boolean useCommentOn = isPG || supportsCommentOn(dbType);
+        String tableRef = qualifiedPostgresName(schemaName, table.getTableName(), dbType);
 
         sb.append("-- --------------------------------------------------------\n");
         sb.append("-- Table: ").append(table.getTableName()).append("\n");
@@ -172,13 +184,18 @@ public class DdlExportServiceImpl implements DdlExportService {
         }
         sb.append("-- --------------------------------------------------------\n");
 
-        sb.append("CREATE TABLE ").append(q(table.getTableName(), dbType)).append(" (\n");
+        sb.append("CREATE TABLE ").append(tableRef).append(" (\n");
 
         List<TableVO.ColumnVO> columns = table.getColumns();
         List<String> pkColumns = columns.stream()
                 .filter(c -> Boolean.TRUE.equals(c.getPrimaryKey()))
                 .map(TableVO.ColumnVO::getColumnName)
                 .toList();
+        List<TableVO.CheckConstraintVO> checks = isPG && table.getCheckConstraints() != null
+                ? table.getCheckConstraints().stream()
+                .filter(check -> check.getCheckClause() != null && !check.getCheckClause().isBlank())
+                .toList()
+                : List.of();
 
         for (int i = 0; i < columns.size(); i++) {
             TableVO.ColumnVO col = columns.get(i);
@@ -198,7 +215,7 @@ public class DdlExportServiceImpl implements DdlExportService {
                 sb.append(" COMMENT '").append(escapeComment(col.getColumnComment())).append("'");
             }
 
-            if (i < columns.size() - 1 || !pkColumns.isEmpty()) {
+            if (i < columns.size() - 1 || !pkColumns.isEmpty() || !checks.isEmpty()) {
                 sb.append(",");
             }
             sb.append("\n");
@@ -207,7 +224,19 @@ public class DdlExportServiceImpl implements DdlExportService {
         if (!pkColumns.isEmpty()) {
             sb.append("  PRIMARY KEY (");
             sb.append(String.join(", ", pkColumns.stream().map(c -> q(c, dbType)).toList()));
-            sb.append(")\n");
+            sb.append(")");
+            if (!checks.isEmpty()) sb.append(",");
+            sb.append("\n");
+        }
+        for (int i = 0; i < checks.size(); i++) {
+            TableVO.CheckConstraintVO check = checks.get(i);
+            sb.append("  ");
+            if (check.getConstraintName() != null && !check.getConstraintName().isBlank()) {
+                sb.append("CONSTRAINT ").append(q(check.getConstraintName(), dbType)).append(" ");
+            }
+            sb.append("CHECK (").append(check.getCheckClause()).append(")");
+            if (i < checks.size() - 1) sb.append(",");
+            sb.append("\n");
         }
 
         sb.append(")");
@@ -219,12 +248,12 @@ public class DdlExportServiceImpl implements DdlExportService {
 
         if (useCommentOn) {
             if (table.getTableComment() != null && !table.getTableComment().isEmpty()) {
-                sb.append("COMMENT ON TABLE ").append(q(table.getTableName(), dbType))
+                sb.append("COMMENT ON TABLE ").append(tableRef)
                         .append(" IS '").append(escapeComment(table.getTableComment())).append("';\n");
             }
             for (TableVO.ColumnVO col : columns) {
                 if (col.getColumnComment() != null && !col.getColumnComment().isEmpty()) {
-                    sb.append("COMMENT ON COLUMN ").append(q(table.getTableName(), dbType)).append(".").append(q(col.getColumnName(), dbType))
+                    sb.append("COMMENT ON COLUMN ").append(tableRef).append(".").append(q(col.getColumnName(), dbType))
                             .append(" IS '").append(escapeComment(col.getColumnComment())).append("';\n");
                 }
             }
@@ -236,8 +265,14 @@ public class DdlExportServiceImpl implements DdlExportService {
 
         if (includeIndexes && table.getIndices() != null) {
             for (TableVO.IndexVO idx : table.getIndices()) {
-                if (Boolean.TRUE.equals(idx.getPrimaryKey())
+                if (idx.getIndexName() == null || Boolean.TRUE.equals(idx.getPrimaryKey())
                         || idx.getIndexName().equalsIgnoreCase("PRIMARY")) continue;
+                if (isPG) {
+                    String indexDdl = postgresIndexDdl(idx, schemaName, table.getTableName(), dbType);
+                    if (indexDdl != null) sb.append(indexDdl);
+                    continue;
+                }
+                if (idx.getColumnNames() == null || idx.getColumnNames().isEmpty()) continue;
                 String uniqueStr = Boolean.TRUE.equals(idx.getUnique()) ? "UNIQUE " : "";
                 String colList = String.join(", ", idx.getColumnNames().stream().map(c -> q(c, dbType)).toList());
                 sb.append("CREATE ").append(uniqueStr).append("INDEX ").append(q(idx.getIndexName(), dbType))
@@ -252,16 +287,77 @@ public class DdlExportServiceImpl implements DdlExportService {
                 String constraint = fk.getConstraintName() != null && !fk.getConstraintName().isEmpty()
                         ? "CONSTRAINT " + q(fk.getConstraintName(), dbType) + " "
                         : "";
-                sb.append("ALTER TABLE ").append(q(table.getTableName(), dbType))
+                String referencedSchema = fk.getReferencedSchemaName() != null
+                        && !fk.getReferencedSchemaName().isBlank()
+                        ? fk.getReferencedSchemaName() : schemaName;
+                String referencedTable = qualifiedPostgresName(
+                        referencedSchema, fk.getReferencedTableName(), dbType);
+                sb.append("ALTER TABLE ").append(tableRef)
                         .append(" ADD ").append(constraint)
                         .append("FOREIGN KEY (").append(q(fk.getColumnName(), dbType)).append(")")
-                        .append(" REFERENCES ").append(q(fk.getReferencedTableName(), dbType))
+                        .append(" REFERENCES ").append(referencedTable)
                         .append(" (").append(q(fk.getReferencedColumnName(), dbType)).append(")");
                 appendFkActions(sb, dbType, fk.getUpdateRule(), fk.getDeleteRule());
                 sb.append(";\n");
             }
             sb.append("\n");
         }
+    }
+
+    String postgresIndexDdl(TableVO.IndexVO index, String schemaName, String tableName, String dbType) {
+        // PostgreSQL requires an unqualified index name; the index inherits its table's schema.
+        String indexRef = q(index.getIndexName(), dbType);
+        String tableRef = qualifiedPostgresName(schemaName, tableName, dbType);
+        String raw = index.getRawDefinition();
+        if (raw != null && !raw.isBlank()) {
+            int usingOffset = findSqlKeywordOutsideQuotes(raw, " USING ");
+            if (usingOffset >= 0) {
+                String prefix = raw.substring(0, usingOffset).toUpperCase(Locale.ROOT);
+                String only = prefix.contains(" ON ONLY ") ? "ONLY " : "";
+                String unique = Boolean.TRUE.equals(index.getUnique()) ? "UNIQUE " : "";
+                return ensureTerminated("CREATE " + unique + "INDEX " + indexRef + " ON "
+                        + only + tableRef + raw.substring(usingOffset));
+            }
+        }
+
+        String keys;
+        if (index.getExpression() != null && !index.getExpression().isBlank()) {
+            keys = index.getExpression();
+        } else if (index.getColumnNames() != null && !index.getColumnNames().isEmpty()) {
+            keys = String.join(", ", index.getColumnNames().stream().map(c -> q(c, dbType)).toList());
+        } else {
+            return null;
+        }
+        String unique = Boolean.TRUE.equals(index.getUnique()) ? "UNIQUE " : "";
+        String predicate = index.getPredicate() != null && !index.getPredicate().isBlank()
+                ? " WHERE " + index.getPredicate() : "";
+        return "CREATE " + unique + "INDEX " + indexRef + " ON " + tableRef
+                + " (" + keys + ")" + predicate + ";\n";
+    }
+
+    int findSqlKeywordOutsideQuotes(String sql, String keyword) {
+        boolean quoted = false;
+        for (int i = 0; i <= sql.length() - keyword.length(); i++) {
+            char current = sql.charAt(i);
+            if (current == '"') {
+                if (quoted && i + 1 < sql.length() && sql.charAt(i + 1) == '"') {
+                    i++;
+                    continue;
+                }
+                quoted = !quoted;
+            }
+            if (!quoted && sql.regionMatches(true, i, keyword, 0, keyword.length())) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private String qualifiedPostgresName(String schemaName, String objectName, String dbType) {
+        if (!isPGFamily(dbType) || schemaName == null || schemaName.isBlank()) {
+            return q(objectName, dbType);
+        }
+        return q(schemaName, dbType) + "." + q(objectName, dbType);
     }
 
     /**
@@ -290,6 +386,11 @@ public class DdlExportServiceImpl implements DdlExportService {
 
     private String generateObjectDdl(Long dataSourceId, String databaseName, String schemaName,
                                      String objectKind, String objectName, String dbType) {
+        return generateObjectDdl(dataSourceId, databaseName, schemaName, objectKind, objectName, null, dbType);
+    }
+
+    private String generateObjectDdl(Long dataSourceId, String databaseName, String schemaName,
+                                     String objectKind, String objectName, String parentTableName, String dbType) {
         if (isNoSqlDdlType(dbType)) {
             return "-- " + dbType + " does not expose SQL object DDL export\n";
         }
@@ -300,7 +401,10 @@ public class DdlExportServiceImpl implements DdlExportService {
                     ? genericGetObjectDdl(jdbc, databaseName, schemaName, objectKind, objectName, dbType)
                     : ddl;
         } else if (isPGFamily(dbType)) {
-            String ddl = pgGetObjectDdl(jdbc, databaseName, schemaName, objectKind, objectName);
+            String ddl = pgGetObjectDdl(jdbc, databaseName, schemaName, objectKind, objectName, parentTableName);
+            if ("trigger".equalsIgnoreCase(objectKind)) {
+                return ddl;
+            }
             return isFailureComment(ddl)
                     ? genericGetObjectDdl(jdbc, databaseName, schemaName, objectKind, objectName, dbType)
                     : ddl;
@@ -358,12 +462,42 @@ public class DdlExportServiceImpl implements DdlExportService {
     }
 
     private String pgGetObjectDdl(JdbcTemplate jdbc, String databaseName, String schemaName, String objectKind, String objectName) {
+        return pgGetObjectDdl(jdbc, databaseName, schemaName, objectKind, objectName, null);
+    }
+
+    private String pgGetObjectDdl(JdbcTemplate jdbc, String databaseName, String schemaName,
+                                  String objectKind, String objectName, String parentTableName) {
         try {
+            if ("trigger".equalsIgnoreCase(objectKind)) {
+                return pgGetTriggerDdl(jdbc, schemaName, objectName, parentTableName);
+            }
+            if ("view".equalsIgnoreCase(objectKind)) {
+                String effectiveSchema = schemaName;
+                if (effectiveSchema == null || effectiveSchema.isBlank()) {
+                    effectiveSchema = jdbc.queryForObject("SELECT current_schema()", String.class);
+                }
+                String sql = "SELECT n.nspname AS schema_name, " +
+                        "pg_catalog.pg_get_viewdef(c.oid, cfg.configured_path IS NOT NULL) AS definition " +
+                        "FROM pg_catalog.pg_class c " +
+                        "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace " +
+                        "CROSS JOIN LATERAL (" +
+                        "SELECT pg_catalog.set_config('search_path', '', true) AS configured_path" +
+                        ") cfg " +
+                        "WHERE c.relname = ? AND n.nspname = ? AND c.relkind = 'v'";
+                Map<String, Object> row = jdbc.queryForMap(sql, objectName, effectiveSchema);
+                Object definition = row.get("definition");
+                if (definition == null || definition.toString().isBlank()) {
+                    return "-- DDL not found\n";
+                }
+                Object catalogSchema = row.get("schema_name");
+                String actualSchema = catalogSchema == null ? effectiveSchema : catalogSchema.toString();
+                return postgresViewDdl(actualSchema, objectName, definition.toString());
+            }
+
             String escaped = objectName.replace("'", "''");
-            // 指定了 schema 就用它,否则退回 current_schema();否则非默认 schema 会导出错对象
+            // Keep the existing routine lookup unchanged: RoutineSourceService depends on this path.
             String nsExpr = pgSchemaExpr(schemaName);
-            String sql = switch (objectKind.toLowerCase()) {
-                case "view" -> "SELECT pg_get_viewdef(c.oid, true) FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE c.relname = '" + escaped + "' AND n.nspname = " + nsExpr;
+            String sql = switch (objectKind.toLowerCase(Locale.ROOT)) {
                 case "function", "procedure" -> "SELECT pg_get_functiondef(p.oid) FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace WHERE p.proname = '" + escaped + "' AND n.nspname = " + nsExpr;
                 default -> throw new BusinessException("不支持的 PostgreSQL 对象类型: " + objectKind);
             };
@@ -374,6 +508,53 @@ public class DdlExportServiceImpl implements DdlExportService {
         } catch (Exception e) {
             return "-- Failed to get DDL: " + e.getMessage() + "\n";
         }
+    }
+
+    private String pgGetTriggerDdl(JdbcTemplate jdbc, String schemaName, String triggerName,
+                                   String parentTableName) {
+        StringBuilder sql = new StringBuilder("SELECT t.tgname AS trigger_name, c.relname AS table_name, " +
+                "p.proname AS function_name, pg_get_functiondef(p.oid) AS function_ddl, " +
+                "pg_get_triggerdef(t.oid, true) AS trigger_ddl " +
+                "FROM pg_catalog.pg_trigger t " +
+                "JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid " +
+                "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace " +
+                "JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid " +
+                "WHERE NOT t.tgisinternal AND n.nspname = ");
+        List<Object> args = new java.util.ArrayList<>();
+        if (schemaName == null || schemaName.isBlank()) {
+            sql.append("current_schema()");
+        } else {
+            sql.append('?');
+            args.add(schemaName);
+        }
+        sql.append(" AND t.tgname = ?");
+        args.add(triggerName);
+        if (parentTableName != null && !parentTableName.isBlank()) {
+            sql.append(" AND c.relname = ?");
+            args.add(parentTableName);
+        }
+        sql.append(" ORDER BY c.relname, t.tgname");
+
+        List<Map<String, Object>> rows = jdbc.queryForList(sql.toString(), args.toArray());
+        if (rows.isEmpty()) {
+            return "-- DDL not found\n";
+        }
+        if ((parentTableName == null || parentTableName.isBlank()) && rows.size() > 1) {
+            String tables = String.join(", ", rows.stream()
+                    .map(row -> valueAsString(row.get("table_name")))
+                    .filter(java.util.Objects::nonNull)
+                    .toList());
+            throw new BusinessException("PostgreSQL trigger 名称存在歧义，请指定 parentTableName: " +
+                    triggerName + " (tables: " + tables + ")");
+        }
+        StringBuilder ddl = new StringBuilder();
+        appendPostgresTriggerRows(rows, ddl);
+        return ddl.toString();
+    }
+
+    String postgresViewDdl(String schemaName, String objectName, String definition) {
+        return "CREATE OR REPLACE VIEW " + qualifiedPostgresName(schemaName, objectName, "POSTGRESQL") +
+                " AS\n" + ensureTerminated(definition);
     }
 
     private String oracleGetObjectDdl(JdbcTemplate jdbc, String databaseName, String schemaName,
@@ -695,6 +876,13 @@ public class DdlExportServiceImpl implements DdlExportService {
     private void appendProceduresDdl(Long dataSourceId, String databaseName, String schemaName, String dbType, StringBuilder sb) {
         try {
             JdbcTemplate jdbc = getJdbcTemplate(dataSourceId);
+            if (isPGFamily(dbType)) {
+                for (String functionName : metadataService.getFunctions(dataSourceId, databaseName, schemaName)) {
+                    sb.append("-- Function: ").append(functionName).append("\n");
+                    sb.append(generateObjectDdl(dataSourceId, databaseName, schemaName, "function", functionName, dbType));
+                    sb.append("\n");
+                }
+            }
             List<String> procs;
             if (isMySQLFamily(dbType)) {
                 procs = jdbc.queryForList(
@@ -799,6 +987,10 @@ public class DdlExportServiceImpl implements DdlExportService {
             rows = jdbc.queryForList(select + schemaFilter);
         }
 
+        appendPostgresTriggerRows(rows, sb);
+    }
+
+    private void appendPostgresTriggerRows(List<Map<String, Object>> rows, StringBuilder sb) {
         Set<String> emittedFunctions = new LinkedHashSet<>();
         for (Map<String, Object> row : rows) {
             String functionDdl = valueAsString(row.get("function_ddl"));

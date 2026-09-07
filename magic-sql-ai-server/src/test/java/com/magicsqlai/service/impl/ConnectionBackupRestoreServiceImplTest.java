@@ -225,6 +225,37 @@ class ConnectionBackupRestoreServiceImplTest {
     }
 
     @Test
+    void shouldCanonicalizeLegacyMongoBackupsAndRemoveJdbcBinding() {
+        String[] aliases = {"MONGODB", "MongoDB", "MongoDB Native"};
+        for (int index = 0; index < aliases.length; index++) {
+            long sourceId = 9100L + index;
+            String dsName = "ut-restore-mongo-" + index + "-" + System.nanoTime();
+            String entry = "{\"sourceId\":" + sourceId + ",\"name\":\"" + dsName
+                    + "\",\"dbType\":\"" + aliases[index] + "\",\"host\":\"mongo-host\","
+                    + "\"port\":27017,\"databaseName\":\"admin\",\"username\":\"mongo-user\","
+                    + "\"password\":\"mongo-password\",\"properties\":\"{\\\"authDatabase\\\":\\\"admin\\\"}\","
+                    + "\"url\":\"jdbc:mongodb://legacy\",\"driverClass\":\"com.mongodb.jdbc.MongoDriver\","
+                    + "\"driverKey\":\"mongodb\"}";
+            when(backupCrypto.decryptBackup(any(byte[].class), any(char[].class)))
+                    .thenReturn(payload(null, entry, null));
+
+            RestoreResult result = restoreService.restore(FILE_BYTES, PASSPHRASE, "SKIP");
+
+            DataSource restored = dataSourceMapper.selectById(result.getDataSourceIdMap().get(sourceId));
+            assertEquals("MONGODB_NATIVE", restored.getDbType());
+            assertEquals("mongo-host", restored.getHost());
+            assertEquals(27017, restored.getPort());
+            assertEquals("admin", restored.getDatabaseName());
+            assertEquals("mongo-user", restored.getUsername());
+            assertEquals("mongo-password", passwordCrypto.decryptIfPresent(restored.getPassword()));
+            assertEquals("{\"authDatabase\":\"admin\"}", restored.getProperties());
+            assertEquals("", restored.getUrl());
+            assertEquals("", restored.getDriverClass());
+            assertNull(restored.getDriverKey());
+        }
+    }
+
+    @Test
     void shouldClearReservedH2BindingWhileRestoringLegacyBackup() {
         long suffix = System.nanoTime();
         String dsName = "ut-restore-h2-" + suffix;

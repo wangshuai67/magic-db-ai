@@ -113,6 +113,19 @@ class NativeDataSourceResolverTest {
         assertThrows(BusinessException.class, () -> resolver.resolveSaved(10L, DbTypeEnum.KAFKA));
     }
 
+    @Test
+    void acceptsEveryPersistedMongoAliasForNativeResolution() {
+        String[] aliases = {"MONGODB", "MongoDB", "MongoDB Native", "MONGODB_NATIVE"};
+        for (int index = 0; index < aliases.length; index++) {
+            long id = 20L + index;
+            when(mapper.selectById(id)).thenReturn(stored(id, aliases[index]));
+
+            DataSource resolved = resolver.resolveSaved(id, DbTypeEnum.MONGODB_NATIVE);
+
+            assertEquals(aliases[index], resolved.getDbType());
+        }
+    }
+
     private DataSource stored(Long id, String dbType) {
         DataSource dataSource = new DataSource();
         dataSource.setId(id);

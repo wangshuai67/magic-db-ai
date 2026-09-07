@@ -7,7 +7,9 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 
+import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.hasItem;
+import static org.hamcrest.Matchers.hasSize;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -25,6 +27,7 @@ class DatabaseTypeControllerTest {
         mockMvc.perform(get("/api/db-types"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data", hasSize(98)))
                 .andExpect(jsonPath("$.data[*].name", hasItem("MYSQL")))
                 .andExpect(jsonPath("$.data[*].name", hasItem("POSTGRESQL")))
                 .andExpect(jsonPath("$.data[*].name", hasItem("ORACLE")))
@@ -42,6 +45,9 @@ class DatabaseTypeControllerTest {
                 .andExpect(jsonPath("$.data[*].name", hasItem("QUESTDB")))
                 .andExpect(jsonPath("$.data[*].name", hasItem("MANTICORE")))
                 .andExpect(jsonPath("$.data[*].name", hasItem("TRINO")))
-                .andExpect(jsonPath("$.data[*].name", hasItem("SPARK")));
+                .andExpect(jsonPath("$.data[*].name", hasItem("SPARK")))
+                .andExpect(jsonPath("$.data[*].name", org.hamcrest.Matchers.not(hasItem("MONGODB"))))
+                .andExpect(jsonPath("$.data[?(@.name == 'MONGODB_NATIVE')].displayName", contains("MongoDB")))
+                .andExpect(jsonPath("$.data[?(@.name == 'MONGODB_NATIVE')].driverClass", contains("")));
     }
 }

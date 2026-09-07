@@ -6,6 +6,7 @@ import {
   apiCreateDataSource,
   apiDeleteDataSource,
   apiEvictMetadataCache,
+  apiGetDataSourceList,
   apiGetTableDetail,
   apiGetSqlSafety,
   apiUpdateSqlSafety,
@@ -75,6 +76,7 @@ type DictionaryFixture = {
   connectionName: string
   databaseName: string
   schemaName?: string
+  mysqlPrefix?: string
   customerTable: string
   orderTable: string
   customerIndex: string
@@ -88,11 +90,27 @@ type DictionaryFixture = {
 
 const TABLE_FOLDER = /^表(?:\s*\(\d[\d,]*\))?$/
 const SPECIAL_COMMENT = '客户|备注 <&> 中文'
+const MYSQL_TEST_DATABASE = 'testdata'
+const MYSQL_OWNED_NAME = /^mdb_e2e_[a-z0-9_]+$/
 
 function requireDatabase(dbType: SupportedDbType): DatabaseConfig {
   const database = getDatabaseByType(dbType)
   if (!database) throw new Error(`未配置真实 ${dbType} 数据库`)
+  if (dbType === 'MySQL' && database.databaseName !== MYSQL_TEST_DATABASE) {
+    throw new Error(`MySQL 数据字典真实测试只允许写入 ${MYSQL_TEST_DATABASE}，实际配置为 ${database.databaseName}`)
+  }
   return database
+}
+
+function quoteOwnedMysqlIdentifier(prefix: string, name: string): string {
+  if (!name.startsWith(`${prefix}_`) || !MYSQL_OWNED_NAME.test(name)) {
+    throw new Error(`拒绝操作非本轮 MySQL 数据字典对象：${name}`)
+  }
+  return `\`${name}\``
+}
+
+function sqlLiteral(value: string): string {
+  return `'${value.replace(/'/g, "''")}'`
 }
 
 /**
@@ -137,14 +155,15 @@ async function createFixture(request: APIRequestContext, dbType: SupportedDbType
   const config = requireDatabase(dbType)
   const runId = createRunId()
   const suffix = runId.replace(/[^a-zA-Z0-9]/g, '').slice(-9).toLowerCase()
+  const mysqlPrefix = `mdb_e2e_${runId.toLowerCase()}`
   const connectionName = `E2E-Dict-${dbType}-${runId}`
   const up = (name: string) => (dbType === 'Oracle' ? name.toUpperCase() : name)
-  const customerTable = up(`dict_customer_${suffix}`)
-  const orderTable = up(`dict_order_${suffix}`)
-  const customerIndex = up(`idx_dict_customer_${suffix}`)
-  const customerUniqueIndex = up(`ux_dict_customer_${suffix}`)
-  const orderIndex = up(`idx_dict_order_${suffix}`)
-  const foreignKeyName = up(`fk_dict_order_${suffix}`)
+  const customerTable = up(dbType === 'MySQL' ? `${mysqlPrefix}_dict_customer` : `dict_customer_${suffix}`)
+  const orderTable = up(dbType === 'MySQL' ? `${mysqlPrefix}_dict_order` : `dict_order_${suffix}`)
+  const customerIndex = up(dbType === 'MySQL' ? `${mysqlPrefix}_idx_customer_name` : `idx_dict_customer_${suffix}`)
+  const customerUniqueIndex = up(dbType === 'MySQL' ? `${mysqlPrefix}_ux_customer_code` : `ux_dict_customer_${suffix}`)
+  const orderIndex = up(dbType === 'MySQL' ? `${mysqlPrefix}_idx_order_customer` : `idx_dict_order_${suffix}`)
+  const foreignKeyName = up(dbType === 'MySQL' ? `${mysqlPrefix}_fk_order_customer` : `fk_dict_order_${suffix}`)
   // PG/SQLServer 是 CATALOG_THEN_SCHEMA，建独立 schema 隔离；
   // Oracle 是 SCHEMA_ONLY，库节点本身就是 schema，不再另建一层。
   const schemaName = dbType === 'PostgreSQL' || dbType === 'SQLServer'
@@ -164,6 +183,7 @@ async function createFixture(request: APIRequestContext, dbType: SupportedDbType
     connectionName,
     databaseName,
     schemaName,
+    mysqlPrefix: dbType === 'MySQL' ? mysqlPrefix : undefined,
     customerTable,
     orderTable,
     customerIndex,
@@ -206,25 +226,31 @@ async function createFixture(request: APIRequestContext, dbType: SupportedDbType
     await db.execute(`COMMENT ON TABLE "${schemaName}"."${orderTable}" IS '订单表 中文'`)
     await db.execute(`COMMENT ON COLUMN "${schemaName}"."${orderTable}".amount IS '金额(精度 12,3)'`)
   } else if (dbType === 'MySQL') {
-    await db.execute(`CREATE TABLE \`${customerTable}\` (
+    const customer = quoteOwnedMysqlIdentifier(mysqlPrefix, customerTable)
+    const order = quoteOwnedMysqlIdentifier(mysqlPrefix, orderTable)
+    const customerNameIndex = quoteOwnedMysqlIdentifier(mysqlPrefix, customerIndex)
+    const customerCodeIndex = quoteOwnedMysqlIdentifier(mysqlPrefix, customerUniqueIndex)
+    const orderCustomerIndex = quoteOwnedMysqlIdentifier(mysqlPrefix, orderIndex)
+    const orderCustomerForeignKey = quoteOwnedMysqlIdentifier(mysqlPrefix, foreignKeyName)
+    await db.execute(`CREATE TABLE ${customer} (
       id BIGINT NOT NULL COMMENT '主键',
       code VARCHAR(40) NOT NULL COMMENT '编码',
       display_name VARCHAR(80) NOT NULL COMMENT '姓名|<&>',
       optional_note VARCHAR(120) NULL DEFAULT '默认<&>' COMMENT '可空说明',
       credit_limit DECIMAL(12,3) NOT NULL DEFAULT 0 COMMENT '额度',
       PRIMARY KEY (id),
-      UNIQUE KEY \`${customerUniqueIndex}\` (code),
-      KEY \`${customerIndex}\` (display_name)
+      UNIQUE KEY ${customerCodeIndex} (code),
+      KEY ${customerNameIndex} (display_name)
     ) COMMENT='${SPECIAL_COMMENT}'`)
-    await db.execute(`CREATE TABLE \`${orderTable}\` (
+    await db.execute(`CREATE TABLE ${order} (
       id BIGINT NOT NULL,
       customer_id BIGINT NOT NULL,
       external_ref VARCHAR(48) NULL,
       amount DECIMAL(12,3) NOT NULL DEFAULT 0 COMMENT '金额(精度 12,3)',
       status VARCHAR(20) NOT NULL DEFAULT 'NEW',
       PRIMARY KEY (id),
-      KEY \`${orderIndex}\` (customer_id),
-      CONSTRAINT \`${foreignKeyName}\` FOREIGN KEY (customer_id) REFERENCES \`${customerTable}\` (id)
+      KEY ${orderCustomerIndex} (customer_id),
+      CONSTRAINT ${orderCustomerForeignKey} FOREIGN KEY (customer_id) REFERENCES ${customer} (id)
     ) COMMENT='订单表 中文'`)
   } else if (dbType === 'Oracle') {
     // Oracle 的库节点就是 schema，直接建在 MAGIC_TEST 下；标识符走默认大写。
@@ -314,6 +340,39 @@ async function createFixture(request: APIRequestContext, dbType: SupportedDbType
   }
 }
 
+async function assertMysqlDictionaryObjectsAbsent(
+  request: APIRequestContext,
+  fixture: DictionaryFixture,
+): Promise<void> {
+  const prefix = fixture.mysqlPrefix
+  if (!prefix || fixture.databaseName !== MYSQL_TEST_DATABASE) {
+    throw new Error(`拒绝在非 ${MYSQL_TEST_DATABASE} MySQL 上核验数据字典清理`)
+  }
+  const tables = [fixture.customerTable, fixture.orderTable]
+  const indexes = [fixture.customerIndex, fixture.customerUniqueIndex, fixture.orderIndex]
+  const constraints = [fixture.foreignKeyName]
+  for (const name of [...tables, ...indexes, ...constraints]) quoteOwnedMysqlIdentifier(prefix, name)
+
+  const residualCount = Number(await fixture.db.scalar(
+    `SELECT (`
+    + `SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = ${sqlLiteral(fixture.databaseName)}`
+    + ` AND table_name IN (${tables.map(sqlLiteral).join(', ')})`
+    + `) + (`
+    + `SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema = ${sqlLiteral(fixture.databaseName)}`
+    + ` AND index_name IN (${indexes.map(sqlLiteral).join(', ')})`
+    + `) + (`
+    + `SELECT COUNT(*) FROM information_schema.table_constraints WHERE constraint_schema = ${sqlLiteral(fixture.databaseName)}`
+    + ` AND constraint_name IN (${constraints.map(sqlLiteral).join(', ')})`
+    + `) AS residual_count`,
+  ))
+  if (residualCount !== 0) throw new Error(`information_schema 仍有 ${residualCount} 个本轮数据字典对象`)
+
+  await apiEvictMetadataCache(request, fixture.dataSourceId)
+  const remaining = (await fixture.db.tables()).map(String)
+  const leaked = tables.filter(name => remaining.includes(name))
+  if (leaked.length) throw new Error(`metadata 仍返回本轮数据字典表: ${leaked.join(', ')}`)
+}
+
 async function cleanupFixture(request: APIRequestContext, fixture: DictionaryFixture | undefined): Promise<string[]> {
   if (!fixture) return []
   const failures: string[] = []
@@ -379,15 +438,21 @@ async function cleanupFixture(request: APIRequestContext, fixture: DictionaryFix
         ))
         if (count !== 0) throw new Error(`tables still exist in ${fixture.databaseName}`)
       })
+    } else if (fixture.dbType === 'MySQL') {
+      const prefix = fixture.mysqlPrefix
+      if (!prefix) {
+        failures.push('drop MySQL dictionary tables: missing owned object prefix')
+      } else {
+        for (const table of [fixture.customerTable, fixture.orderTable].reverse()) {
+          await attempt(`drop MySQL dictionary table ${table}`, () => fixture.db.execute(
+            `DROP TABLE IF EXISTS ${quoteOwnedMysqlIdentifier(prefix, table)}`,
+          ))
+        }
+      }
+      await attempt('verify MySQL dictionary cleanup', () => assertMysqlDictionaryObjectsAbsent(request, fixture))
     } else {
-      await attempt('drop order table', async () => {
-        const quoted = fixture.dbType === 'MySQL' ? `\`${fixture.orderTable}\`` : `"${fixture.orderTable}"`
-        await fixture.db.execute(`DROP TABLE IF EXISTS ${quoted}`)
-      })
-      await attempt('drop customer table', async () => {
-        const quoted = fixture.dbType === 'MySQL' ? `\`${fixture.customerTable}\`` : `"${fixture.customerTable}"`
-        await fixture.db.execute(`DROP TABLE IF EXISTS ${quoted}`)
-      })
+      await attempt('drop order table', () => fixture.db.execute(`DROP TABLE IF EXISTS "${fixture.orderTable}"`))
+      await attempt('drop customer table', () => fixture.db.execute(`DROP TABLE IF EXISTS "${fixture.customerTable}"`))
       await attempt('verify table cleanup', async () => {
         await apiEvictMetadataCache(request, fixture.dataSourceId)
         const remaining = (await fixture.db.tables()).map(String)
@@ -403,6 +468,12 @@ async function cleanupFixture(request: APIRequestContext, fixture: DictionaryFix
 
   await attempt('evict metadata', () => apiEvictMetadataCache(request, fixture.dataSourceId))
   await attempt('delete data source', () => apiDeleteDataSource(request, fixture.dataSourceId))
+  if (fixture.dbType === 'MySQL') {
+    await attempt('verify MySQL data source cleanup', async () => {
+      const leaked = (await apiGetDataSourceList(request)).find(dataSource => dataSource.id === fixture.dataSourceId)
+      if (leaked) throw new Error(`data source still exists: ${fixture.dataSourceId}/${fixture.connectionName}`)
+    })
+  }
   await attempt('remove test directory', () => fs.rm(fixture.dataDir, { recursive: true, force: true }))
   return failures
 }
@@ -433,6 +504,57 @@ function treeTargets(fixture: DictionaryFixture) {
   return { connection, database, schema, scope: schema ?? database, folder, customer }
 }
 
+async function loadDictionaryTableFromTree(
+  page: Page,
+  targets: ReturnType<typeof treeTargets>,
+): Promise<void> {
+  const tableNode = treeNode(page, targets.customer)
+  const loadMoreTarget: ObjectTreeNodeTarget = {
+    ...targets.customer,
+    type: 'loadMore',
+    name: /^加载更多/,
+  }
+  const tablesFolder = treeNode(page, targets.folder)
+  const loadedTableRows = tablesFolder.locator(
+    ':scope > .el-tree-node__children > .el-tree-node > .el-tree-node__content > .tree-row[data-node-kind="table"]',
+  )
+
+  for (let batch = 0; batch < 100; batch += 1) {
+    const targetAlreadyLoaded = (await tableNode.count()) > 0
+    const loadMoreNode = treeNode(page, loadMoreTarget)
+    const hasLoadMore = (await loadMoreNode.count()) > 0
+    if (targetAlreadyLoaded && (batch > 0 || !hasLoadMore)) {
+      const row = tableNode.locator(':scope > .el-tree-node__content > .tree-row[data-node-kind="table"]').first()
+      await row.scrollIntoViewIfNeeded()
+      await expect(row, `对象树未显示本轮数据字典表 ${String(targets.customer.name)}`).toBeVisible({ timeout: 10_000 })
+      return
+    }
+
+    if (!hasLoadMore) {
+      await expect(tableNode.or(loadMoreNode), `等待对象树分页节点以定位 ${String(targets.customer.name)}`)
+        .toBeVisible({ timeout: 10_000 })
+      continue
+    }
+
+    const loadMoreRow = loadMoreNode
+      .locator(':scope > .el-tree-node__content > .tree-row[data-node-kind="loadMore"]')
+      .first()
+    const previousTableCount = await loadedTableRows.count()
+    await loadMoreRow.scrollIntoViewIfNeeded()
+    await expect(loadMoreRow).toBeVisible({ timeout: 10_000 })
+    await loadMoreRow.click()
+    await expect.poll(async () => {
+      if (!targetAlreadyLoaded && (await tableNode.count()) > 0) return true
+      return await loadedTableRows.count() > previousTableCount
+    }, {
+      timeout: 10_000,
+      message: `点击加载更多后对象树未推进: ${String(targets.customer.name)}`,
+    }).toBe(true)
+  }
+
+  throw new Error(`对象树加载 100 批后仍未找到本轮数据字典表 ${String(targets.customer.name)}`)
+}
+
 async function openWorkspace(page: Page, fixture: DictionaryFixture): Promise<ReturnType<typeof treeTargets>> {
   await page.addInitScript(() => {
     sessionStorage.setItem('session.localUnlocked', '1')
@@ -447,13 +569,8 @@ async function openWorkspace(page: Page, fixture: DictionaryFixture): Promise<Re
   await expandTreeNode(page, targets.database)
   if (targets.schema) await expandTreeNode(page, targets.schema)
   await expandTreeNode(page, targets.folder)
-  const treeSearch = page.locator('.left-panel input').first()
-  await expect(treeSearch).toBeVisible()
-  await treeSearch.fill(fixture.customerTable)
-  await expect(treeNode(page, targets.customer)).toBeVisible({ timeout: 20_000 })
-  await treeSearch.clear()
+  await loadDictionaryTableFromTree(page, targets)
   await expect(treeNode(page, targets.scope)).toBeVisible({ timeout: 20_000 })
-  await expect(treeNode(page, targets.customer)).toBeVisible({ timeout: 20_000 })
   return targets
 }
 
@@ -463,7 +580,7 @@ async function ensureTreeTargetsExpanded(page: Page, targets: ReturnType<typeof 
   if (targets.schema) await expandTreeNode(page, targets.schema)
   if (includeTable) {
     await expandTreeNode(page, targets.folder)
-    await expect(treeNode(page, targets.customer)).toBeVisible({ timeout: 20_000 })
+    await loadDictionaryTableFromTree(page, targets)
   }
 }
 

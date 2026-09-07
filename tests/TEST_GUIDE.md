@@ -2,6 +2,21 @@
 
 ## 前置条件
 
+### 0. 安装自动化测试依赖
+
+根 Python 测试只需要 `requirements-test.txt` 声明的第三方依赖；前端测试还需要 Chromium：
+
+```powershell
+python -m pip install -r requirements-test.txt
+cd magic-sql-ai-client
+npm ci
+npx playwright install chromium
+cd ..
+```
+
+Playwright 分三类：hermetic mock 全部后端 API，是默认 PR/CI Chromium 门禁；real 使用真实后端、
+数据库和本地认证；visual 使用平台相关截图基线，不属于默认门禁。
+
 ### 1. 后端服务配置
 
 **添加数据库驱动**（已完成）:
@@ -10,10 +25,10 @@
 
 **配置 DeepSeek AI**:
 
-使用启动脚本（推荐）:
+配置环境变量后使用仓库启动脚本（推荐）：
 ```powershell
-# Windows PowerShell
-.\start-backend-with-ai.ps1
+# Windows PowerShell（从仓库根目录运行）
+.\scripts\start-backend.ps1
 ```
 
 或手动设置环境变量:
@@ -49,14 +64,15 @@ npm run dev
 应用首次启动会要求设置本地管理员账号与密码；若已设置过密码，进入界面时需要输入密码。
 
 - **Python API 测试**（`tests/*.py`）直接调用后端接口，**不需要**输入界面密码。
-- **前端 E2E 测试**（`magic-sql-ai-client/e2e`）需要先完成本地认证。运行前请设置环境变量：
+- **hermetic E2E** mock 后端 API，**不需要**本地认证。
+- **real E2E** 需要先完成本地认证。运行前请设置环境变量：
 
 ```powershell
 # Windows PowerShell
 $env:MAGIC_LOCAL_PASSWORD = "1234"
 ```
 
-如果本地账号尚未初始化，该密码会作为初始密码写入；如果已经初始化且设置了密码，则会用该密码登录。
+如果本地账号尚未初始化，该密码会作为初始密码写入；如果已经初始化且设置了密码，则 real E2E 会用该密码登录。
 
 ### 5. Python 真实数据库私有配置
 
@@ -91,11 +107,23 @@ MAGIC_TEST_KAFKA_BOOTSTRAP_SERVERS=kafka.example.internal:9092
 
 ### 一键入口（推荐）
 
+默认使用 hermetic Chromium UI；real 才依赖真实后端、数据库和认证，只有显式 skip 记为 `SKIPPED`：
+
 ```powershell
-.\scripts\test-all.ps1
+.\scripts\test-all.ps1 -E2EMode Hermetic
+.\scripts\test-all.ps1 -E2EMode Real -E2EProject chromium
+.\scripts\test-all.ps1 -E2EMode Skip
 ```
 
-该脚本会依次运行后端 Maven 单元测试、前端 Vitest、启动后端并执行 Python API 回归，结果写入 `test-results.log`。
+```bash
+./scripts/test-all.sh --e2e-mode hermetic
+./scripts/test-all.sh --e2e-mode real --e2e-project chromium
+./scripts/test-all.sh --e2e-mode skip
+```
+
+统一入口运行后端 Maven、前端 typecheck/Vitest、按环境可用性执行的 Python API 回归，以及
+Playwright UI，并把汇总写入 `test-results.log`。普通失败不会阻止仍可独立运行的后续步骤。
+单独执行默认 UI 门禁可运行 `cd magic-sql-ai-client && npm run test:e2e:ci`。
 
 ### 步骤 1: 导入测试数据库
 
@@ -132,9 +160,9 @@ python -m tests.test_full_with_ai
 python -m tests.run_all
 ```
 
-**测试覆盖**以 `tests/run_all.py` 的 `MODULES` 列表为准，当前包含 55 个 Python API 回归模块，并会自动生成 `tests/bugs/bug_report_YYYY-MM-DD_HHMMSS.md`。
+**测试覆盖**以 `tests/run_all.py` 的 `MODULES` 列表为准，不维护容易失真的固定模块数；执行后会自动生成 `tests/bugs/bug_report_YYYY-MM-DD_HHMMSS.md`。
 
-历史文档中的“74 项测试 / 70+ 通过”是 2026-04 的旧统计，不再作为当前验收口径。
+历史文档中的固定测试项数和通过数只代表当时快照，不作为当前验收口径。
 
 ---
 
@@ -162,10 +190,10 @@ python -m tests.03_metadata.test_tables
 
 ```bash
 # 1. AI 提供商
-python -m tests.04_ai.test_ai_providers
+python -m tests.04_ai.test_providers
 
 # 2. NL2SQL
-python -m tests.04_ai.test_nl2sql
+python -m tests.04_ai.test_generate_sql
 
 # 3. SQL 解释
 python -m tests.04_ai.test_explain_sql
@@ -315,8 +343,8 @@ cat tests/bugs/bug_report_2026-04-24_*.md
 # 导入大数据量 CSV
 python -m tests.05_data_tools.test_import_data
 
-# 测试分页查询
-python -m tests.02_workspace.test_pagination
+# 测试 Oracle 分页方言
+python -m tests.02_workspace.test_oracle_pagination
 ```
 
 ### 并发测试
@@ -333,62 +361,21 @@ jmeter -n -t tests/performance/load_test.jmx -l results.jtl
 
 ## 持续集成
 
-### GitHub Actions
+CI provider 只需调用仓库统一入口，不在本指南维护 provider 专用配置。Linux runner 同样运行
+hermetic Chromium UI，不应因为没有桌面显示环境而跳过；Playwright 使用 headless Chromium。
 
-```yaml
-name: Regression Tests
-
-on: [push, pull_request]
-
-jobs:
-  test:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v2
-      - name: Set up Java 17
-        uses: actions/setup-java@v2
-        with:
-          java-version: '17'
-      - name: Build Backend
-        run: |
-          cd magic-sql-ai-server
-          mvn clean package -DskipTests
-      - name: Start Backend
-        run: |
-          cd magic-sql-ai-server
-          java -jar target/*.jar &
-          sleep 30
-      - name: Run Tests
-        run: |
-          pip install requests
-          python -m tests.run_all
+```bash
+python3 -m pip install -r requirements-test.txt
+cd magic-sql-ai-client && npm ci && npx playwright install chromium && cd ..
+./scripts/test-all.sh --e2e-mode hermetic
 ```
 
----
+也可单独执行 UI 门禁：
 
-## 下一步计划
+```bash
+cd magic-sql-ai-client
+npm run test:e2e:ci
+```
 
-### 短期（本周）
-- [x] 添加 MongoDB/TDengine 驱动
-- [x] 配置 DeepSeek AI
-- [ ] 运行完整回归测试
-- [ ] 修复发现的 bug
-- [ ] 生成测试报告
-
-### 中期（本月）
-- [ ] 补充测试用例（目标 100+ 项）
-- [ ] 性能测试和优化
-- [ ] 压力测试
-- [ ] 安全测试
-
-### 长期（下月）
-- [ ] 自动化 CI/CD
-- [ ] 测试覆盖率 > 80%
-- [ ] 生产环境部署
-- [ ] 用户验收测试
-
----
-
-**文档版本**: v1.0  
-**更新日期**: 2026-04-24  
-**维护人**: Claude
+门禁必须保留原始非零退出码。缺少 Node、`node_modules`、E2E 套件或 Chromium 时应修复环境，
+不能把默认 hermetic UI 改成跳过；只有调用方显式选择 `--e2e-mode skip` 才记为 `SKIPPED`。

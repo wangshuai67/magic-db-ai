@@ -73,6 +73,7 @@ import './agGridSetup'
 import { storageGet, storageSet, storageRemove } from '../../utils/storage'
 import { useUiStore } from '../../stores/ui'
 import { isTemporalColumnType, formatTemporalValue } from '../../utils/dateTimeFormatter'
+import { parseBooleanCellValue } from '../../utils/sqlBooleanDialect'
 import { getDataGridLocaleText } from './agGridLocale'
 
 const uiStore = useUiStore()
@@ -92,6 +93,7 @@ const props = withDefaults(
     persistenceKey?: string
     sort?: DataGridSortState
     editable?: boolean
+    dbType?: string
     rowSelection?: 'single' | 'multiple' | 'none'
     quickFilterText?: string
     showFloatingFilters?: boolean
@@ -269,28 +271,21 @@ const colDefs = computed(() => {
           // 布尔类型：BOOL / BOOLEAN / TINYINT(1)
           if (dt === 'BOOL' || dt === 'BOOLEAN' || dt === 'TINYINT(1)') {
             def.cellEditor = 'agTextCellEditor'
-            def.valueParser = (p: any) => {
-              const v = String(p.newValue).toLowerCase().trim()
-              if (v === 'true' || v === '1') return 1
-              if (v === 'false' || v === '0' || v === '' || v === 'null') return 0
-              return p.oldValue
-            }
+            def.valueParser = (p: any) => parseBooleanCellValue(p.newValue, p.oldValue, dt, props.dbType)
           }
-          // 数字类型
-          else if (['INT', 'INTEGER', 'BIGINT', 'SMALLINT', 'TINYINT', 'MEDIUMINT', 'FLOAT', 'DOUBLE', 'DECIMAL', 'NUMERIC', 'REAL', 'NUMBER', 'BIT'].some(t => dt.includes(t))) {
+          // 任意精度数值使用文本编辑器，避免编辑时先转成 JavaScript Number。
+          else if (['BIGINT', 'DECIMAL', 'NUMERIC', 'NUMBER'].some(t => dt.includes(t))) {
+            def.cellEditor = 'agTextCellEditor'
+          }
+          // 普通数字类型
+          else if (['INT', 'INTEGER', 'SMALLINT', 'TINYINT', 'MEDIUMINT', 'FLOAT', 'DOUBLE', 'REAL', 'BIT'].some(t => dt.includes(t))) {
             def.cellEditor = 'agNumberCellEditor'
           }
-          // 日期/时间类型
-          else if (['DATE', 'DATETIME', 'TIMESTAMP', 'TIME'].some(t => dt.includes(t))) {
-            // TIME 列用文本编辑器，其它用日期编辑器且开启 includeTime
-            if (dt.includes('TIME') && !dt.includes('DATETIME') && !dt.includes('TIMESTAMP')) {
-              def.cellEditor = 'agTextCellEditor'
-            } else {
-              def.cellEditor = 'agDateStringCellEditor'
-              def.cellEditorParams = {
-                includeTime: dt.includes('DATETIME') || dt.includes('TIMESTAMP')
-              }
-            }
+          // 只有纯 DATE 使用日期编辑器；所有含时间类型都使用文本编辑器保留 fraction/offset。
+          else if (isTemporalColumnType(dt)) {
+            def.cellEditor = /^DATE(?:\s*\(\d+\))?$/.test(dt.trim())
+              ? 'agDateStringCellEditor'
+              : 'agTextCellEditor'
           }
           // JSON 类型
           else if (dt.includes('JSON')) {

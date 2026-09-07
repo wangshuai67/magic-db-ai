@@ -167,7 +167,9 @@ describe('RoutineExecutionDialog', () => {
     const wrapper = await openDialog()
 
     expect(apiMocks.getRoutineParameters)
-      .toHaveBeenCalledWith(7, 'ADD_EMP', 'ORCL', 'HR', undefined, undefined, undefined)
+      .toHaveBeenCalledWith(
+        7, 'ADD_EMP', 'ORCL', 'HR', undefined, undefined, undefined, 'procedure', undefined,
+      )
     const sql = (wrapper.get('[data-testid="routine-sql"]').element as HTMLTextAreaElement).value
     expect(sql).toContain('BEGIN')
     expect(sql).toContain('"HR"."ADD_EMP"')
@@ -332,11 +334,55 @@ describe('RoutineExecutionDialog', () => {
     expect(sql).toContain('EXEC [dbo].[usp_add] @p_id =')
   })
 
+  it('PostgreSQL 成功返回空数组时生成已确认无参的函数 SQL', async () => {
+    apiMocks.getRoutineParameters.mockResolvedValue([])
+    const wrapper = await openDialog({
+      dbType: 'POSTGRESQL', databaseName: 'application', schemaName: 'audit',
+      routineName: 'f_ping', objectKind: 'function', argSignature: '',
+    })
+
+    expect(apiMocks.getRoutineParameters).toHaveBeenCalledWith(
+      7, 'f_ping', 'application', 'audit', undefined, undefined, undefined, 'function', undefined,
+    )
+    const sql = (wrapper.get('[data-testid="routine-sql"]').element as HTMLTextAreaElement).value
+    expect(sql).toBe('SELECT "audit"."f_ping"() AS result;')
+    expect(sql).not.toContain('<param1>')
+    expect(wrapper.text()).toContain('已确认该对象无参数')
+  })
+
+  it('PostgreSQL 无参过程透传签名并生成 CALL 空参数 SQL', async () => {
+    apiMocks.getRoutineParameters.mockResolvedValue([])
+    const wrapper = await openDialog({
+      dbType: 'POSTGRESQL', databaseName: 'application', schemaName: 'audit',
+      routineName: 'p_ping', objectKind: 'procedure', argSignature: 'integer',
+    })
+
+    expect(apiMocks.getRoutineParameters).toHaveBeenCalledWith(
+      7, 'p_ping', 'application', 'audit', undefined, undefined, undefined, 'procedure', 'integer',
+    )
+    const sql = (wrapper.get('[data-testid="routine-sql"]').element as HTMLTextAreaElement).value
+    expect(sql).toBe('CALL "audit"."p_ping"();')
+    expect(sql).not.toContain('<param1>')
+  })
+
+  it('未支持方言成功返回空数组时仍降级，不误判为确认无参', async () => {
+    apiMocks.getRoutineParameters.mockResolvedValue([])
+    const wrapper = await openDialog({
+      dbType: 'MYSQL', databaseName: 'application', schemaName: '', routineName: 'p_unknown',
+    })
+
+    const sql = (wrapper.get('[data-testid="routine-sql"]').element as HTMLTextAreaElement).value
+    expect(sql).toContain('参数元数据不可用')
+    expect(sql).toContain('<param1>')
+    expect(wrapper.text()).not.toContain('已确认该对象无参数')
+  })
+
   it('Package 成员调用把重载身份传给后端并进入限定名', async () => {
     const wrapper = await openDialog({ packageName: 'EMP_PKG', subprogramId: 3, overload: '2' })
 
-    expect(apiMocks.getRoutineParameters)
-      .toHaveBeenCalledWith(7, 'ADD_EMP', 'ORCL', 'HR', 'EMP_PKG', 3, '2')
+    expect(apiMocks.getRoutineParameters).toHaveBeenCalledWith(
+      7, 'ADD_EMP', 'ORCL', 'HR', 'EMP_PKG', 3, '2', 'procedure', undefined,
+    )
     const sql = (wrapper.get('[data-testid="routine-sql"]').element as HTMLTextAreaElement).value
     expect(sql).toContain('"HR"."EMP_PKG"."ADD_EMP"')
   })

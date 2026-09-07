@@ -17,7 +17,7 @@ class P1ResultQueryCompilerDialectTest {
         ResultQueryCompiler.CompileResult result = compiler.compile(query(20, 10), "QUESTDB", false);
 
         assertTrue(result.pageSql().endsWith("LIMIT ?,?"));
-        assertEquals(List.of(20, 30L), result.parameters());
+        assertEquals(List.of(20, 30L), result.parameters().stream().map(ResultQueryCompiler.BoundParameter::value).toList());
     }
 
     @Test
@@ -25,7 +25,7 @@ class P1ResultQueryCompilerDialectTest {
         ResultQueryCompiler.CompileResult result = compiler.compile(query(20, 10), "MANTICORE", false);
 
         assertTrue(result.pageSql().endsWith("LIMIT ?, ?"));
-        assertEquals(List.of(20, 10), result.parameters());
+        assertEquals(List.of(20, 10), result.parameters().stream().map(ResultQueryCompiler.BoundParameter::value).toList());
     }
 
     @Test
@@ -33,7 +33,7 @@ class P1ResultQueryCompilerDialectTest {
         ResultQueryCompiler.CompileResult result = compiler.compile(query(20, 10), "SPARK", false);
 
         assertTrue(result.pageSql().endsWith("LIMIT ? OFFSET ?"));
-        assertEquals(List.of(10, 20), result.parameters());
+        assertEquals(List.of(10, 20), result.parameters().stream().map(ResultQueryCompiler.BoundParameter::value).toList());
     }
 
     @Test
@@ -41,7 +41,7 @@ class P1ResultQueryCompilerDialectTest {
         ResultQueryCompiler.CompileResult result = compiler.compile(query(20, 10), "TRINO", false);
 
         assertTrue(result.pageSql().endsWith("OFFSET ? ROWS LIMIT ?"));
-        assertEquals(List.of(20, 10), result.parameters());
+        assertEquals(List.of(20, 10), result.parameters().stream().map(ResultQueryCompiler.BoundParameter::value).toList());
     }
 
     private static ResultQueryDTO query(int offset, int limit) {

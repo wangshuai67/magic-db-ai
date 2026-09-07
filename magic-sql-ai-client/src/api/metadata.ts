@@ -119,6 +119,21 @@ export function getTriggers(dataSourceId: number, databaseName?: string, schemaN
   })
 }
 
+export type SequenceMetadataRow = Partial<SequenceVO> & {
+  sequencename?: string
+  start_value?: number | null
+  increment_by?: number | null
+  min_value?: number | null
+  max_value?: number | null
+  cache_size?: number | null
+}
+
+export function getSequences(dataSourceId: number, schemaName?: string) {
+  return request.get<SequenceMetadataRow[]>('/metadata/sequences', {
+    params: { dataSourceId, schemaName }
+  })
+}
+
 /**
  * 查触发器所属表名，取不到返回 null。
  *
@@ -182,10 +197,13 @@ export function getRoutineParameters(
   packageName?: string,
   subprogramId?: number,
   overload?: string,
+  objectKind?: 'procedure' | 'function',
+  argSignature?: string,
 ) {
   return request.get<RoutineParameter[]>('/metadata/routine-parameters', {
     params: {
-      dataSourceId, routineName, databaseName, schemaName, packageName, subprogramId, overload
+      dataSourceId, routineName, databaseName, schemaName, packageName, subprogramId, overload,
+      objectKind, argSignature
     }
   })
 }
@@ -244,9 +262,16 @@ export function exportTableDdl(dataSourceId: number, tableName: string, database
   })
 }
 
-export function exportObjectDdl(dataSourceId: number, objectKind: string, objectName: string, databaseName?: string, schemaName?: string) {
+export function exportObjectDdl(
+  dataSourceId: number,
+  objectKind: string,
+  objectName: string,
+  databaseName?: string,
+  schemaName?: string,
+  parentTableName?: string,
+) {
   return request.get<string>('/metadata/ddl/object', {
-    params: { dataSourceId, objectKind, objectName, databaseName, schemaName }
+    params: { dataSourceId, objectKind, objectName, databaseName, schemaName, parentTableName }
   })
 }
 

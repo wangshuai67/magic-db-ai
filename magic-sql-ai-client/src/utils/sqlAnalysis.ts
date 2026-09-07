@@ -113,7 +113,11 @@ function splitBySemicolon(sql: string): string[] {
 }
 
 export function analyzeRisk(sql: string): SqlRisk {
-  const clean = sql.replace(/\s+/g, ' ').trim()
+  let clean = sql.replace(/\s+/g, ' ').trim()
+  const explainAnalyze = clean.match(/^EXPLAIN\s+ANALYZE(?:\s+VERBOSE)?\s+(.+)$/i)
+  const explainOptions = clean.match(/^EXPLAIN\s*\(([^)]*)\)\s+(.+)$/i)
+  if (explainAnalyze) clean = explainAnalyze[1]
+  else if (explainOptions && /\bANALYZE\b/i.test(explainOptions[1])) clean = explainOptions[2]
   if (/^(DROP|TRUNCATE|RENAME)\s+/i.test(clean)) {
     const kw = clean.split(/\s+/)[0].toUpperCase()
     return { level: 'high', keyword: kw, reason: `${kw} 操作将移除对象/数据且无法通过回滚恢复` }

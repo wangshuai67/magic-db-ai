@@ -111,6 +111,9 @@ data:
     big-max-rows: ${DATA_EXPORT_BIG_MAX_ROWS:5000000}
     output-dir: ${MAGIC_SQL_AI_EXPORT_DIR:${DATA_EXPORT_OUTPUT_DIR:./data/exports}}
     retention-days: ${DATA_EXPORT_RETENTION_DAYS:7}
+  generator:
+    task-retention-hours: ${DATA_GENERATOR_TASK_RETENTION_HOURS:24}
+    max-tasks: ${DATA_GENERATOR_MAX_TASKS:1000}
 
 app:
   security:

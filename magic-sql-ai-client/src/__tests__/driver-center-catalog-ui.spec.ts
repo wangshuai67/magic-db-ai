@@ -127,11 +127,12 @@ const drivers = [
     description: '实时分析数仓',
   }),
   driver({
-    id: 'mongodb',
+    id: 'mongodb-native',
     name: 'MongoDB',
     category: 'nosql',
-    driverClass: 'com.mongodb.jdbc.MongoDriver',
+    driverClass: '',
     description: '文档存储',
+    runtimeKind: 'NATIVE',
   }),
   driver({
     id: 'kafka',

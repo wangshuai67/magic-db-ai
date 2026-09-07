@@ -69,6 +69,13 @@ class MetadataServiceImplTest {
     }
 
     @Test
+    void getDatabaseProduct_returnsJdbcRuntimeIdentity() throws SQLException {
+        var product = metadataService.getDatabaseProduct(1L);
+        assertEquals("SQLite", product.get("productName"));
+        assertFalse(product.get("productVersion").isBlank());
+    }
+
+    @Test
     void getDatabases_existingDataSource_returnsList() throws SQLException {
         List<String> dbs = metadataService.getDatabases(1L);
         assertNotNull(dbs);

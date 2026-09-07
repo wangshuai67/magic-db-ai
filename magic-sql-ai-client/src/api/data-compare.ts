@@ -120,6 +120,7 @@ export function generateDataSyncScripts(params: DataCompareScriptParams) {
 export function executeDataSyncScripts(params: {
   targetDataSourceId: number
   targetDatabaseName?: string
+  targetSchemaName?: string
   scripts: string[]
 }) {
   return request.post<SyncExecuteResult>('/data-compare/execute', params)

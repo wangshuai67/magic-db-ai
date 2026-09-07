@@ -10,53 +10,94 @@
  */
 
 import { test, expect, type Page, type APIRequestContext } from '../fixtures/authenticated.fixture'
-import { getDatabaseByType } from '../config/databases'
 import {
-  apiCreateDataSource,
-  apiDeleteDataSource,
   apiExecuteSql,
-  apiGetSqlSafety,
-  apiUpdateSqlSafety,
+  apiGetDataSourceList,
+  type SqlResult,
 } from '../helpers/api-helpers'
+import { runCleanupActions, runSuccessfulCleanup } from '../helpers/cleanup-helpers'
 
-const TEST_TAG = `[E2E-SERVER-PAGING-${Date.now()}]`
+const TARGET_DATASOURCE_ID = 1
+const TARGET_DATABASE_NAME = 'testdata'
+const RUN_ID = `${Date.now()}_${Math.random().toString(36).slice(2, 10)}`
+const OBJECT_PREFIX = `mdb_e2e_${RUN_ID}`
 
 interface TestContext {
   dsId: number
-  dsName: string
   dbName: string
+  objectPrefix: string
   tableName: string
 }
 
+async function assertTargetDataSource(request: APIRequestContext) {
+  const dataSources = await apiGetDataSourceList(request)
+  const target = dataSources.find(dataSource => dataSource.id === TARGET_DATASOURCE_ID)
+  if (!target) throw new Error(`Target datasource ${TARGET_DATASOURCE_ID} not found`)
+  if (target.dbType.toUpperCase() !== 'MYSQL' || target.databaseName !== TARGET_DATABASE_NAME) {
+    throw new Error(`Datasource ${TARGET_DATASOURCE_ID} must be MYSQL/${TARGET_DATABASE_NAME}`)
+  }
+}
+
+async function executeSqlOrThrow(
+  request: APIRequestContext,
+  ctx: Pick<TestContext, 'dsId' | 'dbName'>,
+  sql: string,
+  operation: string,
+): Promise<SqlResult> {
+  const result = await apiExecuteSql(request, {
+    dataSourceId: ctx.dsId,
+    databaseName: ctx.dbName,
+    sql,
+  })
+  if (!result.success) throw new Error(`${operation} returned success=false: ${result.message || 'no message'}`)
+  return result
+}
+
+async function assertNoCatalogResidue(request: APIRequestContext, ctx: TestContext) {
+  const prefixLength = ctx.objectPrefix.length
+  const result = await executeSqlOrThrow(
+    request,
+    ctx,
+    `SELECT TABLE_TYPE AS object_type, TABLE_NAME AS object_name
+       FROM information_schema.TABLES
+      WHERE TABLE_SCHEMA = '${ctx.dbName}'
+        AND LEFT(TABLE_NAME, ${prefixLength}) = '${ctx.objectPrefix}'`,
+    'verify server-filter catalog residue',
+  )
+  if (result.data.length > 0) {
+    const residues = result.data.map(row => `${String(row.object_type)}:${String(row.object_name)}`)
+    throw new Error(`Server-filter catalog residue found: ${residues.join(', ')}`)
+  }
+}
+
+async function cleanupTestEnv(request: APIRequestContext, ctx: TestContext) {
+  await runCleanupActions([
+    {
+      label: `drop table ${ctx.tableName}`,
+      run: () => runSuccessfulCleanup(`drop table ${ctx.tableName}`, () => apiExecuteSql(request, {
+        dataSourceId: ctx.dsId,
+        databaseName: ctx.dbName,
+        sql: `DROP TABLE IF EXISTS \`${ctx.tableName}\``,
+      })),
+    },
+    {
+      label: `verify zero catalog residue for ${ctx.objectPrefix}`,
+      run: () => assertNoCatalogResidue(request, ctx),
+    },
+  ], 'workbench server-filter suite')
+}
+
 async function prepareTestEnv(request: APIRequestContext): Promise<TestContext> {
-  const db = getDatabaseByType('MySQL')
-  if (!db) throw new Error('MySQL config not found')
+  const ctx: TestContext = {
+    dsId: TARGET_DATASOURCE_ID,
+    dbName: TARGET_DATABASE_NAME,
+    objectPrefix: OBJECT_PREFIX,
+    tableName: `${OBJECT_PREFIX}_filter`,
+  }
+  let setupError: unknown
 
-  const dsName = `${TEST_TAG}-MySQL`
-  const dsId = await apiCreateDataSource(request, {
-    name: dsName,
-    dbType: db.dbType,
-    host: db.host,
-    port: db.port,
-    databaseName: db.databaseName,
-    username: db.username,
-    password: db.password,
-    url: db.url,
-    driverClass: db.driverClass,
-  })
-
-  const tableName = `e2e_filter_test_${Date.now()}`
-
-  await apiExecuteSql(request, {
-    dataSourceId: dsId,
-    databaseName: db.databaseName,
-    sql: `DROP TABLE IF EXISTS \`${tableName}\``,
-  })
-
-  await apiExecuteSql(request, {
-    dataSourceId: dsId,
-    databaseName: db.databaseName,
-    sql: `CREATE TABLE \`${tableName}\` (
+  try {
+    await executeSqlOrThrow(request, ctx, `CREATE TABLE \`${ctx.tableName}\` (
       id INT PRIMARY KEY,
       name VARCHAR(50),
       age INT,
@@ -64,46 +105,43 @@ async function prepareTestEnv(request: APIRequestContext): Promise<TestContext> 
       department VARCHAR(50),
       status VARCHAR(20),
       hire_date DATE
-    )`,
-  })
+    )`, 'create server-filter table')
 
-  // 插入测试数据
-  const values: string[] = []
-  const departments = ['IT', 'HR', 'Finance', 'Marketing', 'Sales']
-  const statuses = ['active', 'inactive', 'pending']
+    const values: string[] = []
+    const departments = ['IT', 'HR', 'Finance', 'Marketing', 'Sales']
+    const statuses = ['active', 'inactive', 'pending']
 
-  for (let i = 1; i <= 100; i++) {
-    const dept = departments[i % departments.length]
-    const status = statuses[i % statuses.length]
-    const age = 20 + (i % 40)
-    const salary = 3000 + (i * 100)
-    const hireDate = `2020-01-${(i % 28) + 1}`
+    for (let i = 1; i <= 100; i++) {
+      const dept = departments[i % departments.length]
+      const status = statuses[i % statuses.length]
+      const age = 20 + (i % 40)
+      const salary = 3000 + (i * 100)
+      const hireDate = `2020-01-${(i % 28) + 1}`
+      values.push(`(${i}, 'Employee${i}', ${age}, ${salary}, '${dept}', '${status}', '${hireDate}')`)
+    }
 
-    values.push(`(${i}, 'Employee${i}', ${age}, ${salary}, '${dept}', '${status}', '${hireDate}')`)
+    await executeSqlOrThrow(
+      request,
+      ctx,
+      `INSERT INTO \`${ctx.tableName}\` (id, name, age, salary, department, status, hire_date) VALUES ${values.join(', ')}`,
+      'seed server-filter table',
+    )
+    return ctx
+  } catch (error) {
+    setupError = error
+    throw error
+  } finally {
+    if (setupError) {
+      try {
+        await cleanupTestEnv(request, ctx)
+      } catch (cleanupError) {
+        throw new AggregateError(
+          [setupError, cleanupError],
+          'Workbench server-filter setup failed and cleanup also failed',
+        )
+      }
+    }
   }
-
-  await apiExecuteSql(request, {
-    dataSourceId: dsId,
-    databaseName: db.databaseName,
-    sql: `INSERT INTO \`${tableName}\` (id, name, age, salary, department, status, hire_date) VALUES ${values.join(', ')}`,
-  })
-
-  return {
-    dsId,
-    dsName,
-    dbName: db.databaseName,
-    tableName,
-  }
-}
-
-async function cleanupTestEnv(request: APIRequestContext, ctx: TestContext) {
-  await apiExecuteSql(request, {
-    dataSourceId: ctx.dsId,
-    databaseName: ctx.dbName,
-    sql: `DROP TABLE IF EXISTS \`${ctx.tableName}\``,
-  }).catch(() => {})
-
-  await apiDeleteDataSource(request, ctx.dsId).catch(() => {})
 }
 
 async function openWorkbench(page: Page, ctx: TestContext) {
@@ -218,6 +256,22 @@ async function getSqlPreview(page: Page): Promise<string> {
   return (await previewBlock.textContent()) || ''
 }
 
+interface ResultQueryBusinessData {
+  supported: boolean
+  result?: {
+    success: boolean
+    message?: string
+    sqlType?: string
+    data?: Record<string, unknown>[]
+  }
+}
+
+interface ResultQueryEnvelope {
+  code: number
+  message?: string
+  data?: ResultQueryBusinessData
+}
+
 async function applyDatabaseQuery(page: Page) {
   const applyBtn = page.locator('.result-database-query button').filter({ hasText: '应用' }).first()
 
@@ -228,26 +282,73 @@ async function applyDatabaseQuery(page: Page) {
 
   await applyBtn.click()
   const response = await responsePromise
-
   const requestBody = JSON.parse(response.request().postData() || '{}')
-  return { response, requestBody }
+  const responseBody = await response.json() as ResultQueryEnvelope
+
+  expect(response.status(), 'result-query/page HTTP status').toBe(200)
+  expect(responseBody.code, `result-query/page business response: ${responseBody.message || 'no message'}`).toBe(200)
+  expect(responseBody.data?.supported, 'database filter must be supported by MySQL').toBe(true)
+  expect(responseBody.data?.result?.success, responseBody.data?.result?.message || 'database filter SQL failed').toBe(true)
+  expect(responseBody.data?.result?.sqlType).toBe('QUERY')
+  return { requestBody, responseData: responseBody.data! }
+}
+
+function projectEmployeeRows(rows: Record<string, unknown>[]) {
+  return rows.map(row => ({ id: Number(row.id), name: String(row.name) }))
+}
+
+async function readFinalEmployeeRows(page: Page) {
+  const jsonView = page.locator('.result-json-view').first()
+  if (!(await jsonView.isVisible().catch(() => false))) {
+    const switcher = page.locator('.result-data-toolbar .view-switcher-btn').first()
+    await expect(switcher).toBeVisible()
+    await switcher.click()
+    const option = page.locator('.el-dropdown-menu:visible .el-dropdown-menu__item').filter({ hasText: 'JSON' }).first()
+    await expect(option).toBeVisible()
+    await option.click()
+  }
+  await expect(jsonView).toBeVisible()
+  const text = await jsonView.locator('.json-code').textContent()
+  return projectEmployeeRows(JSON.parse(text || '[]') as Record<string, unknown>[])
+}
+
+async function assertFinalEmployeeRows(
+  page: Page,
+  responseData: ResultQueryBusinessData,
+  expectedIds: number[],
+  orderMatters = false,
+) {
+  const expected = expectedIds.map(id => ({ id, name: `Employee${id}` }))
+  const responseRows = projectEmployeeRows(responseData.result?.data || [])
+  const normalized = (rows: Array<{ id: number; name: string }>) => orderMatters
+    ? rows
+    : [...rows].sort((left, right) => left.id - right.id)
+
+  expect(normalized(responseRows), 'business response rows').toEqual(normalized(expected))
+  await expect.poll(() => readFinalEmployeeRows(page), {
+    timeout: 10000,
+    message: 'rendered result rows must exactly match the business response',
+  }).toEqual(responseRows)
 }
 
 test.describe('工作台 - 服务端分页与数据库筛选验证', () => {
   test.slow()
 
-  let ctx: TestContext
-  let originalSafety: { guardEnabled: boolean; readOnlyDefault: boolean } | undefined
+  let ctx!: TestContext
+  let envPrepared = false
 
   test.beforeAll(async ({ request }) => {
-    originalSafety = await apiGetSqlSafety(request)
-    await apiUpdateSqlSafety(request, { guardEnabled: false, readOnlyDefault: false })
+    await assertTargetDataSource(request)
     ctx = await prepareTestEnv(request)
+    envPrepared = true
   })
 
   test.afterAll(async ({ request }) => {
-    await cleanupTestEnv(request, ctx)
-    if (originalSafety) await apiUpdateSqlSafety(request, originalSafety)
+    if (envPrepared) await cleanupTestEnv(request, ctx)
+  })
+
+  test.beforeEach(async ({ errorMonitor }) => {
+    errorMonitor.allowRequestFailure(/\/api\/ai\/inline-complete(?:\?|$)/, /ERR_ABORTED|aborted/i)
   })
 
   test('单条件筛选 - 等于操作符 SQL 生成', async ({ page }) => {
@@ -256,9 +357,8 @@ test.describe('工作台 - 服务端分页与数据库筛选验证', () => {
     await executeSql(page)
     await switchToDatabaseMode(page)
 
-    // 添加筛选条件：department = 'IT'
     await addDatabaseFilter(page, 'department', 'EQ', 'IT')
-    const { requestBody } = await applyDatabaseQuery(page)
+    const { requestBody, responseData } = await applyDatabaseQuery(page)
     const preview = await getSqlPreview(page)
 
     expect(preview).toContain('WHERE')
@@ -267,6 +367,7 @@ test.describe('工作台 - 服务端分页与数据库筛选验证', () => {
     expect(requestBody.filters[0].column).toBe('department')
     expect(requestBody.filters[0].operator).toBe('EQ')
     expect(requestBody.filters[0].value).toBe('IT')
+    await assertFinalEmployeeRows(page, responseData, Array.from({ length: 20 }, (_, index) => (index + 1) * 5))
   })
 
   test('多条件 AND 逻辑 - SQL 生成验证', async ({ page }) => {
@@ -277,7 +378,7 @@ test.describe('工作台 - 服务端分页与数据库筛选验证', () => {
 
     await addDatabaseFilter(page, 'department', 'EQ', 'IT')
     await addDatabaseFilter(page, 'status', 'EQ', 'active')
-    const { requestBody } = await applyDatabaseQuery(page)
+    const { requestBody, responseData } = await applyDatabaseQuery(page)
     const preview = await getSqlPreview(page)
 
     expect(preview).toContain('WHERE')
@@ -287,6 +388,7 @@ test.describe('工作台 - 服务端分页与数据库筛选验证', () => {
     expect(requestBody.filters).toHaveLength(2)
     expect(requestBody.filters[0].conjunction).toBe('AND')
     expect(requestBody.filters[1].conjunction).toBe('AND')
+    await assertFinalEmployeeRows(page, responseData, [15, 30, 45, 60, 75, 90])
   })
 
   test('多条件 OR 逻辑 - SQL 生成验证', async ({ page }) => {
@@ -304,13 +406,16 @@ test.describe('工作台 - 服务端分页与数据库筛选验证', () => {
     await conjunctionSelect.click()
     await page.locator('.el-select-dropdown:visible .el-select-dropdown__item').filter({ hasText: 'OR' }).click()
 
-    const { requestBody } = await applyDatabaseQuery(page)
+    const { requestBody, responseData } = await applyDatabaseQuery(page)
     const preview = await getSqlPreview(page)
 
     expect(preview).toContain('WHERE')
     expect(preview).toContain('OR')
     expect(requestBody.filters).toHaveLength(2)
     expect(requestBody.filters[1].conjunction).toBe('OR')
+    const expectedIds = Array.from({ length: 100 }, (_, index) => index + 1)
+      .filter(id => id % 5 === 0 || id % 5 === 1)
+    await assertFinalEmployeeRows(page, responseData, expectedIds)
   })
 
   test('BETWEEN 操作符 - 参数绑定验证', async ({ page }) => {
@@ -320,7 +425,7 @@ test.describe('工作台 - 服务端分页与数据库筛选验证', () => {
     await switchToDatabaseMode(page)
 
     await addDatabaseFilter(page, 'age', 'BETWEEN', '25', '35')
-    const { requestBody } = await applyDatabaseQuery(page)
+    const { requestBody, responseData } = await applyDatabaseQuery(page)
     const preview = await getSqlPreview(page)
 
     expect(preview).toMatch(/`?age`?\s+BETWEEN\s+\?\s+AND\s+\?/)
@@ -328,6 +433,9 @@ test.describe('工作台 - 服务端分页与数据库筛选验证', () => {
     expect(requestBody.filters[0].operator).toBe('BETWEEN')
     expect(requestBody.filters[0].value).toBe('25')
     expect(requestBody.filters[0].endValue).toBe('35')
+    const expectedIds = Array.from({ length: 100 }, (_, index) => index + 1)
+      .filter(id => id % 40 >= 5 && id % 40 <= 15)
+    await assertFinalEmployeeRows(page, responseData, expectedIds)
   })
 
   test('IN 操作符 - 多值参数绑定', async ({ page }) => {
@@ -337,7 +445,7 @@ test.describe('工作台 - 服务端分页与数据库筛选验证', () => {
     await switchToDatabaseMode(page)
 
     await addDatabaseFilter(page, 'department', 'IN', 'IT,HR,Finance')
-    const { requestBody } = await applyDatabaseQuery(page)
+    const { requestBody, responseData } = await applyDatabaseQuery(page)
     const preview = await getSqlPreview(page)
 
     expect(preview).toMatch(/`?department`?\s+IN\s*\(/)
@@ -346,6 +454,9 @@ test.describe('工作台 - 服务端分页与数据库筛选验证', () => {
     expect(requestBody.filters[0].operator).toBe('IN')
     expect(requestBody.filters[0].values).toEqual(['IT', 'HR', 'Finance'])
     expect(requestBody.filters[0].value).toBeUndefined()
+    const expectedIds = Array.from({ length: 100 }, (_, index) => index + 1)
+      .filter(id => [0, 1, 2].includes(id % 5))
+    await assertFinalEmployeeRows(page, responseData, expectedIds)
   })
 
   test('IS NULL 操作符 - 无参数验证', async ({ page }) => {
@@ -355,7 +466,7 @@ test.describe('工作台 - 服务端分页与数据库筛选验证', () => {
     await switchToDatabaseMode(page)
 
     await addDatabaseFilter(page, 'name', 'IS_NULL')
-    const { requestBody } = await applyDatabaseQuery(page)
+    const { requestBody, responseData } = await applyDatabaseQuery(page)
     const preview = await getSqlPreview(page)
 
     expect(preview).toMatch(/`?name`?\s+IS\s+NULL/)
@@ -363,6 +474,7 @@ test.describe('工作台 - 服务端分页与数据库筛选验证', () => {
     expect(requestBody.filters).toHaveLength(1)
     expect(requestBody.filters[0].operator).toBe('IS_NULL')
     expect(requestBody.filters[0].value).toBeUndefined()
+    await assertFinalEmployeeRows(page, responseData, [])
   })
 
   test('包含操作符 - 模糊查询', async ({ page }) => {
@@ -372,13 +484,14 @@ test.describe('工作台 - 服务端分页与数据库筛选验证', () => {
     await switchToDatabaseMode(page)
 
     await addDatabaseFilter(page, 'name', 'CONTAINS', 'Employee1')
-    const { requestBody } = await applyDatabaseQuery(page)
+    const { requestBody, responseData } = await applyDatabaseQuery(page)
     const preview = await getSqlPreview(page)
 
     expect(preview).toMatch(/`?name`?\s+LIKE\s+\?/)
     expect(requestBody.filters).toHaveLength(1)
     expect(requestBody.filters[0].operator).toBe('CONTAINS')
     expect(requestBody.filters[0].value).toBe('Employee1')
+    await assertFinalEmployeeRows(page, responseData, [1, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 100])
   })
 
   test('排序功能 - ORDER BY 生成', async ({ page }) => {
@@ -388,7 +501,7 @@ test.describe('工作台 - 服务端分页与数据库筛选验证', () => {
     await switchToDatabaseMode(page)
 
     await addDatabaseSort(page, 'age', 'DESC')
-    const { requestBody } = await applyDatabaseQuery(page)
+    const { requestBody, responseData } = await applyDatabaseQuery(page)
     const preview = await getSqlPreview(page)
 
     expect(preview).toContain('ORDER BY')
@@ -396,6 +509,11 @@ test.describe('工作台 - 服务端分页与数据库筛选验证', () => {
     expect(requestBody.sorts).toHaveLength(1)
     expect(requestBody.sorts[0].column).toBe('age')
     expect(requestBody.sorts[0].direction).toBe('DESC')
+    await assertFinalEmployeeRows(page, responseData, Array.from({ length: 100 }, (_, index) => index + 1))
+    const responseRows = responseData.result?.data || []
+    expect(responseRows.map(row => Number(row.age))).toEqual(
+      [...responseRows].map(row => Number(row.age)).sort((left, right) => right - left),
+    )
   })
 
   test('筛选 + 排序组合 - 完整 SQL 生成', async ({ page }) => {
@@ -407,7 +525,7 @@ test.describe('工作台 - 服务端分页与数据库筛选验证', () => {
     await addDatabaseFilter(page, 'department', 'EQ', 'IT')
     await addDatabaseFilter(page, 'age', 'GT', '30')
     await addDatabaseSort(page, 'salary', 'DESC')
-    const { requestBody } = await applyDatabaseQuery(page)
+    const { requestBody, responseData } = await applyDatabaseQuery(page)
     const preview = await getSqlPreview(page)
 
     expect(preview).toContain('WHERE')
@@ -418,6 +536,7 @@ test.describe('工作台 - 服务端分页与数据库筛选验证', () => {
     expect(preview).toMatch(/`?salary`?\s+DESC/)
     expect(requestBody.filters).toHaveLength(2)
     expect(requestBody.sorts).toHaveLength(1)
+    await assertFinalEmployeeRows(page, responseData, [100, 95, 75, 70, 65, 60, 55, 35, 30, 25, 20, 15], true)
   })
 
   test('清空筛选与排序 - 验证重置', async ({ page }) => {
@@ -449,7 +568,7 @@ test.describe('工作台 - 服务端分页与数据库筛选验证', () => {
     await addDatabaseFilter(page, 'age', 'BETWEEN', '25', '35')
     await addDatabaseSort(page, 'id', 'ASC')
 
-    const { requestBody } = await applyDatabaseQuery(page)
+    const { requestBody, responseData } = await applyDatabaseQuery(page)
     const preview = await getSqlPreview(page)
 
     expect(requestBody.filters).toHaveLength(2)
@@ -467,5 +586,6 @@ test.describe('工作台 - 服务端分页与数据库筛选验证', () => {
     expect(preview).toMatch(/`?department`?\s*=\s*\?/)
     expect(preview).toMatch(/`?age`?\s+BETWEEN\s+\?\s+AND\s+\?/)
     expect(preview).toMatch(/ORDER BY[\s\S]*`?id`?\s+ASC/)
+    await assertFinalEmployeeRows(page, responseData, [5, 10, 15, 45, 50, 55, 85, 90, 95], true)
   })
 })

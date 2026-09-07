@@ -18,7 +18,7 @@ public final class SchemaBootstrapMarker {
     private SchemaBootstrapMarker() {}
 
     /** schema/data.sql 的内容版本。任何 schema.sql/data.sql 结构性变更都应递增此值。 */
-    public static final int SCHEMA_VERSION = 2;
+    public static final int SCHEMA_VERSION = 3;
 
     private static final String H2_FILE_PREFIX = "jdbc:h2:file:";
     private static final String DEFAULT_DATA_DIR = "./data";

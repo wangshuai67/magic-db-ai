@@ -138,9 +138,9 @@ class OracleRownumPaginationTest {
         DataCompareServiceImpl service = new DataCompareServiceImpl(
                 mock(MetadataService.class), mock(DataSourceMapper.class), mock(DataSourcePasswordCrypto.class));
         Method m = DataCompareServiceImpl.class.getDeclaredMethod(
-                "buildChecksumSql", String.class, String.class, List.class, List.class);
+                "buildChecksumSql", String.class, String.class, String.class, List.class, List.class);
         m.setAccessible(true);
-        return (String) m.invoke(service, dbType, "EMP", List.of("ID"), List.of("ID", "NAME"));
+        return (String) m.invoke(service, dbType, null, "EMP", List.of("ID"), List.of("ID", "NAME"));
     }
 
     private String invokeBuildFetchSql(String dbType, String quotedTable, String orderByClause,

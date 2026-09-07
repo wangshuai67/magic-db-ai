@@ -59,6 +59,8 @@ public class DriverCenterServiceImpl implements DriverCenterService {
     private static final String BIGQUERY_DRIVER_CLASS = "com.google.cloud.bigquery.jdbc.BigQueryDriver";
     private static final String LEGACY_BIGQUERY_SAMPLE_URL =
             "jdbc:bigquery://https://www.googleapis.com/bigquery/v2:443;ProjectId=${database}";
+    private static final String LEGACY_MONGODB_DRIVER_KEY = "mongodb";
+    private static final String LEGACY_MONGODB_JDBC_DRIVER_CLASS = "com.mongodb.jdbc.MongoDriver";
 
     private final DriverDescriptorMapper descriptorMapper;
     private final DriverLibraryMapper libraryMapper;
@@ -108,6 +110,7 @@ public class DriverCenterServiceImpl implements DriverCenterService {
         return descriptorMapper.selectList(qw).stream()
                 .filter(descriptor -> !DriverKeyPolicy.isApplicationClasspathOnly(
                         descriptor.getDriverKey()))
+                .filter(descriptor -> !isLegacyMongoJdbcDescriptor(descriptor))
                 .map(this::toVO)
                 .collect(Collectors.toList());
     }
@@ -115,11 +118,12 @@ public class DriverCenterServiceImpl implements DriverCenterService {
     @Override
     public DriverVO get(String driverKey) {
         ensureSeedData();
-        DriverDTO defaults = defaultDriver(driverKey);
+        String canonicalKey = "mongodb".equalsIgnoreCase(driverKey) ? "mongodb-native" : driverKey;
+        DriverDTO defaults = defaultDriver(canonicalKey);
         if (defaults != null) {
             reconcileBuiltinDriver(defaults);
         }
-        return toVO(required(driverKey));
+        return toVO(required(canonicalKey));
     }
 
     @Override
@@ -256,7 +260,9 @@ public class DriverCenterServiceImpl implements DriverCenterService {
             if (resolvedType.isNative()) {
                 return null;
             }
-            defaultKey = keyOf(resolvedType);
+            defaultKey = resolvedType == DbTypeEnum.SCYLLADB
+                    ? keyOf(DbTypeEnum.CASSANDRA)
+                    : keyOf(resolvedType);
         } catch (Exception ignored) {
             // DataSourceService keeps dbType validation; this fallback is only for defensive resolution.
         }
@@ -601,9 +607,43 @@ public class DriverCenterServiceImpl implements DriverCenterService {
     }
 
     private void reconcileCatalogInTransaction() {
+        removeLegacyMongoJdbcDescriptors();
         for (DriverDTO defaults : defaultDrivers()) {
             reconcileBuiltinDriver(defaults);
         }
+    }
+
+    private void removeLegacyMongoJdbcDescriptors() {
+        List<DriverDescriptor> builtins = descriptorMapper.selectList(new LambdaQueryWrapper<DriverDescriptor>()
+                .eq(DriverDescriptor::getCustom, 0));
+        if (builtins == null) {
+            return;
+        }
+        for (DriverDescriptor descriptor : builtins) {
+            if (!isLegacyMongoJdbcDescriptor(descriptor)) {
+                continue;
+            }
+            for (DriverLibrary library : libraries(descriptor.getId())) {
+                if (libraryMapper.deleteById(library.getId()) != 1) {
+                    throw new IllegalStateException("历史 MongoDB JDBC 驱动库清理失败: " + library.getId());
+                }
+                driverRuntimeService.deleteLibraryFilesAfterCommit(library);
+            }
+            if (descriptorMapper.deleteById(descriptor.getId()) != 1) {
+                throw new IllegalStateException("历史 MongoDB JDBC 描述符清理失败: " + descriptor.getDriverKey());
+            }
+        }
+    }
+
+    private boolean isLegacyMongoJdbcDescriptor(DriverDescriptor descriptor) {
+        if (descriptor == null || truthy(descriptor.getCustom())) {
+            return false;
+        }
+        String driverKey = defaultString(descriptor.getDriverKey(), "").trim();
+        String sampleUrl = defaultString(descriptor.getSampleUrl(), "").trim();
+        return LEGACY_MONGODB_DRIVER_KEY.equalsIgnoreCase(driverKey)
+                || LEGACY_MONGODB_JDBC_DRIVER_CLASS.equals(descriptor.getDriverClass())
+                || sampleUrl.toLowerCase(Locale.ROOT).startsWith("jdbc:mongodb:");
     }
 
     void reconcileBuiltinDriver(DriverDTO defaults) {
@@ -620,7 +660,42 @@ public class DriverCenterServiceImpl implements DriverCenterService {
         migrateLegacyRedshiftDriverClass(descriptor, defaults);
         migrateLegacyGBase8sDriverClass(descriptor, defaults);
         migrateLegacyBigQueryDescriptor(descriptor, defaults);
+        migrateLegacyQdrantDescriptor(descriptor, defaults);
         appendMissingBuiltinLibraries(descriptor.getId(), defaults.getLibraries());
+    }
+
+    private void migrateLegacyQdrantDescriptor(DriverDescriptor descriptor, DriverDTO defaults) {
+        if (!"qdrant".equalsIgnoreCase(defaultString(descriptor.getDriverKey(), ""))
+                || truthy(descriptor.getCustom())
+                || defaults.getDefaultPort() == null) {
+            return;
+        }
+        boolean missingPort = descriptor.getDefaultPort() == null;
+        boolean legacyCategory = "sql".equalsIgnoreCase(defaultString(descriptor.getCategory(), ""))
+                && "vector".equalsIgnoreCase(defaultString(defaults.getCategory(), ""));
+        if (!missingPort && !legacyCategory) {
+            return;
+        }
+        LambdaUpdateWrapper<DriverDescriptor> update = new LambdaUpdateWrapper<DriverDescriptor>()
+                .set(missingPort, DriverDescriptor::getDefaultPort, defaults.getDefaultPort())
+                .set(legacyCategory, DriverDescriptor::getCategory, defaults.getCategory())
+                .eq(DriverDescriptor::getId, descriptor.getId())
+                .eq(DriverDescriptor::getDriverKey, descriptor.getDriverKey())
+                .eq(DriverDescriptor::getCustom, 0);
+        if (missingPort) {
+            update.isNull(DriverDescriptor::getDefaultPort);
+        }
+        if (legacyCategory) {
+            update.eq(DriverDescriptor::getCategory, "sql");
+        }
+        if (descriptorMapper.update(null, update) == 1) {
+            if (missingPort) {
+                descriptor.setDefaultPort(defaults.getDefaultPort());
+            }
+            if (legacyCategory) {
+                descriptor.setCategory(defaults.getCategory());
+            }
+        }
     }
 
     private void migrateLegacyRedshiftDriverClass(DriverDescriptor descriptor, DriverDTO defaults) {
@@ -1049,7 +1124,7 @@ public class DriverCenterServiceImpl implements DriverCenterService {
             case BIGQUERY -> 443;
             case ELASTICSEARCH -> 9200;
             case TDENGINE -> 6041;
-            case MONGODB -> 27017;
+            case MONGODB, MONGODB_NATIVE -> 27017;
             case IOTDB -> 6667;
             case KWDB -> 26257;
             case QUESTDB -> 8812;

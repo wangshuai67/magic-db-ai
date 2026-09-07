@@ -44,11 +44,14 @@ class PromptTemplateServiceImplUnitTest {
         assertFalse(prompt.contains("【"), "通用 SQL 时不应包含具体方言指导");
     }
 
-    @Test
-    void buildDesignTablePrompt_handlesMongoDB() {
-        String prompt = service.buildDesignTablePrompt("设计用户集合", "MongoDB Native");
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {
+            "MONGODB_NATIVE", "MONGODB", "MongoDB", "MongoDB Native", "MongoDBNative"
+    })
+    void buildDesignTablePrompt_routesMongoAliasesToNativePrompt(String dbType) {
+        String prompt = service.buildDesignTablePrompt("设计用户集合", dbType);
         assertTrue(prompt.contains("MongoDB 集合结构"), "MongoDB 时应设计集合结构");
-        assertFalse(prompt.contains("CREATE TABLE"), "MongoDB 时不应要求 CREATE TABLE");
+        assertFalse(prompt.contains("CREATE TABLE"), "MongoDB 时不应进入 SQL prompt");
     }
 
     @Test

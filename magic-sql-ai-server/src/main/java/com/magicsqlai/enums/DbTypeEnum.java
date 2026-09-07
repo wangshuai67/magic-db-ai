@@ -44,8 +44,10 @@ public enum DbTypeEnum {
     BIGQUERY("BigQuery", "com.google.cloud.bigquery.jdbc.BigQueryDriver", "jdbc:bigquery://https://bigquery.googleapis.com:443;ProjectId=${database};OAuthType=3", SchemaStrategy.CATALOG_THEN_SCHEMA, DriverFamily.BIGQUERY),
     ELASTICSEARCH("Elasticsearch", "org.elasticsearch.xpack.sql.jdbc.EsDriver", "jdbc:es://${host}:${port}", SchemaStrategy.CATALOG_ONLY, DriverFamily.ELASTICSEARCH),
     TDENGINE("TDengine", "com.taosdata.jdbc.rs.RestfulDriver", "jdbc:TAOS-RS://${host}:${port}/${database}", SchemaStrategy.CATALOG_ONLY, DriverFamily.TDENGINE),
-    MONGODB("MongoDB", "com.mongodb.jdbc.MongoDriver", "jdbc:mongodb://${host}:${port}/${database}", SchemaStrategy.CATALOG_ONLY, DriverFamily.MONGODB),
-    MONGODB_NATIVE("MongoDB Native", "", "", SchemaStrategy.CATALOG_ONLY, RuntimeKind.NATIVE),
+    /** @deprecated Historical MongoDB alias; canonicalized to {@link #MONGODB_NATIVE}. */
+    @Deprecated
+    MONGODB("MongoDB", "", "", SchemaStrategy.CATALOG_ONLY, RuntimeKind.NATIVE),
+    MONGODB_NATIVE("MongoDB", "", "", SchemaStrategy.CATALOG_ONLY, RuntimeKind.NATIVE),
     REDIS("Redis", "", "", SchemaStrategy.CATALOG_ONLY, RuntimeKind.NATIVE),
     KAFKA("Kafka", "", "", SchemaStrategy.FLAT, RuntimeKind.NATIVE),
     DUCKDB("DuckDB", "org.duckdb.DuckDBDriver", "jdbc:duckdb:${database}", SchemaStrategy.FLAT, DriverFamily.DUCKDB),
@@ -141,6 +143,15 @@ public enum DbTypeEnum {
     }
 
     public static DbTypeEnum fromName(String name) {
+        String normalized = name == null ? "" : name.trim()
+                .toUpperCase(java.util.Locale.ROOT)
+                .replace('-', '_')
+                .replace(' ', '_');
+        if ("MONGODB".equals(normalized)
+                || "MONGODB_NATIVE".equals(normalized)
+                || "MONGODBNATIVE".equals(normalized)) {
+            return MONGODB_NATIVE;
+        }
         return Arrays.stream(values())
                 .filter(e -> e.name().equalsIgnoreCase(name) || e.getDisplayName().equalsIgnoreCase(name))
                 .findFirst()
@@ -148,7 +159,9 @@ public enum DbTypeEnum {
     }
 
     public static List<DbTypeEnum> getSupportedTypes() {
-        return List.of(values());
+        return Arrays.stream(values())
+                .filter(dbType -> dbType != MONGODB)
+                .toList();
     }
 
     public boolean isNative() {
@@ -205,6 +218,9 @@ public enum DbTypeEnum {
         // GBase8s: 驱动属性使用 Informix 风格的分号参数，实例名与 Locale 由连接高级属性提供
         if (this == GBASE8S) {
             return buildGBase8sUrl(host, port, database, propertiesJson);
+        }
+        if (this == CASSANDRA || this == SCYLLADB) {
+            return buildCassandraUrl(host, port, database, propertiesJson);
         }
 
         boolean hasDatabase = database != null && !database.isBlank();
@@ -297,6 +313,17 @@ public enum DbTypeEnum {
             return base;
         }
         return base + "/" + db + ":" + params;
+    }
+
+    private String buildCassandraUrl(String host, Integer port, String database, String propertiesJson) {
+        String h = host != null ? host : "";
+        String p = port != null ? String.valueOf(port) : "";
+        String db = database != null ? database.trim() : "";
+        String base = "jdbc:cassandra://" + h + ":" + p + (db.isEmpty() ? "" : "/" + db);
+        String localDatacenter = parseProperties(propertiesJson).getOrDefault("localDatacenter", "").trim();
+        return localDatacenter.isEmpty()
+                ? base
+                : base + "?localdatacenter=" + localDatacenter;
     }
 
     private String extractExtraParams(String propertiesJson) {
@@ -446,7 +473,6 @@ public enum DbTypeEnum {
         CLICKHOUSE("generic", "com.clickhouse:clickhouse-jdbc:0.6.5"),
         DUCKDB("generic", "org.duckdb:duckdb_jdbc:1.1.3"),
         TDENGINE("generic", "com.taosdata.jdbc:taos-jdbcdriver:3.2.7"),
-        MONGODB("generic", "org.mongodb:mongodb-jdbc:2.1.4"),
         DB2("generic", "com.ibm.db2:jcc:12.1.5.0"),
         INFORMIX("generic", "com.ibm.informix:jdbc:15.0.1.2"),
         HIVE("generic", "org.apache.hive:hive-jdbc:jar:standalone:4.1.0"),

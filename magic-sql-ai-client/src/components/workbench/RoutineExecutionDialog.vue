@@ -33,6 +33,8 @@ interface Props {
   /** Oracle Package 成员重载身份；两者随成员节点透传到参数 API */
   subprogramId?: number
   overload?: string
+  /** PostgreSQL identity argument signature，用于同名 overload 精确定位 */
+  argSignature?: string
   objectKind?: 'procedure' | 'function'
 }
 
@@ -82,6 +84,14 @@ function toValueRow(parameter: RoutineParameter): RoutineParameterValue {
   }
 }
 
+function supportsRoutineParameterMetadata(dbType: string): boolean {
+  const normalized = dbType.toUpperCase().replace(/[\s_-]/g, '')
+  return [
+    'ORACLE', 'OCEANBASEORACLE', 'DM', 'SQLSERVER',
+    'POSTGRESQL', 'OPENGAUSS', 'GAUSSDB', 'KINGBASE', 'COCKROACHDB',
+  ].includes(normalized)
+}
+
 async function loadParameters() {
   if (!props.dataSourceId || !props.routineName) return
   const seq = ++requestSeq
@@ -96,11 +106,14 @@ async function loadParameters() {
       props.packageName || undefined,
       props.subprogramId,
       props.overload || undefined,
+      props.objectKind,
+      props.argSignature || undefined,
     )
     if (seq !== requestSeq) return
-    // request 拦截器已剥掉 Result 外壳，这里直接就是数组
-    const rows = Array.isArray(res) ? res : []
-    metadataAvailable.value = rows.length > 0
+    // request 拦截器已剥掉 Result 外壳；非数组不能伪装成“确认无参数”。
+    if (!Array.isArray(res)) throw new Error('参数元数据响应格式无效')
+    const rows = res
+    metadataAvailable.value = rows.length > 0 || supportsRoutineParameterMetadata(props.dbType)
     parameters.value = rows.map(toValueRow)
     regenerateSql(true)
   } catch (e: any) {
@@ -162,7 +175,8 @@ function handleOpenInEditor() {
 
 watch(
   () => [props.modelValue, props.dataSourceId, props.routineName, props.packageName,
-    props.subprogramId, props.overload, props.schemaName],
+    props.subprogramId, props.overload, props.schemaName, props.databaseName,
+    props.objectKind, props.argSignature, props.dbType],
   ([opened]) => {
     if (!opened) return
     sqlDirty.value = false
@@ -188,10 +202,19 @@ defineExpose({ loadParameters, regenerateSql })
         show-icon
         class="routine-exec__alert"
       >
-        当前数据库未提供参数元数据（或该对象无参数），已生成可编辑的调用模板
+        当前数据库未提供参数元数据，已生成可编辑的调用模板
+      </el-alert>
+      <el-alert
+        v-else-if="!loading && parameters.length === 0"
+        type="success"
+        :closable="false"
+        show-icon
+        class="routine-exec__alert"
+      >
+        已确认该对象无参数，已生成空参数调用 SQL
       </el-alert>
       <el-alert v-if="outputWarning" type="warning" :closable="false" show-icon class="routine-exec__alert">
-        存在 OUT / IN OUT 参数：当前版本不自动回收输出值，请在下方 SQL 中手工补全
+        存在 OUT / IN OUT / TABLE 参数：当前版本不自动回收输出值，请在下方 SQL 中手工补全
       </el-alert>
 
       <el-table v-if="parameters.length" :data="parameters" size="small" border max-height="260">

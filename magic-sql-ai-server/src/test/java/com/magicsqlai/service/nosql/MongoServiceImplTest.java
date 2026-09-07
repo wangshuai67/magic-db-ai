@@ -1,7 +1,6 @@
 package com.magicsqlai.service.nosql;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.magicsqlai.common.BusinessException;
 import com.magicsqlai.entity.DataSource;
 import com.magicsqlai.mapper.DataSourceMapper;
 import com.magicsqlai.service.DataSourcePasswordCrypto;
@@ -166,14 +165,17 @@ class MongoServiceImplTest {
     }
 
     @Test
-    void savedConfigurationRejectsMongoJdbcType() {
+    void savedConfigurationAcceptsHistoricalMongoAlias() {
+        DataSourcePasswordCrypto crypto = passwordCrypto();
         DataSource stored = storedDataSource(8L, "MONGODB");
-        MongoServiceImpl savedService = serviceWithSavedDataSource(stored, passwordCrypto());
+        stored.setPassword(crypto.encryptIfPresent("mongo-secret"));
+        MongoServiceImpl savedService = serviceWithSavedDataSource(stored, crypto);
 
-        BusinessException thrown = assertThrows(BusinessException.class,
-                () -> ReflectionTestUtils.invokeMethod(savedService, "getConfig", 8L));
+        DataSource resolved = ReflectionTestUtils.invokeMethod(savedService, "getConfig", 8L);
 
-        assertEquals("数据源类型不匹配，期望 MongoDB Native，实际 MongoDB", thrown.getMessage());
+        assertNotSame(stored, resolved);
+        assertEquals("MONGODB", resolved.getDbType());
+        assertEquals("mongo-secret", resolved.getPassword());
     }
 
     private MongoServiceImpl serviceWithSavedDataSource(DataSource stored, DataSourcePasswordCrypto crypto) {

@@ -127,6 +127,16 @@ describe('analyzeRisk', () => {
     expect(analyzeRisk('DELETE FROM users WHERE id = 1').level).toBe('none')
   })
 
+  it('EXPLAIN ANALYZE 会按实际执行的内层写语句判定风险', () => {
+    expect(analyzeRisk('EXPLAIN ANALYZE DELETE FROM users').level).toBe('high')
+    expect(analyzeRisk('EXPLAIN (ANALYZE, BUFFERS) UPDATE users SET active = false').level).toBe('high')
+    expect(analyzeRisk('EXPLAIN ANALYZE DELETE FROM users WHERE id = 1').level).toBe('none')
+  })
+
+  it('不带 ANALYZE 的 EXPLAIN 不会把仅生成计划的语句判为高危', () => {
+    expect(analyzeRisk('EXPLAIN DELETE FROM users').level).toBe('none')
+  })
+
   it('普通 SELECT 无风险', () => {
     expect(analyzeRisk('SELECT * FROM users').level).toBe('none')
   })

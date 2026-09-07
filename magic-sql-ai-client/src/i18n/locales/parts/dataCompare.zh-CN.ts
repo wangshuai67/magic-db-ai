@@ -14,6 +14,8 @@ export default {
     selectTargetDataSource: '选择目标数据源',
     targetDatabase: '目标数据库',
     selectDatabase: '选择数据库',
+    targetSchema: '目标 Schema',
+    selectSchema: '请选择 Schema',
     compareTables: '对比表',
     selectTables: '选择表（可多选）',
     options: '选项',

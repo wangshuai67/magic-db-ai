@@ -174,8 +174,8 @@ import {
   foreignKeyVO2Designer,
 } from '../../utils/ddlGenerator'
 import { needsSchemaSelector } from '../../utils/dbSchemaStrategy'
-import type { ColumnVO, IndexVO, TableDetail, TriggerVO, SequenceVO } from '../../api/metadata'
-import { getTables, getTableDetail } from '../../api/metadata'
+import type { ColumnVO, IndexVO, TableDetail, TriggerVO, SequenceVO, SequenceMetadataRow } from '../../api/metadata'
+import { getTables, getTableDetail, getSequences } from '../../api/metadata'
 import { executeSql } from '../../api/sql'
 import AiResultDialog from '../ai/AiResultDialog.vue'
 import TableDesignerHeader from './table-designer/TableDesignerHeader.vue'
@@ -330,6 +330,32 @@ let oldColumns: ColumnVO[] = []
 let oldIndices: IndexVO[] = []
 let oldTableOptions: DesignerTableOptions = {}
 
+function referencedSequenceNames(tableColumns: readonly ColumnVO[]): Set<string> {
+  const names = new Set<string>()
+  for (const column of tableColumns) {
+    const match = column.defaultValue?.match(/nextval\s*\(\s*'([^']+)'(?:::regclass)?/i)
+    if (!match) continue
+    const qualifiedName = match[1].replace(/''/g, "'")
+    const bareName = qualifiedName.split('.').pop()?.replace(/^"|"$/g, '').replace(/""/g, '"')
+    if (bareName) names.add(bareName.toLowerCase())
+  }
+  return names
+}
+
+function normalizeSequence(row: SequenceMetadataRow): SequenceVO | null {
+  const sequenceName = row.sequenceName ?? row.sequencename
+  if (!sequenceName) return null
+  return {
+    sequenceName,
+    startValue: row.startValue ?? row.start_value ?? null,
+    increment: row.increment ?? row.increment_by ?? null,
+    minValue: row.minValue ?? row.min_value ?? null,
+    maxValue: row.maxValue ?? row.max_value ?? null,
+    cycle: row.cycle ?? null,
+    cacheSize: row.cacheSize ?? row.cache_size ?? null,
+  }
+}
+
 // Initialize on mount + on existingTable change
 async function initFromProps() {
   columns.length = 0
@@ -379,10 +405,20 @@ async function initFromProps() {
       if (t.tableOptions.fillfactor) tableOptions.fillfactor = t.tableOptions.fillfactor
       oldTableOptions = { ...tableOptions }
     }
-    // Load sequences for PG/Oracle
-    if (showSequences.value) {
-      // Sequences will be loaded from a separate API if available
-      // For now, leave empty until backend getSequences endpoint is added
+    // PostgreSQL exposes schema-level sequences separately; only retain sequences
+    // referenced by this table's column defaults so every designer stays table-scoped.
+    if (isPGFam.value) {
+      try {
+        const referencedNames = referencedSequenceNames(t.columns || [])
+        const response = await getSequences(props.connectionId, props.schemaName)
+        const rows = ((response as any)?.data ?? response ?? []) as SequenceMetadataRow[]
+        sequences.value = rows
+          .map(normalizeSequence)
+          .filter((sequence): sequence is SequenceVO =>
+            sequence !== null && referencedNames.has(sequence.sequenceName.toLowerCase()))
+      } catch {
+        sequences.value = []
+      }
     }
   } else {
     tableName.value = ''
@@ -596,8 +632,8 @@ function removeCheck() {
 // Trigger drop
 async function dropTrigger(trigger: TriggerVO) {
   try {
-    await ElMessageBox.confirm(`确认删除触发器 "${trigger.triggerName}"？`, '删除触发器', { type: 'warning' })
-    const sql = generateDropTriggerSql(trigger.triggerName, tableName.value, props.dbType)
+    const sql = generateDropTriggerSql(trigger.triggerName, tableName.value, props.dbType, props.schemaName || undefined)
+    await ElMessageBox.confirm(`确认执行以下删除语句？\n\n${sql}`, '删除触发器', { type: 'warning' })
     const result = await executeSql({
       dataSourceId: props.connectionId,
       databaseName: props.database || undefined,

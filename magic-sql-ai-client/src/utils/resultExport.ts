@@ -4,6 +4,7 @@ import * as XLSX from 'xlsx'
 import { generateUpdateSqlForRow } from './dmlGenerator'
 import { saveBlob, textBlob } from './fileDownload'
 import { formatResultGrid } from '../features/export/resultGridAdapter'
+import { postgresBooleanLiteral } from './sqlBooleanDialect'
 
 export interface ResultColumn { prop: string; label: string }
 export interface ResultState {
@@ -54,7 +55,7 @@ export function escapeSqlValue(value: unknown, dbType = 'MYSQL'): string {
   if (value === null || value === undefined) return 'NULL'
   if (typeof value === 'number' && Number.isFinite(value)) return String(value)
   if (typeof value === 'bigint') return value.toString()
-  if (typeof value === 'boolean') return value ? 'TRUE' : 'FALSE'
+  if (typeof value === 'boolean') return postgresBooleanLiteral(value, dbType) ?? (value ? 'TRUE' : 'FALSE')
   if (value instanceof Date) return `'${value.toISOString()}'`
 
   const bytes = binaryBytes(value)

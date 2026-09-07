@@ -21,6 +21,7 @@ import {
   apiEvictMetadataCache,
   apiGetSqlSafety,
   apiGetTableDetail,
+  apiGetToolRecords,
   apiGetTables,
   apiUpdateSqlSafety,
 } from '../helpers/api-helpers'
@@ -38,6 +39,7 @@ import {
 
 type SupportedDbType = 'MySQL' | 'PostgreSQL' | 'Oracle' | 'SQLServer'
 
+const API_BASE_URL = process.env.TEST_BASE_URL || 'http://localhost:18080'
 const TABLE_FOLDER = /^表(?:\s*\(\d[\d,]*\))?$/
 
 /**
@@ -134,6 +136,224 @@ function qualify(dbType: SupportedDbType, schema: string | undefined, table: str
 /** Oracle 元数据一律大写回传，断言前统一口径。 */
 function expectedName(dbType: SupportedDbType, name: string): string {
   return dbType === 'Oracle' ? name.toUpperCase() : name
+}
+
+function mysqlOwnedObjectName(runId: string, suffix: string): string {
+  const name = `mdb_e2e_${runId}_${suffix}`
+  if (!/^mdb_e2e_[0-9]{14}_[a-z0-9]{1,4}_[a-z0-9_]+$/.test(name)) {
+    throw new Error(`拒绝使用非本轮 MySQL 对象名: ${name}`)
+  }
+  return name
+}
+
+function assertMysqlOwnedTables(fixture: DbNodeFixture, tableNames: readonly string[]): void {
+  if (fixture.dbType !== 'MySQL' || fixture.databaseName !== DB_NODE.MySQL) {
+    throw new Error(`拒绝在 MySQL/testdata 以外清理对象: ${fixture.dbType}/${fixture.databaseName}`)
+  }
+  const ownedPrefix = `mdb_e2e_${fixture.runId}_`
+  for (const tableName of tableNames) {
+    if (!tableName.startsWith(ownedPrefix) || !/^mdb_e2e_[a-z0-9_]+$/.test(tableName)) {
+      throw new Error(`拒绝清理非本轮 MySQL 表: ${tableName}`)
+    }
+  }
+}
+
+async function cleanupMysqlTablesAndVerify(
+  request: APIRequestContext,
+  fixture: DbNodeFixture,
+  tableNames: readonly string[],
+): Promise<void> {
+  const ownedTables = [...new Set(tableNames)]
+  assertMysqlOwnedTables(fixture, ownedTables)
+  const failures = await collectCleanupFailures([
+    ...[...ownedTables].reverse().map(tableName => ({
+      label: `drop MySQL table ${tableName}`,
+      run: async () => {
+        try {
+          await fixture.db.execute(`DROP TABLE ${quote('MySQL', tableName)}`)
+        } catch (error) {
+          if (!isMissingObjectError(error)) throw error
+        }
+      },
+    })),
+    {
+      label: 'verify MySQL information_schema tables removed',
+      run: async () => {
+        const names = ownedTables.map(name => `'${name}'`).join(', ')
+        const count = Number(await fixture.db.scalar(
+          `SELECT COUNT(*) AS residual_count FROM information_schema.tables`
+            + ` WHERE table_schema = '${fixture.databaseName}' AND table_name IN (${names})`,
+        ))
+        if (count !== 0) throw new Error(`information_schema 仍有 ${count} 张本轮表: ${ownedTables.join(', ')}`)
+      },
+    },
+    {
+      label: 'verify MySQL metadata tables removed',
+      run: async () => {
+        await apiEvictMetadataCache(request, fixture.dataSourceId)
+        const metadataTables = await apiGetTables(request, fixture.dataSourceId, fixture.databaseName)
+        const leftovers = ownedTables.filter(name => metadataTables.includes(name))
+        if (leftovers.length) throw new Error(`metadata 仍有本轮表: ${leftovers.join(', ')}`)
+      },
+    },
+  ])
+  if (failures.length) {
+    throw new Error(`MySQL 表清理失败: ${failures.map(f => `${f.label}: ${f.error}`).join('; ')}`)
+  }
+}
+
+async function cleanupMysqlToolRecordsAndVerify(
+  request: APIRequestContext,
+  fixture: DbNodeFixture,
+): Promise<void> {
+  if (
+    fixture.dbType !== 'MySQL'
+    || fixture.databaseName !== DB_NODE.MySQL
+    || fixture.connectionName !== mysqlOwnedObjectName(fixture.runId, 'dbnode_connection')
+  ) {
+    throw new Error(`拒绝清理非本轮 MySQL 工具记录: ${fixture.connectionName}`)
+  }
+  const records = (await apiGetToolRecords(request, {
+    dataSourceId: fixture.dataSourceId,
+    page: 1,
+    pageSize: 500,
+  })).records
+  const recordsInCreationOrder = [...records].sort((left, right) => left.id - right.id)
+  const failures = await collectCleanupFailures([...recordsInCreationOrder].reverse().map(record => ({
+    label: `delete MySQL tool record ${record.id}`,
+    run: async () => {
+      const response = await request.delete(`${API_BASE_URL}/api/tool-records/${record.id}`)
+      const text = await response.text()
+      const body = JSON.parse(text) as { code?: number; message?: string }
+      if (!response.ok() || body.code !== 200) {
+        throw new Error(`HTTP ${response.status()} code=${body.code} message=${body.message || '无'}`)
+      }
+    },
+  })))
+  const remaining = (await apiGetToolRecords(request, {
+    dataSourceId: fixture.dataSourceId,
+    page: 1,
+    pageSize: 500,
+  })).records
+  if (remaining.length) {
+    failures.push({
+      label: 'verify MySQL tool records removed',
+      error: `仍有本轮 datasource 工具记录: ${remaining.map(record => record.id).join(', ')}`,
+    })
+  }
+  if (failures.length) {
+    throw new Error(`MySQL 工具记录清理失败: ${failures.map(f => `${f.label}: ${f.error}`).join('; ')}`)
+  }
+}
+
+async function cleanupMysqlBackupsAndVerify(
+  request: APIRequestContext,
+  fixture: DbNodeFixture,
+  backupName: string,
+): Promise<void> {
+  const expectedName = mysqlOwnedObjectName(fixture.runId, 'dbnode_backup')
+  if (fixture.dbType !== 'MySQL' || fixture.databaseName !== DB_NODE.MySQL || backupName !== expectedName) {
+    throw new Error(`拒绝清理非本轮 MySQL 备份: ${backupName}`)
+  }
+  const readOwnedBackups = async (): Promise<Array<Record<string, unknown>>> => {
+    const response = await request.get(
+      `${API_BASE_URL}/api/backup/list?dataSourceId=${fixture.dataSourceId}`,
+    )
+    const text = await response.text()
+    const body = JSON.parse(text) as { code?: number; message?: string; data?: Array<Record<string, unknown>> }
+    if (!response.ok() || body.code !== 200) {
+      throw new Error(`读取备份失败: HTTP ${response.status()} code=${body.code} message=${body.message || '无'}`)
+    }
+    return (body.data ?? []).filter(item => item.name === backupName)
+  }
+  const backups = await readOwnedBackups()
+  const backupsInCreationOrder = [...backups]
+    .sort((left, right) => Number(left.id) - Number(right.id))
+  const failures = await collectCleanupFailures([...backupsInCreationOrder].reverse().map(backup => ({
+    label: `delete MySQL backup ${backup.id}`,
+    run: async () => {
+      const response = await request.delete(`${API_BASE_URL}/api/backup/${Number(backup.id)}`)
+      const text = await response.text()
+      const body = JSON.parse(text) as { code?: number; message?: string }
+      if (!response.ok() || body.code !== 200) {
+        throw new Error(`HTTP ${response.status()} code=${body.code} message=${body.message || '无'}`)
+      }
+    },
+  })))
+  const remaining = await readOwnedBackups()
+  if (remaining.length) {
+    failures.push({
+      label: 'verify MySQL backups removed',
+      error: `仍有本轮备份: ${remaining.map(item => item.id).join(', ')}`,
+    })
+  }
+  if (failures.length) {
+    throw new Error(`MySQL 备份清理失败: ${failures.map(f => `${f.label}: ${f.error}`).join('; ')}`)
+  }
+}
+
+async function cleanupBackupTaskAndVerify(
+  request: APIRequestContext,
+  fixture: DbNodeFixture,
+  taskId: string,
+): Promise<void> {
+  const taskUrl = `${API_BASE_URL}/api/backup/tasks/${encodeURIComponent(taskId)}`
+  await fixture.db.waitFor(
+    async () => {
+      const response = await request.get(taskUrl)
+      const text = await response.text()
+      const body = JSON.parse(text) as {
+        code?: number
+        message?: string
+        data?: { taskId?: string; status?: string }
+      }
+      if (!response.ok() || body.code !== 200) {
+        throw new Error(`读取备份任务失败: HTTP ${response.status()} code=${body.code} message=${body.message || '无'}`)
+      }
+      if (body.data?.taskId !== taskId) {
+        throw new Error(`备份任务标识不匹配: expected=${taskId} actual=${body.data?.taskId || '无'}`)
+      }
+      return body.data
+    },
+    task => ['COMPLETED', 'FAILED', 'CANCELED'].includes(String(task?.status ?? '').toUpperCase()),
+    { timeoutMs: 240_000, intervalMs: 2_000, description: `等待备份任务 ${taskId} 进入终态` },
+  )
+
+  const deleteResponse = await request.delete(taskUrl)
+  const deleteText = await deleteResponse.text()
+  const deleteBody = JSON.parse(deleteText) as { code?: number; message?: string }
+  if (!deleteResponse.ok() || deleteBody.code !== 200) {
+    throw new Error(
+      `删除备份任务失败: HTTP ${deleteResponse.status()} code=${deleteBody.code} message=${deleteBody.message || '无'}`,
+    )
+  }
+
+  const getResponse = await request.get(taskUrl)
+  const getText = await getResponse.text()
+  const getBody = JSON.parse(getText) as { code?: number; message?: string }
+  if (getBody.code !== 404) {
+    throw new Error(
+      `删除后 GET 仍能读取备份任务: HTTP ${getResponse.status()} code=${getBody.code} message=${getBody.message || '无'}`,
+    )
+  }
+
+  const listResponse = await request.get(
+    `${API_BASE_URL}/api/backup/tasks?dataSourceId=${fixture.dataSourceId}&limit=100`,
+  )
+  const listText = await listResponse.text()
+  const listBody = JSON.parse(listText) as {
+    code?: number
+    message?: string
+    data?: Array<{ taskId?: string }>
+  }
+  if (!listResponse.ok() || listBody.code !== 200) {
+    throw new Error(
+      `删除后读取备份任务列表失败: HTTP ${listResponse.status()} code=${listBody.code} message=${listBody.message || '无'}`,
+    )
+  }
+  if ((listBody.data ?? []).some(task => task.taskId === taskId)) {
+    throw new Error(`删除后任务列表仍有本轮备份任务: ${taskId}`)
+  }
 }
 
 /**
@@ -275,7 +495,9 @@ async function createFixture(
   const database = requireDatabase(dbType)
   const runId = createRunId()
   const suffix = runId.replace(/[^a-zA-Z0-9_]/g, '_').slice(-8).toLowerCase()
-  const connectionName = `E2E-DbNode-${dbType}-${runId}`
+  const connectionName = dbType === 'MySQL'
+    ? mysqlOwnedObjectName(runId, 'dbnode_connection')
+    : `E2E-DbNode-${dbType}-${runId}`
   const dataDir = path.resolve(process.cwd(), '..', '.data', `dbnode-e2e-${dbType}-${suffix}`)
   const downloadDir = path.join(dataDir, 'downloads')
   await fs.mkdir(downloadDir, { recursive: true })
@@ -289,8 +511,8 @@ async function createFixture(
   const defaultSchema = dbType === 'PostgreSQL' ? 'public' : dbType === 'SQLServer' ? 'dbo' : dbType === 'Oracle' ? databaseName : undefined
   const altSchema = HAS_ALT_SCHEMA[dbType] ? `e2e_alt_${suffix}` : undefined
 
-  const rawCustomer = `dbn_customer_${suffix}`
-  const rawOrder = `dbn_order_${suffix}`
+  const rawCustomer = dbType === 'MySQL' ? mysqlOwnedObjectName(runId, 'customer') : `dbn_customer_${suffix}`
+  const rawOrder = dbType === 'MySQL' ? mysqlOwnedObjectName(runId, 'order') : `dbn_order_${suffix}`
   const rawAlt = `dbn_alt_${suffix}`
   const customerTable = dbType === 'Oracle' ? rawCustomer.toUpperCase() : rawCustomer
   const orderTable = dbType === 'Oracle' ? rawOrder.toUpperCase() : rawOrder
@@ -314,9 +536,15 @@ async function createFixture(
     customerTable,
     orderTable,
     altTable,
-    customerIndex: `idx_${customerTable}_lvl`.slice(0, 28),
-    orderIndex: `idx_${orderTable}_cust`.slice(0, 28),
-    foreignKeyName: (dbType === 'Oracle' ? `FK_${suffix}_ORD_CUST`.toUpperCase() : `fk_${suffix}_ord_cust`).slice(0, 30),
+    customerIndex: dbType === 'MySQL'
+      ? mysqlOwnedObjectName(runId, 'customer_level_idx')
+      : `idx_${customerTable}_lvl`.slice(0, 28),
+    orderIndex: dbType === 'MySQL'
+      ? mysqlOwnedObjectName(runId, 'order_customer_idx')
+      : `idx_${orderTable}_cust`.slice(0, 28),
+    foreignKeyName: dbType === 'MySQL'
+      ? mysqlOwnedObjectName(runId, 'order_customer_fk')
+      : (dbType === 'Oracle' ? `FK_${suffix}_ORD_CUST`.toUpperCase() : `fk_${suffix}_ord_cust`).slice(0, 30),
     dataDir,
     downloadDir,
     db,
@@ -327,37 +555,51 @@ async function createFixture(
   const customerQ = qualify(dbType, defaultSchema, customerTable)
   const orderQ = qualify(dbType, defaultSchema, orderTable)
 
-  await db.execute(customerDdl(dbType, customerQ))
-  await db.execute(orderDdl(dbType, orderQ, customerQ, fixture.foreignKeyName))
-  await db.execute(
-    `CREATE INDEX ${quote(dbType, fixture.customerIndex)} ON ${customerQ} (${quote(dbType, levelColumn(dbType))})`,
-  )
-  const lvl = quote(dbType, levelColumn(dbType))
-  await db.execute(
-    `INSERT INTO ${customerQ} (${quote(dbType, 'id')}, ${quote(dbType, 'name')}, ${quote(dbType, 'email')}, ${lvl})`
-      + ` VALUES (1, 'dbnode-alpha', 'alpha@e2e.local', 3)`)
-  await db.execute(
-    `INSERT INTO ${customerQ} (${quote(dbType, 'id')}, ${quote(dbType, 'name')}, ${quote(dbType, 'email')}, ${lvl})`
-      + ` VALUES (2, 'dbnode-beta', 'beta@e2e.local', 5)`)
-  await db.execute(
-    `INSERT INTO ${orderQ} (${quote(dbType, 'id')}, ${quote(dbType, 'customer_id')}, ${quote(dbType, 'amount')})`
-      + ` VALUES (11, 1, 199.99)`)
-  await db.execute(
-    `INSERT INTO ${orderQ} (${quote(dbType, 'id')}, ${quote(dbType, 'customer_id')}, ${quote(dbType, 'amount')})`
-      + ` VALUES (12, 2, 88.50)`)
-
-  // CATALOG_THEN_SCHEMA：再挂一个 schema + 一张表。库节点作用域必须能看到它，
-  // schema 节点作用域必须看不到 —— 这就是「库级 ⊋ schema 级」的可观测证据。
-  if (altSchema && altTable) {
-    await db.execute(`CREATE SCHEMA ${quote(dbType, altSchema)}`)
-    const altQ = qualify(dbType, altSchema, altTable)
+  let setupError: unknown
+  try {
+    await db.execute(customerDdl(dbType, customerQ))
+    await db.execute(orderDdl(dbType, orderQ, customerQ, fixture.foreignKeyName))
     await db.execute(
-      `CREATE TABLE ${altQ} (${quote(dbType, 'id')} INT NOT NULL PRIMARY KEY, ${quote(dbType, 'tag')} VARCHAR(60) NOT NULL)`)
-    await db.execute(`INSERT INTO ${altQ} (${quote(dbType, 'id')}, ${quote(dbType, 'tag')}) VALUES (1, 'alt-scope-${suffix}')`)
-  }
+      `CREATE INDEX ${quote(dbType, fixture.customerIndex)} ON ${customerQ} (${quote(dbType, levelColumn(dbType))})`,
+    )
+    const lvl = quote(dbType, levelColumn(dbType))
+    await db.execute(
+      `INSERT INTO ${customerQ} (${quote(dbType, 'id')}, ${quote(dbType, 'name')}, ${quote(dbType, 'email')}, ${lvl})`
+        + ` VALUES (1, 'dbnode-alpha', 'alpha@e2e.local', 3)`)
+    await db.execute(
+      `INSERT INTO ${customerQ} (${quote(dbType, 'id')}, ${quote(dbType, 'name')}, ${quote(dbType, 'email')}, ${lvl})`
+        + ` VALUES (2, 'dbnode-beta', 'beta@e2e.local', 5)`)
+    await db.execute(
+      `INSERT INTO ${orderQ} (${quote(dbType, 'id')}, ${quote(dbType, 'customer_id')}, ${quote(dbType, 'amount')})`
+        + ` VALUES (11, 1, 199.99)`)
+    await db.execute(
+      `INSERT INTO ${orderQ} (${quote(dbType, 'id')}, ${quote(dbType, 'customer_id')}, ${quote(dbType, 'amount')})`
+        + ` VALUES (12, 2, 88.50)`)
 
-  await apiEvictMetadataCache(request, dataSourceId)
-  return fixture
+    // CATALOG_THEN_SCHEMA：再挂一个 schema + 一张表。库节点作用域必须能看到它，
+    // schema 节点作用域必须看不到 —— 这就是「库级 ⊋ schema 级」的可观测证据。
+    if (altSchema && altTable) {
+      await db.execute(`CREATE SCHEMA ${quote(dbType, altSchema)}`)
+      const altQ = qualify(dbType, altSchema, altTable)
+      await db.execute(
+        `CREATE TABLE ${altQ} (${quote(dbType, 'id')} INT NOT NULL PRIMARY KEY, ${quote(dbType, 'tag')} VARCHAR(60) NOT NULL)`)
+      await db.execute(`INSERT INTO ${altQ} (${quote(dbType, 'id')}, ${quote(dbType, 'tag')}) VALUES (1, 'alt-scope-${suffix}')`)
+    }
+
+    await apiEvictMetadataCache(request, dataSourceId)
+    return fixture
+  } catch (error) {
+    setupError = error
+    throw error
+  } finally {
+    if (dbType === 'MySQL' && setupError !== undefined) {
+      try {
+        await cleanupFixture(request, fixture)
+      } catch (cleanupError) {
+        throw new AggregateError([setupError, cleanupError], 'MySQL 夹具初始化与回滚均失败')
+      }
+    }
+  }
 }
 
 /**
@@ -366,6 +608,50 @@ async function createFixture(
  */
 async function cleanupFixture(request: APIRequestContext, fixture: DbNodeFixture): Promise<void> {
   const { dbType, defaultSchema, altSchema } = fixture
+  if (dbType === 'MySQL') {
+    // 创建顺序是目录 → 数据源 → 表 → 备份 → 工具记录；这里统一反转执行，且必须在
+    // 删除数据源前通过 information_schema 与刷新后的 metadata 双重确认表已消失。
+    const mysqlTablesInCreationOrder = [
+      fixture.customerTable,
+      fixture.orderTable,
+      mysqlOwnedObjectName(fixture.runId, 'fresh'),
+      mysqlOwnedObjectName(fixture.runId, 'ddl_replay'),
+      mysqlOwnedObjectName(fixture.runId, 'generator'),
+      mysqlOwnedObjectName(fixture.runId, 'transfer_dest'),
+    ]
+    const mysqlActions = [
+      {
+        label: 'remove MySQL temp dir',
+        run: () => fs.rm(fixture.dataDir, { recursive: true, force: true }),
+      },
+      {
+        label: 'delete MySQL datasource',
+        run: () => apiDeleteDataSource(request, fixture.dataSourceId).then(() => undefined),
+      },
+      {
+        label: 'drop and verify MySQL tables',
+        run: () => cleanupMysqlTablesAndVerify(request, fixture, mysqlTablesInCreationOrder),
+      },
+      {
+        label: 'delete and verify MySQL backup',
+        run: () => cleanupMysqlBackupsAndVerify(
+          request,
+          fixture,
+          mysqlOwnedObjectName(fixture.runId, 'dbnode_backup'),
+        ),
+      },
+      {
+        label: 'delete and verify MySQL tool records',
+        run: () => cleanupMysqlToolRecordsAndVerify(request, fixture),
+      },
+    ]
+    const failures = await collectCleanupFailures([...mysqlActions].reverse())
+    if (failures.length) {
+      throw new Error(`MySQL 夹具清理失败: ${failures.map(f => `${f.label}: ${f.error}`).join('; ')}`)
+    }
+    return
+  }
+
   // 只容忍「对象本来就不在」，其它错误必须冒出来 —— 否则清理失败会退化成
   // 「表还在」这种没有根因的报错。
   const drop = async (schema: string | undefined, table: string) => {
@@ -443,6 +729,74 @@ function treeTargets(fixture: DbNodeFixture): TreeTargets {
   return { connection, database, schema, folder }
 }
 
+async function clearObjectTreeSearch(page: Page): Promise<void> {
+  const search = page.locator('.left-panel .tree-search input').first()
+  await expect(search, '对象树搜索框必须可见').toBeVisible({ timeout: 15_000 })
+  if (await search.inputValue()) await search.fill('')
+  await expect(
+    page.locator('.left-panel .resource-tree .el-tree-node.is-hidden'),
+    '清空搜索后对象树节点不应继续被过滤隐藏',
+  ).toHaveCount(0, { timeout: 15_000 })
+}
+
+async function scrollTreeNodeIntoView(node: Locator, message: string, timeout = 30_000): Promise<void> {
+  await expect(node, message).toHaveCount(1, { timeout })
+  await expect(node, `${message}（节点仍被搜索过滤）`).not.toHaveClass(/\bis-hidden\b/, { timeout })
+  const row = node.locator(':scope > .el-tree-node__content > .tree-row').first()
+  await expect(row, message).toBeVisible({ timeout })
+  await row.scrollIntoViewIfNeeded()
+  await expect(row, `${message}（滚动后仍不在 viewport）`).toBeInViewport({ timeout })
+}
+
+async function loadTableBatchesUntilVisible(
+  page: Page,
+  targets: TreeTargets,
+  tableName: string,
+): Promise<void> {
+  await clearObjectTreeSearch(page)
+  await ensureDatabaseVisible(page, targets)
+  await expandTreeNode(page, targets.database, 40_000)
+  if (targets.schema) {
+    const schemaNode = treeNode(page, targets.schema)
+    await scrollTreeNodeIntoView(schemaNode, `schema 节点不可见: ${String(targets.schema.name)}`, 40_000)
+    await expandTreeNode(page, targets.schema, 40_000)
+  }
+  const folderNode = treeNode(page, targets.folder)
+  await scrollTreeNodeIntoView(folderNode, '表目录不可见', 60_000)
+  await expandTreeNode(page, targets.folder, 60_000)
+
+  const tableTarget: ObjectTreeNodeTarget = {
+    type: 'table',
+    name: tableName,
+    parentNames: targets.folder.parentNames
+      ? [...targets.folder.parentNames, TABLE_FOLDER]
+      : [TABLE_FOLDER],
+  }
+  const table = treeNode(page, tableTarget)
+  for (let batch = 0; (await table.count()) === 0; batch += 1) {
+    if (batch >= 40) throw new Error(`加载 40 批后仍未找到表 ${tableName}`)
+
+    const loadMoreRow = folderNode
+      .locator(':scope > .el-tree-node__children > .el-tree-node > .el-tree-node__content > .tree-row.is-load-more')
+      .first()
+    await expect(loadMoreRow, `未找到表 ${tableName}，且对象树已无“加载更多”节点`).toBeVisible({ timeout: 10_000 })
+    const previousText = await loadMoreRow.textContent()
+    await loadMoreRow.scrollIntoViewIfNeeded()
+    await expect(loadMoreRow, '“加载更多”节点滚动后应在 viewport 内').toBeInViewport({ timeout: 10_000 })
+    await loadMoreRow.click()
+    await expect.poll(async () => {
+      if ((await table.count()) > 0) return true
+      const nextText = await folderNode
+        .locator(':scope > .el-tree-node__children > .el-tree-node > .el-tree-node__content > .tree-row.is-load-more')
+        .first()
+        .textContent()
+        .catch(() => null)
+      return nextText === null || nextText !== previousText
+    }, { timeout: 10_000, message: '对象树“加载更多”未推进' }).toBe(true)
+  }
+  await scrollTreeNodeIntoView(table, `表节点不可见: ${tableName}`, 30_000)
+}
+
 async function openWorkspace(page: Page, fixture: DbNodeFixture): Promise<TreeTargets> {
   await page.addInitScript(() => {
     sessionStorage.setItem('session.localUnlocked', '1')
@@ -452,17 +806,21 @@ async function openWorkspace(page: Page, fixture: DbNodeFixture): Promise<TreeTa
   await page.goto(`/workspace?connectionId=${fixture.dataSourceId}`)
   await expect(page.locator('.workbench-main, .editor').first()).toBeVisible({ timeout: 20_000 })
   const targets = treeTargets(fixture)
-  await expandTreeNode(page, targets.connection, 40_000)
-  await expect(treeNode(page, targets.database)).toBeVisible({ timeout: 30_000 })
+  await ensureDatabaseVisible(page, targets)
   return targets
 }
 
-/** 库节点右键前先确保它可见（弹窗关闭后树可能被折叠或被搜索框过滤）。 */
+/** 库节点右键前清空过滤，展开并滚动到真实可点击位置。 */
 async function ensureDatabaseVisible(page: Page, targets: TreeTargets): Promise<void> {
-  const node = treeNode(page, targets.database)
-  if (await node.isVisible().catch(() => false)) return
+  await clearObjectTreeSearch(page)
+  const connectionNode = treeNode(page, targets.connection)
+  await scrollTreeNodeIntoView(connectionNode, `数据源节点不可见: ${String(targets.connection.name)}`, 40_000)
   await expandTreeNode(page, targets.connection, 40_000)
-  await expect(node).toBeVisible({ timeout: 30_000 })
+  await scrollTreeNodeIntoView(
+    treeNode(page, targets.database),
+    `库节点不可见: ${String(targets.database.name)}`,
+    30_000,
+  )
 }
 
 async function openDbNodeMenu(page: Page, targets: TreeTargets, labels: string[]): Promise<void> {
@@ -540,6 +898,32 @@ for (const dbType of ['MySQL', 'PostgreSQL', 'Oracle', 'SQLServer'] as const) {
     })
 
     test.afterAll(async () => {
+      if (dbType === 'MySQL') {
+        let failures: Awaited<ReturnType<typeof collectCleanupFailures>> = []
+        try {
+          failures = await collectCleanupFailures([
+            {
+              label: 'cleanup MySQL fixture',
+              run: async () => {
+                if (fixture) await cleanupFixture(apiContext, fixture)
+              },
+            },
+            {
+              label: 'restore SQL safety',
+              run: async () => {
+                if (originalSqlSafety) await apiUpdateSqlSafety(apiContext, originalSqlSafety)
+              },
+            },
+          ])
+        } finally {
+          await apiContext?.dispose()
+        }
+        if (failures.length) {
+          throw new Error(`MySQL afterAll 清理失败: ${failures.map(f => `${f.label}: ${f.error}`).join('; ')}`)
+        }
+        return
+      }
+
       try {
         if (fixture) await cleanupFixture(apiContext, fixture)
         if (originalSqlSafety) await apiUpdateSqlSafety(apiContext, originalSqlSafety).catch(() => undefined)
@@ -548,8 +932,14 @@ for (const dbType of ['MySQL', 'PostgreSQL', 'Oracle', 'SQLServer'] as const) {
       }
     })
 
-    test.beforeEach(() => {
+    test.beforeEach(({ errorMonitor }) => {
       test.setTimeout(300_000)
+      // 工作台销毁编辑器时会取消尚未完成的内联补全；只认领该精确端点的取消类错误，
+      // 其它 endpoint 或其它失败原因仍由全局 requestfailed 门禁报告。
+      errorMonitor.allowRequestFailure(
+        /\/api\/ai\/inline-complete(?:\?|$)/,
+        /(?:ERR_ABORTED|aborted|cancelled|canceled)/i,
+      )
     })
 
     test('库节点作用域 = 全部 schema 并集（前置口径校验）', async ({ request }) => {
@@ -663,9 +1053,11 @@ for (const dbType of ['MySQL', 'PostgreSQL', 'Oracle', 'SQLServer'] as const) {
       expect(countValue, 'SQL 窗口在库上下文下应查到 2 行客户数据').toBe(2)
 
       // 3) 刷新：新建的表在刷新后出现在树上（真实元数据重载，不是缓存）
-      const freshTable = dbType === 'Oracle'
-        ? `DBN_FRESH_${fixture.suffix}`.toUpperCase()
-        : `dbn_fresh_${fixture.suffix}`
+      const freshTable = dbType === 'MySQL'
+        ? mysqlOwnedObjectName(fixture.runId, 'fresh')
+        : dbType === 'Oracle'
+          ? `DBN_FRESH_${fixture.suffix}`.toUpperCase()
+          : `dbn_fresh_${fixture.suffix}`
       const freshQ = qualify(dbType, fixture.defaultSchema, freshTable)
       await fixture.db.execute(`CREATE TABLE ${freshQ} (${quote(dbType, 'id')} INT NOT NULL PRIMARY KEY)`)
       try {
@@ -682,20 +1074,22 @@ for (const dbType of ['MySQL', 'PostgreSQL', 'Oracle', 'SQLServer'] as const) {
         // 单纯加长超时没用——要等的不是渲染，是"再刷一次"，所以整段重试。
         await expect(async () => {
           await openDbNodeMenu(page, targets, ['刷新'])
-          await expandTreeNode(page, targets.database, 40_000)
-          if (targets.schema) await expandTreeNode(page, targets.schema, 40_000)
-          await expandTreeNode(page, targets.folder, 60_000)
-          const search = page.locator('.left-panel input').first()
+          await loadTableBatchesUntilVisible(page, targets, expectedName(dbType, freshTable))
+          const search = page.locator('.left-panel .tree-search input').first()
           await expect(search).toBeVisible({ timeout: 15_000 })
           await search.fill(freshTable)
           await expect(freshNode).toBeVisible({ timeout: 20_000 })
         }).toPass({ timeout: 150_000, intervals: [1_000, 2_000, 5_000] })
-        await page.locator('.left-panel input').first().fill('')
+        await clearObjectTreeSearch(page)
       } finally {
-        await fixture.db
-          .execute(dbType === 'Oracle' ? `DROP TABLE ${freshQ} CASCADE CONSTRAINTS` : `DROP TABLE ${freshQ}`)
-          .catch(() => undefined)
-        await apiEvictMetadataCache(request, fixture.dataSourceId).catch(() => undefined)
+        if (dbType === 'MySQL') {
+          await cleanupMysqlTablesAndVerify(request, fixture, [freshTable])
+        } else {
+          await fixture.db
+            .execute(dbType === 'Oracle' ? `DROP TABLE ${freshQ} CASCADE CONSTRAINTS` : `DROP TABLE ${freshQ}`)
+            .catch(() => undefined)
+          await apiEvictMetadataCache(request, fixture.dataSourceId).catch(() => undefined)
+        }
       }
 
       // 4) 复制库名：剪贴板内容就是库节点名
@@ -824,7 +1218,9 @@ for (const dbType of ['MySQL', 'PostgreSQL', 'Oracle', 'SQLServer'] as const) {
       // 只断言文本包含 CREATE TABLE 的话，语法错误的 DDL 一样能过：
       // 后端六处拼列定义原先都输出 `NOT NULL DEFAULT x`，Oracle 上直接 ORA-00907。
       // 这里把导出的客户表 DDL 改个表名重新执行一遍，用目标库自己的解析器做裁判。
-      const replayTable = fixture.db.objectName('ddl_replay').slice(0, 26)
+      const replayTable = dbType === 'MySQL'
+        ? mysqlOwnedObjectName(fixture.runId, 'ddl_replay')
+        : fixture.db.objectName('ddl_replay').slice(0, 26)
       const replayName = dbType === 'Oracle' ? replayTable.toUpperCase() : replayTable
       const extracted = extractCreateTableStatement(tablesOnlySql, fixture.customerTable)
       expect(extracted, `导出内容里应能定位到客户表的 CREATE TABLE:\n${tablesOnlySql.slice(0, 800)}`)
@@ -858,7 +1254,11 @@ for (const dbType of ['MySQL', 'PostgreSQL', 'Oracle', 'SQLServer'] as const) {
           `等级列的 DEFAULT 应被导出并重放: ${JSON.stringify(levelCol)}`,
         ).not.toBe('')
       } finally {
-        await fixture.db.execute(`DROP TABLE ${qualify(dbType, fixture.defaultSchema, replayName)}`).catch(() => {})
+        if (dbType === 'MySQL') {
+          await cleanupMysqlTablesAndVerify(request, fixture, [replayName])
+        } else {
+          await fixture.db.execute(`DROP TABLE ${qualify(dbType, fixture.defaultSchema, replayName)}`).catch(() => {})
+        }
       }
     })
 
@@ -915,7 +1315,11 @@ for (const dbType of ['MySQL', 'PostgreSQL', 'Oracle', 'SQLServer'] as const) {
 
     test('批量数据生成 + 查看数据生成任务：真实写入行数与数据可回查', async ({ page, request }) => {
       const targets = await openWorkspace(page, fixture)
-      const genTable = dbType === 'Oracle' ? `DBN_GEN_${fixture.suffix}`.toUpperCase() : `dbn_gen_${fixture.suffix}`
+      const genTable = dbType === 'MySQL'
+        ? mysqlOwnedObjectName(fixture.runId, 'generator')
+        : dbType === 'Oracle'
+          ? `DBN_GEN_${fixture.suffix}`.toUpperCase()
+          : `dbn_gen_${fixture.suffix}`
       const genQ = qualify(dbType, fixture.defaultSchema, genTable)
       const nameCol = dbType === 'Oracle' ? 'GEN_NAME' : 'gen_name'
       const qtyCol = dbType === 'Oracle' ? 'GEN_QTY' : 'gen_qty'
@@ -1006,10 +1410,14 @@ for (const dbType of ['MySQL', 'PostgreSQL', 'Oracle', 'SQLServer'] as const) {
         ).toBeVisible({ timeout: 60_000 })
         await closeTopDialog(page)
       } finally {
-        await fixture.db
-          .execute(dbType === 'Oracle' ? `DROP TABLE ${genQ} CASCADE CONSTRAINTS` : `DROP TABLE ${genQ}`)
-          .catch(() => undefined)
-        await apiEvictMetadataCache(request, fixture.dataSourceId).catch(() => undefined)
+        if (dbType === 'MySQL') {
+          await cleanupMysqlTablesAndVerify(request, fixture, [genTable])
+        } else {
+          await fixture.db
+            .execute(dbType === 'Oracle' ? `DROP TABLE ${genQ} CASCADE CONSTRAINTS` : `DROP TABLE ${genQ}`)
+            .catch(() => undefined)
+          await apiEvictMetadataCache(request, fixture.dataSourceId).catch(() => undefined)
+        }
       }
     })
 
@@ -1061,8 +1469,13 @@ for (const dbType of ['MySQL', 'PostgreSQL', 'Oracle', 'SQLServer'] as const) {
     test('备份与恢复：库级备份表数=并集口径，且导出文件含真实数据', async ({ page, request }) => {
       const targets = await openWorkspace(page, fixture)
       const dbScope = await apiGetTables(request, fixture.dataSourceId, fixture.databaseName)
-      const backupName = `e2e-dbnode-${dbType}-${fixture.suffix}`
+      const backupName = dbType === 'MySQL'
+        ? mysqlOwnedObjectName(fixture.runId, 'dbnode_backup')
+        : `e2e-dbnode-${dbType}-${fixture.suffix}`
       let backupId: number | undefined
+      let backupFilePath: string | undefined
+      let backupTaskId: string | undefined
+      let restoreTaskId: string | undefined
 
       await openDbNodeMenu(page, targets, ['备份与恢复…'])
       const backupPage = page.locator('.backup-page')
@@ -1103,7 +1516,18 @@ for (const dbType of ['MySQL', 'PostgreSQL', 'Oracle', 'SQLServer'] as const) {
           ),
           newDialog.getByRole('button', { name: '开始后台备份', exact: true }).click(),
         ])
-        expect(createResponse.ok(), await createResponse.text().catch(() => '')).toBeTruthy()
+        const createText = await createResponse.text()
+        const createBody = JSON.parse(createText) as {
+          code?: number
+          message?: string
+          data?: { taskId?: string }
+        }
+        if (typeof createBody.data?.taskId === 'string' && createBody.data.taskId.trim()) {
+          backupTaskId = createBody.data.taskId
+        }
+        expect(createResponse.ok(), createText).toBeTruthy()
+        expect(createBody.code, createText).toBe(200)
+        expect(backupTaskId, `创建备份必须返回本轮 taskId: ${createText}`).toBeTruthy()
 
         // 真实回查备份记录：状态完成 + 表数与库级并集一致（这正是之前 Oracle/PG 出错的地方）
         // 注意：后台任务的 status 是大写（COMPLETED），备份记录列表的 status 是小写
@@ -1119,7 +1543,9 @@ for (const dbType of ['MySQL', 'PostgreSQL', 'Oracle', 'SQLServer'] as const) {
           { timeoutMs: 240_000, intervalMs: 2_000, description: '等待备份完成' },
         )
         backupId = Number(record?.id)
+        backupFilePath = typeof record?.filePath === 'string' ? record.filePath : undefined
         expect(String(record?.status).toUpperCase(), `备份应成功: ${JSON.stringify(record)}`).toBe('COMPLETED')
+        expect(backupFilePath, `完成的备份必须返回物理文件路径: ${JSON.stringify(record)}`).toBeTruthy()
 
         // 备份表数不能拿「树的库级并集」当等式：树走 JDBC getTables，会把系统 schema
         // 的内部表也算进来（实测 SQLServer testdb 的 sys.trace_xe_action_map /
@@ -1153,13 +1579,180 @@ for (const dbType of ['MySQL', 'PostgreSQL', 'Oracle', 'SQLServer'] as const) {
           // 回归钉子：系统 schema 的内部表不能被备份进来
           expect(content).not.toMatch(/trace_xe_action_map|trace_xe_event_map/)
         }
+
+        if (dbType === 'MySQL') {
+          // MySQL 的库级脚本按 TABLE_NAME 排序，首条可执行语句是 SHOW CREATE TABLE 生成的
+          // CREATE TABLE（不带 IF NOT EXISTS）。恢复到同一个 testdata 会在首条语句就因对象已存在失败，
+          // 因而既真实覆盖 UI → RESTORE task → 执行器链路，又不会在共享库产生部分恢复写入。
+          const firstCreate = content.match(/CREATE\s+TABLE\s+(IF\s+NOT\s+EXISTS\s+)?`([^`]+)`/i)
+          expect(firstCreate, 'MySQL 备份应能解析出首条 CREATE TABLE').not.toBeNull()
+          expect(firstCreate?.[1], '首条 DDL 不应带 IF NOT EXISTS，否则同库恢复会产生写入').toBeUndefined()
+          const firstTableName = firstCreate![2]
+          const firstTableCount = Number(await fixture.db.scalar(
+            `SELECT COUNT(*) AS object_count FROM information_schema.tables`
+              + ` WHERE table_schema = '${fixture.databaseName}' AND table_name = '${firstTableName}'`,
+          ))
+          expect(firstTableCount, `恢复前首条 DDL 的目标表必须已存在: ${firstTableName}`).toBe(1)
+
+          const ownedPrefix = `mdb_e2e_${fixture.runId}_`
+          const ownedTablesSql = `SELECT TABLE_NAME FROM information_schema.tables`
+            + ` WHERE table_schema = '${fixture.databaseName}'`
+            + ` AND LEFT(TABLE_NAME, ${ownedPrefix.length}) = '${ownedPrefix}' ORDER BY TABLE_NAME`
+          const ownedBeforeResult = await fixture.db.query(ownedTablesSql)
+          const ownedBefore = (ownedBeforeResult.data ?? []).map(row => String(Object.values(row)[0]))
+          expect(ownedBefore, '恢复前本轮对象应只有两张夹具表').toEqual(
+            [fixture.customerTable, fixture.orderTable].sort(),
+          )
+          const rowsBefore = [
+            Number(await fixture.db.scalar(`SELECT COUNT(*) AS row_count FROM ${quote('MySQL', fixture.customerTable)}`)),
+            Number(await fixture.db.scalar(`SELECT COUNT(*) AS row_count FROM ${quote('MySQL', fixture.orderTable)}`)),
+          ]
+
+          await backupPage.locator('.backup-toolbar').getByRole('button', { name: '刷新', exact: true }).click()
+          const backupRow = backupPage.locator('.el-table__row').filter({ hasText: backupName }).first()
+          await expect(backupRow, '备份完成后列表应出现本轮记录').toBeVisible({ timeout: 30_000 })
+          await backupRow.getByRole('button', { name: '恢复', exact: true }).click()
+          const confirmDialog = page.locator('.el-message-box:visible').filter({ hasText: '确认后台恢复' }).last()
+          await expect(confirmDialog, '点击恢复后应出现风险确认').toContainText(
+            `将把“${backupName}”恢复到 ${fixture.databaseName}`,
+          )
+
+          const [restoreResponse] = await Promise.all([
+            page.waitForResponse(
+              response => response.url().includes('/api/backup/tasks')
+                && response.request().method() === 'POST'
+                && response.request().postData()?.includes('"RESTORE"') === true,
+              { timeout: 120_000 },
+            ),
+            confirmDialog.getByRole('button', { name: '确认恢复', exact: true }).click(),
+          ])
+          const restoreRequest = restoreResponse.request().postDataJSON() as Record<string, unknown>
+          expect(restoreRequest, '恢复请求必须携带当前库与本轮备份').toEqual({
+            taskType: 'RESTORE',
+            dataSourceId: fixture.dataSourceId,
+            databaseName: fixture.databaseName,
+            backupId,
+          })
+          const restoreText = await restoreResponse.text()
+          const restoreBody = JSON.parse(restoreText) as {
+            code?: number
+            message?: string
+            data?: { taskId?: string }
+          }
+          if (typeof restoreBody.data?.taskId === 'string' && restoreBody.data.taskId.trim()) {
+            restoreTaskId = restoreBody.data.taskId
+          }
+          expect(restoreResponse.ok(), restoreText).toBeTruthy()
+          expect(restoreBody.code, restoreText).toBe(200)
+          expect(restoreTaskId, `创建恢复必须返回本轮 taskId: ${restoreText}`).toBeTruthy()
+
+          const restoreTask = await fixture.db.waitFor(
+            async () => {
+              const response = await request.get(
+                `${API_BASE_URL}/api/backup/tasks/${encodeURIComponent(restoreTaskId!)}`,
+              )
+              const text = await response.text()
+              const body = JSON.parse(text) as {
+                code?: number
+                message?: string
+                data?: Record<string, unknown>
+              }
+              if (!response.ok() || body.code !== 200) {
+                throw new Error(
+                  `读取恢复任务失败: HTTP ${response.status()} code=${body.code} message=${body.message || '无'}`,
+                )
+              }
+              return body.data
+            },
+            task => ['COMPLETED', 'FAILED', 'CANCELED'].includes(String(task?.status ?? '').toUpperCase()),
+            { timeoutMs: 240_000, intervalMs: 1_000, description: `等待恢复任务 ${restoreTaskId} 进入终态` },
+          )
+          expect(restoreTask?.taskType, JSON.stringify(restoreTask)).toBe('RESTORE')
+          expect(restoreTask?.backupId, JSON.stringify(restoreTask)).toBe(backupId)
+          expect(restoreTask?.status, JSON.stringify(restoreTask)).toBe('FAILED')
+          expect(Number(restoreTask?.completedUnits), JSON.stringify(restoreTask)).toBe(0)
+          expect(Number(restoreTask?.failedUnits), JSON.stringify(restoreTask)).toBe(1)
+          const restoreError = String(restoreTask?.errorMessage ?? '')
+          expect(restoreError).toContain('第 1 条 SQL 执行失败（目标库可能已部分恢复）')
+          expect(restoreError).toContain(firstTableName)
+          expect(restoreError).toContain('SQL: CREATE TABLE')
+
+          const ownedAfterResult = await fixture.db.query(ownedTablesSql)
+          const ownedAfter = (ownedAfterResult.data ?? []).map(row => String(Object.values(row)[0]))
+          expect(ownedAfter, '首条 SQL 冲突失败后不应新增或删除本轮对象').toEqual(ownedBefore)
+          const rowsAfter = [
+            Number(await fixture.db.scalar(`SELECT COUNT(*) AS row_count FROM ${quote('MySQL', fixture.customerTable)}`)),
+            Number(await fixture.db.scalar(`SELECT COUNT(*) AS row_count FROM ${quote('MySQL', fixture.orderTable)}`)),
+          ]
+          expect(rowsAfter, '首条 SQL 冲突失败后夹具数据行数不应变化').toEqual(rowsBefore)
+        }
       } finally {
-        if (backupId) await request.delete(`/api/backup/${backupId}`).catch(() => undefined)
-        await closeTopDialog(page)
+        if (dbType === 'MySQL') {
+          const failures = await collectCleanupFailures([
+            ...(restoreTaskId
+              ? [{
+                  label: `delete and verify restore task ${restoreTaskId}`,
+                  run: () => cleanupBackupTaskAndVerify(request, fixture, restoreTaskId!),
+                }]
+              : []),
+            ...(backupTaskId
+              ? [{
+                  label: `delete and verify backup task ${backupTaskId}`,
+                  run: () => cleanupBackupTaskAndVerify(request, fixture, backupTaskId!),
+                }]
+              : []),
+            {
+              label: 'delete and verify MySQL backup',
+              run: () => cleanupMysqlBackupsAndVerify(request, fixture, backupName),
+            },
+            ...(backupId && backupFilePath
+              ? [{
+                  label: `verify MySQL backup file ${backupFilePath} removed`,
+                  run: async () => {
+                    // H2 自增序列在环境重建后可能复用旧 backupId，不能把同 ID 的历史孤儿文件
+                    // 误认成本轮所有物；本轮只拥有后端响应返回的精确路径及对应临时文件。
+                    for (const candidate of [backupFilePath!, `${backupFilePath}.tmp`]) {
+                      const exists = await fs.access(candidate).then(
+                        () => true,
+                        (error: NodeJS.ErrnoException) => {
+                          if (error.code === 'ENOENT') return false
+                          throw error
+                        },
+                      )
+                      if (exists) throw new Error(`本轮备份文件仍存在: ${candidate}`)
+                    }
+                  },
+                }]
+              : []),
+            { label: 'close MySQL backup dialog', run: () => closeTopDialog(page) },
+          ])
+          if (failures.length) {
+            throw new Error(`MySQL 备份 finally 清理失败: ${failures.map(f => `${f.label}: ${f.error}`).join('; ')}`)
+          }
+        } else {
+          const failures = await collectCleanupFailures([
+            ...(backupTaskId
+              ? [{
+                  label: `delete and verify backup task ${backupTaskId}`,
+                  run: () => cleanupBackupTaskAndVerify(request, fixture, backupTaskId!),
+                }]
+              : []),
+            {
+              label: 'delete backup record',
+              run: async () => {
+                if (backupId) await request.delete(`/api/backup/${backupId}`).catch(() => undefined)
+              },
+            },
+            { label: 'close backup dialog', run: () => closeTopDialog(page) },
+          ])
+          if (failures.length) {
+            throw new Error(`备份 finally 清理失败: ${failures.map(f => `${f.label}: ${f.error}`).join('; ')}`)
+          }
+        }
       }
     })
 
-    test('数据同步 / 数据传输 / 数据对比：从库节点带入正确作用域并真实比对', async ({ page }) => {
+    test('数据同步 / 数据传输 / 数据对比：从库节点带入正确作用域并真实比对', async ({ page, request }) => {
       const targets = await openWorkspace(page, fixture)
 
       // 数据同步：以自身库为源真实比较一次，差异结果必须出来（同库自比 = 无差异）
@@ -1201,14 +1794,17 @@ for (const dbType of ['MySQL', 'PostgreSQL', 'Oracle', 'SQLServer'] as const) {
       // 「MySQL 同库表映射传输后展示行数」用例，PG / Oracle / SQLServer 的
       // 真实传输此前没有任何覆盖，而传输要按方言拼 INSERT 和建表，
       // 恰恰是最容易在非 MySQL 上炸的一环。
-      const destTable = dbType === 'Oracle'
-        ? `DBN_DEST_${fixture.suffix}`.toUpperCase().slice(0, 28)
-        : `dbn_dest_${fixture.suffix}`
+      const destTable = dbType === 'MySQL'
+        ? mysqlOwnedObjectName(fixture.runId, 'transfer_dest')
+        : dbType === 'Oracle'
+          ? `DBN_DEST_${fixture.suffix}`.toUpperCase().slice(0, 28)
+          : `dbn_dest_${fixture.suffix}`
       const destQ = qualify(dbType, fixture.defaultSchema, destTable)
       // 刻意不预建目标表：让传输自己走「建表 + 灌数据」全程（transferMode 默认
       // both，目标表不存在时 createTargetTable=true）。这样类型映射和各方言的
       // CREATE TABLE 拼装也在覆盖范围内，而不只是 INSERT。
-      await fixture.db.execute(`DROP TABLE ${destQ}`).catch(() => undefined)
+      // MySQL 名字按 runId 唯一，不做任何运行前扫描/删除；其它数据库保持原流程。
+      if (dbType !== 'MySQL') await fixture.db.execute(`DROP TABLE ${destQ}`).catch(() => undefined)
       try {
         await openDbNodeMenu(page, targets, ['数据传输…'])
         const transferDialog = page
@@ -1295,9 +1891,13 @@ for (const dbType of ['MySQL', 'PostgreSQL', 'Oracle', 'SQLServer'] as const) {
         expect(await fingerprint(destQ), '目标表内容指纹应与源表一致').toBe(await fingerprint(srcQ))
         await closeTopDialog(page)
       } finally {
-        await fixture.db
-          .execute(dbType === 'Oracle' ? `DROP TABLE ${destQ} CASCADE CONSTRAINTS` : `DROP TABLE ${destQ}`)
-          .catch(() => undefined)
+        if (dbType === 'MySQL') {
+          await cleanupMysqlTablesAndVerify(request, fixture, [destTable])
+        } else {
+          await fixture.db
+            .execute(dbType === 'Oracle' ? `DROP TABLE ${destQ} CASCADE CONSTRAINTS` : `DROP TABLE ${destQ}`)
+            .catch(() => undefined)
+        }
       }
 
       // 数据对比：以客户表自比，真实调用后端对比并断言「完全一致」

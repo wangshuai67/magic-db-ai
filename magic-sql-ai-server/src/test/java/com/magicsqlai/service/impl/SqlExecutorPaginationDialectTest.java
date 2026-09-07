@@ -64,6 +64,21 @@ class SqlExecutorPaginationDialectTest {
         assertTrue(cause.getMessage().contains("Hive"), cause.getMessage());
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"CASSANDRA", "SCYLLADB"})
+    void cassandraFamily_offsetZero_appendsLimitOnly(String dbType) throws Exception {
+        assertEquals("SELECT * FROM t LIMIT 10",
+                invokeBuildPaginatedSql("SELECT * FROM t", dbType, 0, 10));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"CASSANDRA", "SCYLLADB"})
+    void cassandraFamily_positiveOffset_throwsExplicitError(String dbType) {
+        BusinessException error = assertThrows(BusinessException.class,
+                () -> invokeBuildPaginatedSql("SELECT * FROM t", dbType, 10, 10));
+        assertTrue(error.getMessage().contains("不支持 OFFSET"), error.getMessage());
+    }
+
     @Test
     void spark_usesLimitThenOffset() throws Exception {
         assertEquals("SELECT * FROM t LIMIT 10 OFFSET 20",

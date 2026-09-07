@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.magicsqlai.common.BusinessException;
 import com.magicsqlai.common.DbContextSwitcher;
+import com.magicsqlai.common.SqlDialectHelper;
 import com.magicsqlai.config.DataExportSchemaInitializer;
 import com.magicsqlai.config.DynamicDataSource;
 import com.magicsqlai.config.SqlSafetyConfig;
@@ -623,9 +624,31 @@ public class DataExportServiceImpl implements DataExportService {
             Object value = rs.getObject(index);
             if (value instanceof byte[] bytes) return Base64.getEncoder().encodeToString(bytes);
             if (value instanceof java.sql.Array array) return array.getArray();
-            if (value instanceof java.sql.Timestamp ts) return TemporalFormatter.formatTimestamp(ts);
+            if (value instanceof java.sql.Timestamp ts) {
+                try {
+                    if (rs.getMetaData().getColumnType(index) == java.sql.Types.TIMESTAMP_WITH_TIMEZONE) {
+                        java.time.OffsetDateTime offset = rs.getObject(index, java.time.OffsetDateTime.class);
+                        if (offset != null) return TemporalFormatter.format(offset);
+                    }
+                } catch (Exception ignored) {
+                    // 驱动不支持 JDBC 4.2 typed getObject 时保留 Timestamp 回退。
+                }
+                return TemporalFormatter.formatTimestamp(ts);
+            }
             if (value instanceof java.sql.Date d) return d.toLocalDate().format(java.time.format.DateTimeFormatter.ISO_LOCAL_DATE);
-            if (value instanceof java.sql.Time t) return t.toLocalTime().format(java.time.format.DateTimeFormatter.ofPattern("HH:mm:ss"));
+            if (value instanceof java.sql.Time t) {
+                try {
+                    if (rs.getMetaData().getColumnType(index) == java.sql.Types.TIME_WITH_TIMEZONE) {
+                        java.time.OffsetTime offset = rs.getObject(index, java.time.OffsetTime.class);
+                        if (offset != null) return TemporalFormatter.format(offset);
+                    }
+                    java.time.LocalTime local = rs.getObject(index, java.time.LocalTime.class);
+                    if (local != null) return TemporalFormatter.format(local);
+                } catch (Exception ignored) {
+                    // java.sql.Time 本身不携带亚秒；仅在驱动支持时读取更高精度类型。
+                }
+                return TemporalFormatter.format(t.toLocalTime());
+            }
             if (value instanceof java.time.temporal.TemporalAccessor temporal) return TemporalFormatter.format(temporal);
             return value;
         } catch (Exception e) {
@@ -647,7 +670,7 @@ public class DataExportServiceImpl implements DataExportService {
 
     private String csvValue(Object value) {
         if (value == null) return "";
-        String s = String.valueOf(value);
+        String s = value instanceof BigDecimal decimal ? decimal.toPlainString() : String.valueOf(value);
         return s.matches(".*[\",\\r\\n].*") ? "\"" + s.replace("\"", "\"\"") + "\"" : s;
     }
 
@@ -659,6 +682,11 @@ public class DataExportServiceImpl implements DataExportService {
             Object value = values.get(i);
             if (value == null) {
                 sb.append("null");
+            } else if (value instanceof BigDecimal decimal) {
+                sb.append('"').append(decimal.toPlainString()).append('"');
+            } else if (value instanceof java.math.BigInteger
+                    || value instanceof Long l && (l > 9007199254740991L || l < -9007199254740991L)) {
+                sb.append('"').append(value).append('"');
             } else if (value instanceof Number || value instanceof Boolean) {
                 sb.append(value);
             } else {
@@ -686,15 +714,18 @@ public class DataExportServiceImpl implements DataExportService {
         sb.append(") VALUES (");
         for (int i = 0; i < values.size(); i++) {
             if (i > 0) sb.append(", ");
-            sb.append(sqlValue(values.get(i)));
+            sb.append(sqlValue(values.get(i), dbType));
         }
         return sb.append(");").toString();
     }
 
-    private String sqlValue(Object value) {
+    private String sqlValue(Object value, String dbType) {
         if (value == null) return "NULL";
-        if (value instanceof Number && !(value instanceof BigDecimal)) return String.valueOf(value);
-        if (value instanceof Boolean b) return b ? "1" : "0";
+        if (value instanceof BigDecimal decimal) return decimal.toPlainString();
+        if (value instanceof Number) return String.valueOf(value);
+        if (value instanceof Boolean b) {
+            return SqlDialectHelper.isPGFamily(dbType) ? (b ? "TRUE" : "FALSE") : (b ? "1" : "0");
+        }
         return "'" + String.valueOf(value).replace("'", "''") + "'";
     }
 
@@ -950,7 +981,12 @@ public class DataExportServiceImpl implements DataExportService {
         private void writeCell(Cell cell, Object value) {
             if (value == null) {
                 cell.setBlank();
-            } else if (value instanceof Number n && !(value instanceof BigDecimal)) {
+            } else if (value instanceof BigDecimal decimal) {
+                cell.setCellValue(decimal.toPlainString());
+            } else if (value instanceof java.math.BigInteger
+                    || value instanceof Long l && (l > 9007199254740991L || l < -9007199254740991L)) {
+                cell.setCellValue(String.valueOf(value));
+            } else if (value instanceof Number n) {
                 cell.setCellValue(n.doubleValue());
             } else if (value instanceof Boolean b) {
                 cell.setCellValue(b);

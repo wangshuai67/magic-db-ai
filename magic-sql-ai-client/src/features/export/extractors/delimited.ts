@@ -1,4 +1,4 @@
-﻿import type {
+import type {
   CustomDelimitedExtractorConfig,
   DelimitedExtractorOptions,
   Extractor,
@@ -41,6 +41,7 @@ const SAFE_CUSTOM_KEYS = new Set([
   'quoteCharacter',
   'escapeMode',
   'alwaysQuote',
+  'preventFormulaInjection',
   'prefix',
   'suffix',
   'nullText',
@@ -114,9 +115,14 @@ function quoteEscape(value: string, options: ResolvedDelimitedOptions): string {
 
 function formatCell(value: unknown, options: ResolvedDelimitedOptions): string {
   const text = formatTextValue(value, { ...options, unicodeEscape: 'preserve' })
+  const safeText = options.preventFormulaInjection
+    && typeof value === 'string'
+    && /^[=+\-@\t\r]/.test(text)
+    ? `'${text}`
+    : text
   const escaped = options.escapeMode === 'backslash'
-    ? backslashEscape(text, options)
-    : quoteEscape(text, options)
+    ? backslashEscape(safeText, options)
+    : quoteEscape(safeText, options)
   return escapeUnicode(escaped, options.unicodeEscape)
 }
 
@@ -203,6 +209,9 @@ export function validateCustomDelimitedConfig(config: unknown): CustomDelimitedE
   }
   if (record.alwaysQuote !== undefined && typeof record.alwaysQuote !== 'boolean') {
     throw new Error('alwaysQuote must be a boolean')
+  }
+  if (record.preventFormulaInjection !== undefined && typeof record.preventFormulaInjection !== 'boolean') {
+    throw new Error('preventFormulaInjection must be a boolean')
   }
   if (record.escapeMode !== undefined && !['quote', 'backslash'].includes(record.escapeMode as string)) {
     throw new Error(`Unsupported escapeMode: ${String(record.escapeMode)}`)

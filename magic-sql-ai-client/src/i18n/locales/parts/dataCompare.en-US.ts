@@ -14,6 +14,8 @@ export default {
     selectTargetDataSource: 'Select a target data source',
     targetDatabase: 'Target Database',
     selectDatabase: 'Select a database',
+    targetSchema: 'Target Schema',
+    selectSchema: 'Select a schema',
     compareTables: 'Tables to Compare',
     selectTables: 'Select tables (multiple allowed)',
     options: 'Options',

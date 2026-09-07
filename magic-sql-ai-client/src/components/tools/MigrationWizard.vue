@@ -26,12 +26,34 @@
                   :value="ds.id"
                 />
               </el-select>
-              <el-select v-model="form.sourceDatabase" placeholder="选择数据库" style="width: 200px" :disabled="!sourceDatabases.length">
+              <el-select
+                v-model="form.sourceDatabase"
+                placeholder="选择数据库"
+                style="width: 200px"
+                :disabled="!sourceDatabases.length"
+                @change="onSourceDatabaseChange"
+              >
                 <el-option
                   v-for="db in sourceDatabases"
                   :key="db"
                   :label="db"
                   :value="db"
+                />
+              </el-select>
+              <el-select
+                v-if="sourceSchemaVisible"
+                v-model="form.sourceSchema"
+                placeholder="选择源 Schema"
+                filterable
+                style="width: 180px"
+                :loading="loadingSourceSchemas"
+                data-testid="migration-source-schema"
+              >
+                <el-option
+                  v-for="schema in sourceSchemas"
+                  :key="schema"
+                  :label="schema"
+                  :value="schema"
                 />
               </el-select>
             </div>
@@ -47,12 +69,34 @@
                   :value="ds.id"
                 />
               </el-select>
-              <el-select v-model="form.targetDatabase" placeholder="选择数据库" style="width: 200px" :disabled="!targetDatabases.length">
+              <el-select
+                v-model="form.targetDatabase"
+                placeholder="选择数据库"
+                style="width: 200px"
+                :disabled="!targetDatabases.length"
+                @change="onTargetDatabaseChange"
+              >
                 <el-option
                   v-for="db in targetDatabases"
                   :key="db"
                   :label="db"
                   :value="db"
+                />
+              </el-select>
+              <el-select
+                v-if="targetSchemaVisible"
+                v-model="form.targetSchema"
+                placeholder="选择目标 Schema"
+                filterable
+                style="width: 180px"
+                :loading="loadingTargetSchemas"
+                data-testid="migration-target-schema"
+              >
+                <el-option
+                  v-for="schema in targetSchemas"
+                  :key="schema"
+                  :label="schema"
+                  :value="schema"
                 />
               </el-select>
               <el-select
@@ -127,8 +171,8 @@
         <div v-if="!executing && !result" class="execute-summary">
           <h4>即将执行以下迁移任务：</h4>
           <ul>
-            <li>源：{{ getConnectionName(form.sourceConnectionId) }} / {{ form.sourceDatabase }}</li>
-            <li>目标：{{ getConnectionName(form.targetConnectionId) }} / {{ form.targetDatabase }}</li>
+            <li>源：{{ getConnectionName(form.sourceConnectionId) }} / {{ form.sourceDatabase }}<template v-if="form.sourceSchema"> / {{ form.sourceSchema }}</template></li>
+            <li>目标：{{ getConnectionName(form.targetConnectionId) }} / {{ form.targetDatabase }}<template v-if="form.targetSchema"> / {{ form.targetSchema }}</template></li>
             <li>表数量：{{ form.tables.length }}</li>
             <li>迁移结构：{{ form.migrateStructure ? '是' : '否' }}</li>
             <li>迁移数据：{{ form.migrateData ? '是' : '否' }}</li>
@@ -197,7 +241,7 @@
 import { ref, computed, onMounted } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useDataSourceStore } from '@/stores/datasource'
-import { getDatabases, getTables } from '@/api/metadata'
+import { getDatabases, getSchemas, getTables } from '@/api/metadata'
 import { executeMigration, type MigrationExecuteRequest, type MigrationExecuteResult } from '@/api/migration'
 
 const dsStore = useDataSourceStore()
@@ -205,12 +249,16 @@ const dsStore = useDataSourceStore()
 const currentStep = ref(0)
 const executing = ref(false)
 const loadingTables = ref(false)
+const loadingSourceSchemas = ref(false)
+const loadingTargetSchemas = ref(false)
 
 const form = ref<MigrationExecuteRequest>({
   sourceConnectionId: 0,
   sourceDatabase: '',
+  sourceSchema: '',
   targetConnectionId: 0,
   targetDatabase: '',
+  targetSchema: '',
   targetVersion: '',
   tables: [],
   migrateStructure: true,
@@ -224,8 +272,17 @@ const form = ref<MigrationExecuteRequest>({
 const dataSources = computed(() => dsStore.dataSources)
 const sourceDatabases = ref<string[]>([])
 const targetDatabases = ref<string[]>([])
+const sourceSchemas = ref<string[]>([])
+const targetSchemas = ref<string[]>([])
 const availableTables = ref<string[]>([])
 const result = ref<MigrationExecuteResult | null>(null)
+
+const POSTGRES_SCHEMA_TYPES = new Set([
+  'POSTGRESQL', 'GREENPLUM', 'OPENGAUSS', 'GAUSSDB', 'KINGBASE', 'KINGBASE_ES',
+  'COCKROACHDB', 'REDSHIFT', 'CLOUDBERRY', 'KWDB', 'YUGABYTEDB', 'ALLOYDB',
+  'HIGHGO', 'VASTBASE', 'TIMESCALEDB', 'EDB', 'NEON', 'SUPABASE', 'RISINGWAVE',
+  'MATERIALIZE', 'CRATEDB', 'AURORA_POSTGRESQL'
+])
 
 const TARGET_VERSION_OPTIONS: Record<string, { label: string; value: string }[]> = {
   DM: [
@@ -246,6 +303,11 @@ const TARGET_VERSION_OPTIONS: Record<string, { label: string; value: string }[]>
   ]
 }
 
+const sourceSchemaRequired = computed(() => requiresSchema(form.value.sourceConnectionId))
+const targetSchemaRequired = computed(() => requiresSchema(form.value.targetConnectionId))
+const sourceSchemaVisible = computed(() => sourceSchemaRequired.value || sourceSchemas.value.length > 0)
+const targetSchemaVisible = computed(() => targetSchemaRequired.value || targetSchemas.value.length > 0)
+
 const targetVersionOptions = computed(() => {
   if (!form.value.targetConnectionId) return []
   const targetDs = dataSources.value.find(ds => ds.id === form.value.targetConnectionId)
@@ -255,8 +317,12 @@ const targetVersionOptions = computed(() => {
 
 const canProceed = computed(() => {
   if (currentStep.value === 0) {
-    return form.value.sourceConnectionId > 0 && form.value.sourceDatabase &&
-           form.value.targetConnectionId > 0 && form.value.targetDatabase
+    return Boolean(
+      form.value.sourceConnectionId > 0 && form.value.sourceDatabase &&
+      (!sourceSchemaRequired.value || form.value.sourceSchema) &&
+      form.value.targetConnectionId > 0 && form.value.targetDatabase &&
+      (!targetSchemaRequired.value || form.value.targetSchema)
+    )
   }
   if (currentStep.value === 1) {
     return form.value.tables.length > 0
@@ -271,9 +337,27 @@ onMounted(() => {
   dsStore.fetchDataSources()
 })
 
+function normalizeDbType(dbType?: string) {
+  return (dbType || '').trim().toUpperCase().replace(/[\s-]+/g, '_')
+}
+
+function requiresSchema(connectionId: number) {
+  const dataSource = dataSources.value.find(ds => ds.id === connectionId)
+  return POSTGRES_SCHEMA_TYPES.has(normalizeDbType(dataSource?.dbType))
+}
+
+function selectDefaultSchema(schemas: string[]) {
+  if (schemas.includes('public')) return 'public'
+  return schemas.length === 1 ? schemas[0] : ''
+}
+
 async function onSourceConnectionChange() {
   form.value.sourceDatabase = ''
+  form.value.sourceSchema = ''
+  form.value.tables = []
   sourceDatabases.value = []
+  sourceSchemas.value = []
+  availableTables.value = []
   if (form.value.sourceConnectionId) {
     try {
       sourceDatabases.value = await getDatabases(form.value.sourceConnectionId)
@@ -285,8 +369,10 @@ async function onSourceConnectionChange() {
 
 async function onTargetConnectionChange() {
   form.value.targetDatabase = ''
+  form.value.targetSchema = ''
   form.value.targetVersion = ''
   targetDatabases.value = []
+  targetSchemas.value = []
   if (form.value.targetConnectionId) {
     try {
       targetDatabases.value = await getDatabases(form.value.targetConnectionId)
@@ -296,16 +382,58 @@ async function onTargetConnectionChange() {
   }
 }
 
+async function onSourceDatabaseChange() {
+  form.value.sourceSchema = ''
+  form.value.tables = []
+  sourceSchemas.value = []
+  availableTables.value = []
+  if (!sourceSchemaRequired.value || !form.value.sourceDatabase) return
+
+  loadingSourceSchemas.value = true
+  try {
+    sourceSchemas.value = await getSchemas(form.value.sourceConnectionId, form.value.sourceDatabase)
+    form.value.sourceSchema = selectDefaultSchema(sourceSchemas.value)
+  } catch (error: any) {
+    ElMessage.error(error.message || '加载源 Schema 列表失败')
+  } finally {
+    loadingSourceSchemas.value = false
+  }
+}
+
+async function onTargetDatabaseChange() {
+  form.value.targetSchema = ''
+  targetSchemas.value = []
+  if (!targetSchemaRequired.value || !form.value.targetDatabase) return
+
+  loadingTargetSchemas.value = true
+  try {
+    targetSchemas.value = await getSchemas(form.value.targetConnectionId, form.value.targetDatabase)
+    form.value.targetSchema = selectDefaultSchema(targetSchemas.value)
+  } catch (error: any) {
+    ElMessage.error(error.message || '加载目标 Schema 列表失败')
+  } finally {
+    loadingTargetSchemas.value = false
+  }
+}
+
 async function loadSourceTables() {
   if (loadingTables.value) return
   if (!form.value.sourceConnectionId || !form.value.sourceDatabase) {
     ElMessage.warning('请先选择源数据库')
     return
   }
+  if (sourceSchemaRequired.value && !form.value.sourceSchema) {
+    ElMessage.warning('请先选择源 Schema')
+    return
+  }
 
   loadingTables.value = true
   try {
-    availableTables.value = await getTables(form.value.sourceConnectionId, form.value.sourceDatabase, '')
+    availableTables.value = await getTables(
+      form.value.sourceConnectionId,
+      form.value.sourceDatabase,
+      form.value.sourceSchema || ''
+    )
     ElMessage.success(`加载到 ${availableTables.value.length} 个表`)
   } catch (error: any) {
     ElMessage.error(error.message || '加载表列表失败')

@@ -52,10 +52,37 @@ class SqlExecutorSafeColumnValueTest {
     }
 
     @Test
-    void integerAndBigDecimal_untouched() throws Exception {
-        assertEquals(7, invokeSafeColumnValue(rsReturning(7), 1));
-        java.math.BigDecimal bd = new java.math.BigDecimal("12345678901234567890.5");
-        assertEquals(bd, invokeSafeColumnValue(rsReturning(bd), 1));
+    void exactNumericTypesUseSafeJsonStringsWhileOrdinaryNumbersKeepTheirTypes() throws Exception {
+        assertEquals("12345678901234567890.123456789012345678",
+                invokeSafeColumnValue(rsReturning(new java.math.BigDecimal("12345678901234567890.123456789012345678")), 1));
+        assertEquals("1.230000000000000000",
+                invokeSafeColumnValue(rsReturning(new java.math.BigDecimal("1.230000000000000000")), 1));
+        assertEquals("1000", invokeSafeColumnValue(rsReturning(new java.math.BigDecimal("1E+3")), 1));
+        assertEquals("123456789012345678901234567890",
+                invokeSafeColumnValue(rsReturning(new java.math.BigInteger("123456789012345678901234567890")), 1));
+
+        assertInstanceOf(Integer.class, invokeSafeColumnValue(rsReturning(7), 1));
+        assertInstanceOf(Short.class, invokeSafeColumnValue(rsReturning((short) 8), 1));
+        assertInstanceOf(Float.class, invokeSafeColumnValue(rsReturning(1.25f), 1));
+        assertInstanceOf(Double.class, invokeSafeColumnValue(rsReturning(2.5d), 1));
+    }
+
+    @Test
+    void sanitizeRowsUsesTheSameExactNumericBoundary() {
+        java.util.Map<String, Object> row = new java.util.LinkedHashMap<>();
+        row.put("amount", new java.math.BigDecimal("12345678901234567890.120000000000000000"));
+        row.put("big_id", new java.math.BigInteger("123456789012345678901"));
+        row.put("safe_long", 42L);
+        row.put("unsafe_long", Long.MIN_VALUE);
+        row.put("nil", null);
+
+        SqlExecutorServiceImpl.sanitizeRows(java.util.List.of(row));
+
+        assertEquals("12345678901234567890.120000000000000000", row.get("amount"));
+        assertEquals("123456789012345678901", row.get("big_id"));
+        assertEquals(42L, row.get("safe_long"));
+        assertEquals(Long.toString(Long.MIN_VALUE), row.get("unsafe_long"));
+        assertNull(row.get("nil"));
     }
 
     @Test
@@ -80,6 +107,38 @@ class SqlExecutorSafeColumnValueTest {
     void sqlTime_formattedAsTimeString() throws Exception {
         java.sql.Time t = java.sql.Time.valueOf("10:20:30");
         assertEquals("10:20:30", invokeSafeColumnValue(rsReturning(t), 1));
+    }
+
+    @Test
+    void timestampWithMicrosPreservesSixDigits() throws Exception {
+        java.sql.Timestamp ts = java.sql.Timestamp.valueOf("2026-09-12 13:45:57.123456");
+        assertEquals("2026-09-12 13:45:57.123456", invokeSafeColumnValue(rsReturning(ts), 1));
+    }
+
+    @Test
+    void sqlTimeUsesJdbc42LocalTimeWhenDriverCanPreserveMicros() throws Exception {
+        ResultSet rs = rsReturning(java.sql.Time.valueOf("13:45:57"));
+        java.sql.ResultSetMetaData meta = mock(java.sql.ResultSetMetaData.class);
+        when(rs.getMetaData()).thenReturn(meta);
+        when(meta.getColumnType(1)).thenReturn(java.sql.Types.TIME);
+        when(rs.getObject(1, java.time.LocalTime.class))
+                .thenReturn(java.time.LocalTime.parse("13:45:57.123456"));
+
+        assertEquals("13:45:57.123456", invokeSafeColumnValue(rs, 1));
+    }
+
+    @Test
+    void timestamptzUsesJdbc42OffsetWithoutChangingInstant() throws Exception {
+        ResultSet rs = rsReturning(java.sql.Timestamp.valueOf("2026-09-12 13:45:57.123456"));
+        java.sql.ResultSetMetaData meta = mock(java.sql.ResultSetMetaData.class);
+        java.time.OffsetDateTime offset = java.time.OffsetDateTime.parse("2026-09-12T13:45:57.123456Z");
+        when(rs.getMetaData()).thenReturn(meta);
+        when(meta.getColumnType(1)).thenReturn(java.sql.Types.TIMESTAMP_WITH_TIMEZONE);
+        when(rs.getObject(1, java.time.OffsetDateTime.class)).thenReturn(offset);
+
+        String result = (String) invokeSafeColumnValue(rs, 1);
+        assertEquals("2026-09-12 13:45:57.123456Z", result);
+        assertEquals(offset.toInstant(), java.time.OffsetDateTime.parse(result.replace(' ', 'T')).toInstant());
     }
 
     @Test
@@ -132,30 +191,22 @@ class SqlExecutorSafeColumnValueTest {
     }
 
     @Test
-    void offsetDateTime_convertsToLocalTime() throws Exception {
-        // PostgreSQL timestamptz 可能返回 OffsetDateTime
-        java.time.OffsetDateTime odt = java.time.OffsetDateTime.parse("2026-08-04T10:30:00+08:00");
+    void offsetDateTime_preservesFractionAndOffset() throws Exception {
+        java.time.OffsetDateTime odt = java.time.OffsetDateTime.parse("2026-08-04T10:30:00.123456+08:00");
         String result = (String) invokeSafeColumnValue(rsReturning(odt), 1);
-        assertTrue(result.matches("\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}"));
-        assertFalse(result.contains("T"));
-        assertFalse(result.contains("+"));
+        assertEquals("2026-08-04 10:30:00.123456+08:00", result);
+        assertEquals(odt.toInstant(), java.time.OffsetDateTime.parse(result.replace(' ', 'T')).toInstant());
     }
 
     @Test
-    void instant_convertsToSystemTimezone() throws Exception {
-        java.time.Instant instant = java.time.Instant.parse("2026-08-04T02:30:00Z");
-        String result = (String) invokeSafeColumnValue(rsReturning(instant), 1);
-        assertTrue(result.matches("\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}"));
-        assertFalse(result.contains("T"));
-        assertFalse(result.contains("Z"));
+    void instant_usesStableUtcProtocol() throws Exception {
+        java.time.Instant instant = java.time.Instant.parse("2026-08-04T02:30:00.123456Z");
+        assertEquals("2026-08-04 02:30:00.123456Z", invokeSafeColumnValue(rsReturning(instant), 1));
     }
 
     @Test
-    void zonedDateTime_stripsTimezone() throws Exception {
-        java.time.ZonedDateTime zdt = java.time.ZonedDateTime.parse("2026-08-04T10:30:00+08:00[Asia/Shanghai]");
-        String result = (String) invokeSafeColumnValue(rsReturning(zdt), 1);
-        assertTrue(result.startsWith("2026-08-04 10:30:00"));
-        assertFalse(result.contains("Asia"));
-        assertFalse(result.contains("+"));
+    void zonedDateTime_preservesItsEffectiveOffset() throws Exception {
+        java.time.ZonedDateTime zdt = java.time.ZonedDateTime.parse("2026-08-04T10:30:00.123456+08:00[Asia/Shanghai]");
+        assertEquals("2026-08-04 10:30:00.123456+08:00", invokeSafeColumnValue(rsReturning(zdt), 1));
     }
 }

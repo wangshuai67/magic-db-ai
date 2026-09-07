@@ -6,6 +6,7 @@ import java.sql.SQLException;
 
 public interface SchemaCompareService {
 
-    SchemaCompareResultVO compare(Long sourceDataSourceId, String sourceDatabaseName,
-                                  Long targetDataSourceId, String targetDatabaseName) throws SQLException;
+    SchemaCompareResultVO compare(Long sourceDataSourceId, String sourceDatabaseName, String sourceSchemaName,
+                                  Long targetDataSourceId, String targetDatabaseName,
+                                  String targetSchemaName) throws SQLException;
 }

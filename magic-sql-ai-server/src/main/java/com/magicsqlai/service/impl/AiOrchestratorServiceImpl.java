@@ -105,7 +105,7 @@ public class AiOrchestratorServiceImpl implements AiOrchestratorService {
         long start = System.currentTimeMillis();
         return recordMetric("generateSql", dto.getModelProvider(), dto.getDbType(), () -> {
         String dbType = dto.getDbType();
-        boolean isMongo = "MONGODB_NATIVE".equalsIgnoreCase(dbType) || "MongoDB Native".equals(dbType);
+        boolean isMongo = isMongo(dbType);
         boolean isRedis = "REDIS".equalsIgnoreCase(dbType) || "Redis".equals(dbType);
 
         String userPrompt;
@@ -559,7 +559,7 @@ public class AiOrchestratorServiceImpl implements AiOrchestratorService {
         SseEmitter emitter = new SseEmitter(120_000L);
 
         String dbType = dto.getDbType();
-        boolean isMongo = "MONGODB_NATIVE".equalsIgnoreCase(dbType) || "MongoDB Native".equals(dbType);
+        boolean isMongo = isMongo(dbType);
         boolean isRedis = "REDIS".equalsIgnoreCase(dbType) || "Redis".equals(dbType);
 
         String userPrompt;
@@ -794,7 +794,12 @@ public class AiOrchestratorServiceImpl implements AiOrchestratorService {
     }
 
     private boolean isMongo(String dbType) {
-        return "MONGODB_NATIVE".equalsIgnoreCase(dbType) || "MongoDB Native".equals(dbType);
+        try {
+            return com.magicsqlai.enums.DbTypeEnum.fromName(dbType)
+                    == com.magicsqlai.enums.DbTypeEnum.MONGODB_NATIVE;
+        } catch (IllegalArgumentException ignored) {
+            return false;
+        }
     }
 
     private boolean isRedis(String dbType) {

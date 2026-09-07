@@ -14,6 +14,10 @@ interface DbTypeMeta {
   driverClass: string
 }
 
+const SHARED_DRIVER_KEYS: Record<string, string> = {
+  SCYLLADB: 'cassandra'
+}
+
 let driversCache: DriverInfo[] | null = null
 let dbTypesCache: DbTypeMeta[] | null = null
 let driversLoading: Promise<DriverInfo[]> | null = null
@@ -60,16 +64,18 @@ function findDbTypeMeta(dbTypes: DbTypeMeta[], dbType: string): DbTypeMeta | und
 }
 
 /**
- * 找到该数据库类型对应的驱动。
- * /db-types.name 对应后端 canonical driver key，必须先精确匹配；仅当精确 descriptor
- * 不存在时才按共享 driverClass 兼容旧驱动数据，避免 MySQL/Manticore 等类型互相误判。
+ * 找到该数据库类型对应的默认驱动。
+ * 通常按 /db-types.name 精确匹配；共享运行时类型使用与后端一致的 canonical key。
+ * 仅当 canonical descriptor 不存在时才按 driverClass 兼容旧驱动数据，
+ * 避免 MySQL/Manticore 等类型互相误判。
  */
 export async function findDriverForDbType(dbType: string): Promise<DriverInfo | null> {
   if (!dbType) return null
   const [drivers, dbTypes] = await Promise.all([loadDrivers(), loadDbTypes()])
   const active = drivers.filter(d => !d.disabled)
   const meta = findDbTypeMeta(dbTypes, dbType)
-  const exactKey = normalizeDriverKey(meta?.name || dbType)
+  const canonicalType = String(meta?.name || dbType).trim().toUpperCase()
+  const exactKey = SHARED_DRIVER_KEYS[canonicalType] || normalizeDriverKey(meta?.name || dbType)
   const exact = active.find(d => d.id === exactKey)
   if (exact) return exact
 

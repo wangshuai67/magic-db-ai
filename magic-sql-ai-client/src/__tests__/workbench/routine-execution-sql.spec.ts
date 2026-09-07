@@ -214,6 +214,35 @@ describe('函数与其它方言', () => {
     expect(sql).toBe('SELECT `fn_x`(1) AS result;')
   })
 
+  it('PostgreSQL 无参函数与过程生成可直接执行的空参数 SQL', () => {
+    expect(buildRoutineExecutionSql({
+      dbType: 'POSTGRESQL', schemaName: 'public', routineName: 'f_ping',
+      objectKind: 'function', parameters: [],
+    })).toBe('SELECT "public"."f_ping"() AS result;')
+    expect(buildRoutineExecutionSql({
+      dbType: 'POSTGRESQL', schemaName: 'public', routineName: 'p_ping',
+      objectKind: 'procedure', parameters: [],
+    })).toBe('CALL "public"."p_ping"();')
+  })
+
+  it('PostgreSQL 仅把 IN / INOUT 作为实参，OUT / TABLE 只产生提示', () => {
+    const parameters = [
+      param({ name: 'p_in', dataType: 'integer', mode: 'IN', ordinal: 1, value: '1' }),
+      param({ name: 'p_out', dataType: 'text', mode: 'OUT', ordinal: 2 }),
+      param({ name: 'p_both', dataType: 'integer', mode: 'INOUT', ordinal: 3, value: '2' }),
+      param({ name: 'row_value', dataType: 'text', mode: 'TABLE', ordinal: 4 }),
+    ]
+    const sql = buildRoutineExecutionSql({
+      dbType: 'POSTGRESQL', schemaName: 'public', routineName: 'p_do', parameters,
+    })
+
+    const callSql = sql.split('\n').at(-1)
+    expect(callSql).toBe('CALL "public"."p_do"(1, 2);')
+    expect(callSql).not.toContain('p_out')
+    expect(callSql).not.toContain('row_value')
+    expect(routineExecutionWarnings(parameters, 'POSTGRESQL').join('\n')).toContain('TABLE')
+  })
+
   it('其它方言过程走标准 CALL', () => {
     const sql = buildRoutineExecutionSql({
       dbType: 'POSTGRESQL', schemaName: 'public', routineName: 'p_do',

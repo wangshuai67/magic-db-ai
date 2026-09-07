@@ -8,6 +8,7 @@ import com.magicsqlai.common.BusinessException;
 import com.magicsqlai.common.DbContextSwitcher;
 import com.magicsqlai.config.DynamicDataSource;
 import com.magicsqlai.config.SqlSafetyConfig;
+import com.magicsqlai.dto.ColumnTypeDTO;
 import com.magicsqlai.dto.ResultQueryDTO;
 import com.magicsqlai.dto.SqlExecuteDTO;
 import com.magicsqlai.dto.SqlHistoryQueryDTO;
@@ -177,6 +178,7 @@ public class SqlExecutorServiceImpl implements SqlExecutorService {
                 SqlBatchItemVO firstQuery = batchItems.stream().filter(i -> "QUERY".equals(i.getSqlType()) && i.getData() != null && i.getSuccess()).findFirst().orElse(null);
                 if (firstQuery != null) {
                     result.setColumns(firstQuery.getColumns());
+                    result.setColumnTypes(firstQuery.getColumnTypes());
                     result.setData(firstQuery.getData());
                     result.setRowCount(firstQuery.getRowCount());
                     result.setTruncated(firstQuery.getTruncated());
@@ -302,6 +304,7 @@ public class SqlExecutorServiceImpl implements SqlExecutorService {
 
             result.setSuccess(true);
             result.setColumns(page.columns());
+            result.setColumnTypes(page.columnTypes());
             result.setData(page.data());
             result.setRowCount(page.data().size());
             result.setTruncated(false);
@@ -360,6 +363,7 @@ public class SqlExecutorServiceImpl implements SqlExecutorService {
             int fetched = queryResult.data().size();
             result.setSuccess(true);
             result.setColumns(queryResult.columns());
+            result.setColumnTypes(queryResult.columnTypes());
             result.setData(queryResult.data());
             result.setRowCount(fetched);
             result.setTruncated(false);
@@ -502,7 +506,8 @@ public class SqlExecutorServiceImpl implements SqlExecutorService {
     }
 
     private static QueryExecutionResult executePreparedQuery(
-            JdbcTemplate jdbcTemplate, String sql, List<Object> parameters, ExecutionOptions options) {
+            JdbcTemplate jdbcTemplate, String sql,
+            List<ResultQueryCompiler.BoundParameter> parameters, ExecutionOptions options) {
         return jdbcTemplate.execute((java.sql.Connection con) -> {
             try (PreparedStatement stmt = con.prepareStatement(sql)) {
                 tuneStatement(stmt, options);
@@ -511,13 +516,14 @@ public class SqlExecutorServiceImpl implements SqlExecutorService {
                     ResultSetMetaData metaData = rs.getMetaData();
                     int columnCount = metaData.getColumnCount();
                     List<String> columns = buildColumnKeys(metaData);
+                    Map<String, ColumnTypeDTO> columnTypes = buildColumnTypes(metaData, columns);
                     List<Map<String, Object>> rows = new ArrayList<>();
                     while (rs.next()) {
                         Map<String, Object> row = new LinkedHashMap<>();
                         for (int i = 1; i <= columnCount; i++) row.put(columns.get(i - 1), safeColumnValue(rs, i));
                         rows.add(row);
                     }
-                    return new QueryExecutionResult(columns, rows, false, rows.size());
+                    return new QueryExecutionResult(columns, columnTypes, rows, false, rows.size());
                 }
             } finally {
                 untuneStatement(options);
@@ -526,7 +532,8 @@ public class SqlExecutorServiceImpl implements SqlExecutorService {
     }
 
     private static long executePreparedCount(
-            JdbcTemplate jdbcTemplate, String sql, List<Object> parameters, ExecutionOptions options) {
+            JdbcTemplate jdbcTemplate, String sql,
+            List<ResultQueryCompiler.BoundParameter> parameters, ExecutionOptions options) {
         Long total = jdbcTemplate.execute((java.sql.Connection con) -> {
             try (PreparedStatement stmt = con.prepareStatement(sql)) {
                 stmt.setMaxRows(1);
@@ -542,8 +549,13 @@ public class SqlExecutorServiceImpl implements SqlExecutorService {
         return total == null ? 0L : total;
     }
 
-    private static void bindParameters(PreparedStatement stmt, List<Object> parameters) throws java.sql.SQLException {
-        for (int i = 0; i < parameters.size(); i++) stmt.setObject(i + 1, parameters.get(i));
+    private static void bindParameters(
+            PreparedStatement stmt, List<ResultQueryCompiler.BoundParameter> parameters) throws SQLException {
+        for (int i = 0; i < parameters.size(); i++) {
+            ResultQueryCompiler.BoundParameter parameter = parameters.get(i);
+            if (parameter.jdbcType() == null) stmt.setObject(i + 1, parameter.value());
+            else stmt.setObject(i + 1, parameter.value(), parameter.jdbcType());
+        }
     }
 
     @Override
@@ -939,6 +951,7 @@ public class SqlExecutorServiceImpl implements SqlExecutorService {
                     // 只看 maxRows 会让每条 SELECT 都被截到 defaultMaxRows(500)。
                     QueryExecutionResult qr = executeQuery(jdbcTemplate, s, resolvePageLimit(dto), options);
                     item.setColumns(qr.columns().isEmpty() ? extractColumns(s) : qr.columns());
+                    item.setColumnTypes(qr.columnTypes());
                     item.setData(qr.data());
                     item.setRowCount(qr.data().size());
                     item.setTruncated(qr.truncated());
@@ -960,6 +973,7 @@ public class SqlExecutorServiceImpl implements SqlExecutorService {
                         QueryExecutionResult qr = execution.queryResult();
                         item.setSqlType("QUERY");
                         item.setColumns(qr.columns());
+                        item.setColumnTypes(qr.columnTypes());
                         item.setData(qr.data());
                         item.setRowCount(qr.data().size());
                         item.setTruncated(qr.truncated());
@@ -1029,6 +1043,7 @@ public class SqlExecutorServiceImpl implements SqlExecutorService {
                     ResultSetMetaData metaData = rs.getMetaData();
                     int columnCount = metaData.getColumnCount();
                     List<String> columns = buildColumnKeys(metaData);
+                    Map<String, ColumnTypeDTO> columnTypes = buildColumnTypes(metaData, columns);
                     List<Map<String, Object>> rows = new ArrayList<>();
                     boolean truncated = false;
                     while (rs.next()) {
@@ -1043,7 +1058,7 @@ public class SqlExecutorServiceImpl implements SqlExecutorService {
                         rows.add(row);
                     }
                     return new StatementExecutionResult(
-                            new QueryExecutionResult(columns, rows, truncated, maxRows), 0);
+                            new QueryExecutionResult(columns, columnTypes, rows, truncated, maxRows), 0);
                 }
             } finally {
                 untuneStatement(options);
@@ -1292,6 +1307,18 @@ public class SqlExecutorServiceImpl implements SqlExecutorService {
         return columns;
     }
 
+    private static Map<String, ColumnTypeDTO> buildColumnTypes(
+            ResultSetMetaData metaData, List<String> columns) throws SQLException {
+        Map<String, ColumnTypeDTO> columnTypes = new LinkedHashMap<>();
+        for (int i = 1; i <= columns.size(); i++) {
+            ColumnTypeDTO columnType = new ColumnTypeDTO();
+            columnType.setJdbcType(metaData.getColumnType(i));
+            columnType.setTypeName(metaData.getColumnTypeName(i));
+            columnTypes.put(columns.get(i - 1), columnType);
+        }
+        return columnTypes;
+    }
+
     private List<String> extractColumns(String sql) {
         // 简单的列名提取，用于空结果集时
         List<String> columns = new ArrayList<>();
@@ -1385,6 +1412,7 @@ public class SqlExecutorServiceImpl implements SqlExecutorService {
                     ResultSetMetaData metaData = rs.getMetaData();
                     int columnCount = metaData.getColumnCount();
                     List<String> columns = buildColumnKeys(metaData);
+                    Map<String, ColumnTypeDTO> columnTypes = buildColumnTypes(metaData, columns);
 
                     List<Map<String, Object>> rows = new ArrayList<>();
                     boolean truncated = false;
@@ -1399,7 +1427,7 @@ public class SqlExecutorServiceImpl implements SqlExecutorService {
                         }
                         rows.add(row);
                     }
-                    return new QueryExecutionResult(columns, rows, truncated, maxRows);
+                    return new QueryExecutionResult(columns, columnTypes, rows, truncated, maxRows);
                 }
             } finally {
                 untuneStatement(options);
@@ -1441,13 +1469,14 @@ public class SqlExecutorServiceImpl implements SqlExecutorService {
             // 被 hardMaxRows 截断时，实际总数比拿到的行数更多，只能算估计值。
             String state = allResult.truncated() ? TOTAL_STATE_ESTIMATED : TOTAL_STATE_EXACT;
             return new PaginatedQueryResult(
-                    allResult.columns(), slicePage(allRows, offset, limit), (long) allRows.size(), state);
+                    allResult.columns(), allResult.columnTypes(), slicePage(allRows, offset, limit),
+                    (long) allRows.size(), state);
         }
 
         if (isScalarSelectWithoutFrom(cleaned)) {
             QueryExecutionResult scalarResult = executeQuery(jdbcTemplate, cleaned, 1, options);
             return new PaginatedQueryResult(
-                    scalarResult.columns(), scalarResult.data(),
+                    scalarResult.columns(), scalarResult.columnTypes(), scalarResult.data(),
                     (long) scalarResult.data().size(), TOTAL_STATE_EXACT);
         }
 
@@ -1459,7 +1488,8 @@ public class SqlExecutorServiceImpl implements SqlExecutorService {
             List<Map<String, Object>> rows = directResult.data();
             String state = directResult.truncated() ? TOTAL_STATE_ESTIMATED : TOTAL_STATE_EXACT;
             return new PaginatedQueryResult(
-                    directResult.columns(), slicePage(rows, offset, limit), (long) rows.size(), state);
+                    directResult.columns(), directResult.columnTypes(), slicePage(rows, offset, limit),
+                    (long) rows.size(), state);
         }
 
         // Standard SELECT: 只有调用方显式要求时才在这里同步 COUNT。
@@ -1479,6 +1509,9 @@ public class SqlExecutorServiceImpl implements SqlExecutorService {
                     List<String> columns = allColumns.stream()
                             .filter(c -> !isPaginationAliasColumn(c))
                             .collect(java.util.stream.Collectors.toList());
+                    Map<String, ColumnTypeDTO> allColumnTypes = buildColumnTypes(metaData, allColumns);
+                    Map<String, ColumnTypeDTO> columnTypes = new LinkedHashMap<>();
+                    columns.forEach(column -> columnTypes.put(column, allColumnTypes.get(column)));
                     // 下面的 row.put 仍按 columnCount 循环,但只有非别名的列会真正进 row——
                     // 别名列的值被取了但丢弃（row key set 里没有它的键,下游取不到）
                     List<Map<String, Object>> rows = new ArrayList<>();
@@ -1492,7 +1525,7 @@ public class SqlExecutorServiceImpl implements SqlExecutorService {
                         }
                         rows.add(row);
                     }
-                    return new QueryExecutionResult(columns, rows, false, limit);
+                    return new QueryExecutionResult(columns, columnTypes, rows, false, limit);
                 }
             } finally {
                 untuneStatement(options);
@@ -1501,7 +1534,7 @@ public class SqlExecutorServiceImpl implements SqlExecutorService {
 
         if (syncTotal != null) {
             return new PaginatedQueryResult(
-                    queryResult.columns(), queryResult.data(), syncTotal, TOTAL_STATE_EXACT);
+                    queryResult.columns(), queryResult.columnTypes(), queryResult.data(), syncTotal, TOTAL_STATE_EXACT);
         }
 
         // 没同步统计时，仍有一种情况能免费拿到精确总数：这一页没装满，说明后面没有更多行了。
@@ -1509,13 +1542,14 @@ public class SqlExecutorServiceImpl implements SqlExecutorService {
         int fetched = queryResult.data().size();
         if (fetched < limit) {
             return new PaginatedQueryResult(
-                    queryResult.columns(), queryResult.data(), (long) offset + fetched, TOTAL_STATE_EXACT);
+                    queryResult.columns(), queryResult.columnTypes(), queryResult.data(),
+                    (long) offset + fetched, TOTAL_STATE_EXACT);
         }
 
         // 这一页装满了，后面还有多少行只能靠 COUNT。总数留空而不是填 0 ——
         // 0 是"空表"这个确定事实，不能用来表示"还不知道"。
         return new PaginatedQueryResult(
-                queryResult.columns(), queryResult.data(), null, TOTAL_STATE_UNKNOWN);
+                queryResult.columns(), queryResult.columnTypes(), queryResult.data(), null, TOTAL_STATE_UNKNOWN);
     }
 
     /** 总数状态：{@link SqlResultVO#getTotalState()} 的取值。 */
@@ -1718,6 +1752,13 @@ public class SqlExecutorServiceImpl implements SqlExecutorService {
             // Informix/GBase8s 不支持 LIMIT/OFFSET，SKIP/FIRST 必须紧跟 SELECT 关键字
             return injectAfterLeadingSelect(baseSql, "SKIP " + offset + " FIRST " + limit);
         }
+        if ("CASSANDRA".equals(upper) || "SCYLLADB".equals(upper)) {
+            // CQL supports LIMIT but has no numeric OFFSET; later pages require paging state.
+            if (offset > 0) {
+                throw new BusinessException("Cassandra/ScyllaDB 不支持 OFFSET 分页，仅支持首页（OFFSET=0）的 LIMIT 查询");
+            }
+            return baseSql + " LIMIT " + limit;
+        }
         if ("HIVE".equals(upper)) {
             // Hive SQL 支持 LIMIT n，但不支持通用 OFFSET 子句。
             if (offset > 0) {
@@ -1774,12 +1815,8 @@ public class SqlExecutorServiceImpl implements SqlExecutorService {
     }
 
     private static final long JS_MAX_SAFE_INTEGER = 9007199254740991L; // 2^53 - 1
-    private static final java.time.format.DateTimeFormatter TS_FORMAT =
-            java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
     private static final java.time.format.DateTimeFormatter DATE_FORMAT =
             java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd");
-    private static final java.time.format.DateTimeFormatter TIME_FORMAT =
-            java.time.format.DateTimeFormatter.ofPattern("HH:mm:ss");
 
     /**
      * 安全读取 ResultSet 列值，将驱动特有类型转为标准 Java 类型（防止 Jackson 序列化失败）
@@ -1789,29 +1826,43 @@ public class SqlExecutorServiceImpl implements SqlExecutorService {
         try {
             Object val = rs.getObject(index);
             if (val == null) return null;
+            // 精确十进制与任意精度整数必须在 JSON 边界转字符串，避免 JavaScript Number 舍入。
+            if (val instanceof java.math.BigDecimal decimal) return decimal.toPlainString();
+            if (val instanceof java.math.BigInteger integer) return integer.toString();
             // Long 超出 JS 安全整数范围 → String，防止前端精度丢失
             // （按主键 UPDATE/DELETE 会因精度丢失定位到错误行）
-            if (val instanceof Long l && Math.abs(l) > JS_MAX_SAFE_INTEGER) {
+            if (val instanceof Long l && (l > JS_MAX_SAFE_INTEGER || l < -JS_MAX_SAFE_INTEGER)) {
                 return l.toString();
-            }
-            // String / Number / Boolean — Jackson 原生支持
-            if (val instanceof String || val instanceof Number || val instanceof Boolean) {
-                return val;
             }
             // 标准 JDBC 时间类型 → 固定格式字符串
             // （前端网格展示与无主键全列匹配 WHERE 都依赖该格式，不能序列化为 epoch 数字）
             if (val instanceof java.sql.Timestamp ts) {
+                if (isJdbcType(rs, index, java.sql.Types.TIMESTAMP_WITH_TIMEZONE)) {
+                    Object offset = typedTemporalValue(rs, index, java.time.OffsetDateTime.class);
+                    if (offset != null) return TemporalFormatter.format((java.time.OffsetDateTime) offset);
+                }
                 return formatTimestamp(ts);
             }
             if (val instanceof java.sql.Date d) {
                 return d.toLocalDate().format(DATE_FORMAT);
             }
             if (val instanceof java.sql.Time t) {
-                return t.toLocalTime().format(TIME_FORMAT);
+                Class<? extends java.time.temporal.TemporalAccessor> target =
+                        isJdbcType(rs, index, java.sql.Types.TIME_WITH_TIMEZONE)
+                                ? java.time.OffsetTime.class : java.time.LocalTime.class;
+                Object preciseTime = typedTemporalValue(rs, index, target);
+                if (preciseTime instanceof java.time.temporal.TemporalAccessor temporal) {
+                    return TemporalFormatter.format(temporal);
+                }
+                return TemporalFormatter.format(t.toLocalTime());
             }
-            // java.time.* — 统一格式化为数据库兼容的字符串（空格分隔，非 ISO T）
-            if (val instanceof java.time.temporal.Temporal temporal) {
+            // java.time.* — 本地值保留小数秒；带时区值保留 offset，Instant 固定 UTC Z。
+            if (val instanceof java.time.temporal.TemporalAccessor temporal) {
                 return TemporalFormatter.format(temporal);
+            }
+            // String / 普通 Number / Boolean — Jackson 原生支持
+            if (val instanceof String || val instanceof Number || val instanceof Boolean) {
+                return val;
             }
             // byte[] — Base64 编码
             if (val instanceof byte[]) {
@@ -1852,7 +1903,23 @@ public class SqlExecutorServiceImpl implements SqlExecutorService {
         }
     }
 
-    /** Timestamp → "yyyy-MM-dd HH:mm:ss"，含毫秒时追加 ".SSS" */
+    private static boolean isJdbcType(ResultSet rs, int index, int expectedType) {
+        try {
+            return rs.getMetaData() != null && rs.getMetaData().getColumnType(index) == expectedType;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private static <T> T typedTemporalValue(ResultSet rs, int index, Class<T> targetType) {
+        try {
+            return rs.getObject(index, targetType);
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    /** Timestamp → "yyyy-MM-dd HH:mm:ss[.SSSSSSSSS]"。 */
     private static String formatTimestamp(java.sql.Timestamp ts) {
         return TemporalFormatter.formatTimestamp(ts);
     }
@@ -1873,12 +1940,14 @@ public class SqlExecutorServiceImpl implements SqlExecutorService {
 
     private static Object sanitizeValue(Object val) {
         if (val == null) return null;
-        if (val instanceof String || val instanceof Number || val instanceof Boolean) return val;
-        // 时间类型统一格式化，避免 Jackson 序列化带 T 和时区偏移
+        if (val instanceof java.math.BigDecimal decimal) return decimal.toPlainString();
+        if (val instanceof java.math.BigInteger integer) return integer.toString();
+        if (val instanceof Long l && (l > JS_MAX_SAFE_INTEGER || l < -JS_MAX_SAFE_INTEGER)) return l.toString();
         if (val instanceof java.sql.Timestamp ts) return TemporalFormatter.formatTimestamp(ts);
         if (val instanceof java.sql.Date d) return d.toLocalDate().format(java.time.format.DateTimeFormatter.ISO_LOCAL_DATE);
-        if (val instanceof java.sql.Time t) return t.toLocalTime().format(java.time.format.DateTimeFormatter.ofPattern("HH:mm:ss"));
-        if (val instanceof java.time.temporal.Temporal temporal) return TemporalFormatter.format(temporal);
+        if (val instanceof java.sql.Time t) return TemporalFormatter.format(t.toLocalTime());
+        if (val instanceof java.time.temporal.TemporalAccessor temporal) return TemporalFormatter.format(temporal);
+        if (val instanceof String || val instanceof Number || val instanceof Boolean) return val;
         if (val instanceof byte[]) return java.util.Base64.getEncoder().encodeToString((byte[]) val);
         if (val instanceof java.util.UUID) return val.toString();
         String pkg = val.getClass().getName();
@@ -2211,6 +2280,7 @@ public class SqlExecutorServiceImpl implements SqlExecutorService {
 
     private record QueryExecutionResult(
             List<String> columns,
+            Map<String, ColumnTypeDTO> columnTypes,
             List<Map<String, Object>> data,
             boolean truncated,
             int maxRows
@@ -2285,12 +2355,17 @@ public class SqlExecutorServiceImpl implements SqlExecutorService {
 
     private record PaginatedQueryResult(
             List<String> columns,
+            Map<String, ColumnTypeDTO> columnTypes,
             List<Map<String, Object>> data,
             /** 总行数；未知时为 null（不要用 0 代替，0 表示确实是空表）。 */
             Long totalRows,
             /** {@link #TOTAL_STATE_UNKNOWN} / {@link #TOTAL_STATE_EXACT} / {@link #TOTAL_STATE_ESTIMATED} */
             String totalState
     ) {
+        private PaginatedQueryResult(
+                List<String> columns, List<Map<String, Object>> data, Long totalRows, String totalState) {
+            this(columns, Map.of(), data, totalRows, totalState);
+        }
     }
 
     @Override

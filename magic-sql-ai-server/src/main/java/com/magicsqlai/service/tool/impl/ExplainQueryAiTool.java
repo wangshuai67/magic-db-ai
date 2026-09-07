@@ -3,6 +3,7 @@ package com.magicsqlai.service.tool.impl;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.magicsqlai.dto.SqlExecuteDTO;
 import com.magicsqlai.dto.agent.AiToolDefinition;
+import com.magicsqlai.enums.DbTypeEnum;
 import com.magicsqlai.service.DataSourceService;
 import com.magicsqlai.service.ExplainPlanService;
 import com.magicsqlai.service.SqlExecutionRegistries;
@@ -26,7 +27,6 @@ import org.springframework.stereotype.Component;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -68,7 +68,8 @@ public class ExplainQueryAiTool implements AiTool {
             });
 
     /** 非 SQL 引擎，没有 explain 语义。 */
-    private static final Set<String> UNSUPPORTED_DB_TYPES = Set.of("MONGODB", "REDIS");
+    private static final Set<DbTypeEnum> UNSUPPORTED_DB_TYPES =
+            Set.of(DbTypeEnum.MONGODB_NATIVE, DbTypeEnum.REDIS);
 
     private static final String SQL_TRIVIA =
             "(?:(?:\\s+)|(?:--[^\\n]*(?:\\n|$))|(?:/\\*[\\s\\S]*?\\*/))*";
@@ -112,9 +113,15 @@ public class ExplainQueryAiTool implements AiTool {
         String sql = AiToolArguments.requiredString(arguments, "sql");
 
         String dbType = resolveDbType(dataSourceId);
-        if (dbType != null && UNSUPPORTED_DB_TYPES.contains(dbType.toUpperCase(Locale.ROOT))) {
-            return AiToolResult.error(AiToolErrorCode.TOOL_UNSUPPORTED,
-                    "当前数据库类型 " + dbType + " 不支持执行计划");
+        if (dbType != null) {
+            try {
+                if (UNSUPPORTED_DB_TYPES.contains(DbTypeEnum.fromName(dbType))) {
+                    return AiToolResult.error(AiToolErrorCode.TOOL_UNSUPPORTED,
+                            "当前数据库类型 " + dbType + " 不支持执行计划");
+                }
+            } catch (IllegalArgumentException ignored) {
+                // Preserve the existing fallback for unknown/extension database types.
+            }
         }
         String singleSql = requireSingleReadOnlyStatement(sql, dbType);
         AiToolExecutionContext.SqlExecution execution = AiToolExecutionContext.currentSqlExecution();

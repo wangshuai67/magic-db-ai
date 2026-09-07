@@ -27,6 +27,22 @@ public interface DataSourceMapper extends BaseMapper<DataSource> {
 
     @Update("""
             UPDATE data_source
+            SET db_type = 'MONGODB_NATIVE',
+                url = NULL,
+                driver_class = NULL,
+                driver_key = NULL
+            WHERE deleted = 0
+              AND UPPER(REPLACE(REPLACE(TRIM(db_type), '-', '_'), ' ', '_'))
+                  IN ('MONGODB', 'MONGODB_NATIVE', 'MONGODBNATIVE')
+              AND (TRIM(db_type) <> 'MONGODB_NATIVE'
+                   OR url IS NOT NULL
+                   OR driver_class IS NOT NULL
+                   OR driver_key IS NOT NULL)
+            """)
+    int migrateLegacyMongoDbNativeDataSources();
+
+    @Update("""
+            UPDATE data_source
             SET driver_class = 'com.gbasedbt.jdbc.Driver'
             WHERE deleted = 0
               AND UPPER(REPLACE(db_type, '-', '_')) = 'GBASE8S'

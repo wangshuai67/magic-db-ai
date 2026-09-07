@@ -202,6 +202,18 @@ class DataSourceBatchServiceImplTest {
         verify(dataSourceService, never()).testConnection(11L);
     }
 
+    @Test
+    void batchTestRoutesLegacyMongoAliasThroughNativeManager() {
+        when(mapper.selectById(14L)).thenReturn(dataSource(14L, "legacy-mongo", "MongoDB"));
+        when(mongoConnectionManager.testConnection(any(DataSource.class))).thenReturn(true);
+
+        DataSourceBatchResultVO result = service.testConnections(ids(14L));
+
+        assertEquals(1, result.getSuccess());
+        verify(mongoConnectionManager).testConnection(any(DataSource.class));
+        verify(dataSourceService, never()).testConnection(14L);
+    }
+
     @ParameterizedTest
     @EnumSource(value = DbTypeEnum.class, names = {"QDRANT", "MILVUS", "WEAVIATE", "CHROMA"})
     void batchTestKeepsExistingVectorRoutes(DbTypeEnum dbType) {

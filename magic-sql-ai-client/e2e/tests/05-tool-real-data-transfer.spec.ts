@@ -5,44 +5,71 @@ import {
   selectToolConnection,
   prepareToolDataSource,
   cleanupDataSource,
+  cleanupMySqlTempTableAndAssertNoResidue,
+  cleanupToolRecordsAndAssertNoResidue,
   closeToolDialogs,
   createTempTable,
+  runToolCleanupLifo,
+  type ToolCleanupAction,
 } from '../helpers/tools-helpers'
 import { apiExecuteSql } from '../helpers/api-helpers'
-import { getActiveDatabases } from '../config/databases'
 
-test.skip(!process.env.ENABLE_REAL_DB_TESTS, '真实 DB 测试需显式设置 ENABLE_REAL_DB_TESTS=1 开启')
+test.skip(!/^(1|true|yes|on)$/i.test(process.env.ENABLE_REAL_DB_TESTS?.trim() || ''), '真实 DB 测试需显式开启')
+test.use({ trace: 'off', screenshot: 'off', video: 'off' })
 
 test.describe('真实 DB - 数据传输', () => {
   test('MySQL 同库表映射传输后展示行数', async ({ page, request }) => {
     test.setTimeout(120000)
-    const dbs = getActiveDatabases()
-    test.skip(!dbs.length, '无可用真实数据库配置')
+    const cleanupActions: ToolCleanupAction[] = []
+    let primaryError: unknown
 
-    let dsId: number | undefined
     try {
-      const { dsId: createdId, name, db } = await prepareToolDataSource(request, 'data-transfer')
-      dsId = createdId
+      const { dsId, name, db, runId } = await prepareToolDataSource(
+        request,
+        'data-transfer',
+        'Percona Server for MySQL',
+        'magic_test',
+      )
+      cleanupActions.push({
+        label: `删除临时数据源 ${name}`,
+        run: () => cleanupDataSource(request, dsId, name),
+      })
 
       const sourceTable = await createTempTable(
         request,
         dsId,
         db.databaseName,
-        `CREATE TABLE __TABLE_NAME__ (id INT PRIMARY KEY, val VARCHAR(50))`
+        'CREATE TABLE __TABLE_NAME__ (id INT PRIMARY KEY, val VARCHAR(50))',
+        runId,
+        'transfer_source',
       )
+      cleanupActions.push({
+        label: `删除源表并核验零残留 ${sourceTable}`,
+        run: () => cleanupMySqlTempTableAndAssertNoResidue(request, dsId, db.databaseName, sourceTable),
+      })
       const targetTable = await createTempTable(
         request,
         dsId,
         db.databaseName,
-        `CREATE TABLE __TABLE_NAME__ (id INT PRIMARY KEY, val VARCHAR(50))`
+        'CREATE TABLE __TABLE_NAME__ (id INT PRIMARY KEY, val VARCHAR(50))',
+        runId,
+        'transfer_target',
       )
+      cleanupActions.push({
+        label: `删除目标表并核验零残留 ${targetTable}`,
+        run: () => cleanupMySqlTempTableAndAssertNoResidue(request, dsId, db.databaseName, targetTable),
+      })
+      cleanupActions.push({
+        label: '删除数据传输工具记录并核验零残留',
+        run: () => cleanupToolRecordsAndAssertNoResidue(request, dsId, ['DATA_TRANSFER']),
+      })
 
       const insertResult = await apiExecuteSql(request, {
         dataSourceId: dsId,
         databaseName: db.databaseName,
-        sql: `INSERT INTO ${sourceTable} (id, val) VALUES (1, 'a'), (2, 'b'), (3, 'c')`,
+        sql: `INSERT INTO \`${sourceTable}\` (id, val) VALUES (1, 'a'), (2, 'b'), (3, 'c')`,
       })
-      expect(insertResult.success).toBe(true)
+      expect(insertResult.success, insertResult.message).toBe(true)
 
       await openToolsPage(page)
       await openToolCard(page, '数据传输')
@@ -75,13 +102,18 @@ test.describe('真实 DB - 数据传输', () => {
         dialog.getByRole('button', { name: '开始传输' }).click(),
       ])
       expect(executeResponse.ok()).toBe(true)
+      const executeEnvelope = await executeResponse.json() as { code?: number; data?: { taskId?: string } }
+      expect(executeEnvelope.code).toBe(200)
+      expect(executeEnvelope.data?.taskId).toBeTruthy()
 
       await expect(dialog.locator('.dt-summary')).toBeVisible({ timeout: 60000 })
       await expect(dialog.locator('.dt-summary')).toContainText('成功')
       await expect(dialog.locator('.dt-summary')).toContainText('3')
+    } catch (error) {
+      primaryError = error
     } finally {
-      if (dsId !== undefined) await cleanupDataSource(request, dsId)
-      await closeToolDialogs(page)
+      cleanupActions.push({ label: '关闭数据传输弹窗', run: () => closeToolDialogs(page) })
+      await runToolCleanupLifo(cleanupActions, primaryError)
     }
   })
 })

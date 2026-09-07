@@ -26,7 +26,8 @@ test.describe('平台 API 契约 - 只读冒烟', () => {
     const names = types.map((t) => t.name.toUpperCase())
     expect(names).toContain('MYSQL')
     expect(names).toContain('REDIS')
-    expect(names).toContain('MONGODB')
+    expect(names).toContain('MONGODB_NATIVE')
+    expect(names).not.toContain('MONGODB')
   })
 
   test('[API smoke] 驱动中心列表包含基础字段', async ({ request }) => {

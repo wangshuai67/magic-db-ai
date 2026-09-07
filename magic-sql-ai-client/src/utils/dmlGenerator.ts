@@ -4,6 +4,7 @@
  */
 
 import { qualifiedNameParts } from './dbSchemaStrategy'
+import { postgresBooleanLiteral } from './sqlBooleanDialect'
 
 // Oracle/DB2/DM 等数据库默认将未引号标识符存储为 UPPERCASE
 // 使用归一化后的名称（无空格、下划线、连字符）
@@ -61,10 +62,10 @@ export function qualifyTableRef(
 }
 
 /** 对值进行 SQL 转义并包装 */
-function sqlValue(v: unknown): string {
+function sqlValue(v: unknown, dbType?: string): string {
   if (v === null || v === undefined) return 'NULL'
   if (typeof v === 'number') return String(v)
-  if (typeof v === 'boolean') return v ? '1' : '0'
+  if (typeof v === 'boolean') return postgresBooleanLiteral(v, dbType) ?? (v ? '1' : '0')
   const s = String(v)
   // 纯数字字符串不加引号，避免数字列类型不匹配（如 INT 列插入 '2' 在某些严格模式下会警告）
   if (/^-?\d+(\.\d+)?$/.test(s)) return s
@@ -82,10 +83,41 @@ export interface RowData {
   [key: string]: unknown
 }
 
+/** 清空克隆行中的主键值；列名匹配与 DML 定位保持大小写不敏感。 */
+export function clearPrimaryKeyValues(row: RowData, primaryKeyColumns: string[]): RowData {
+  const primaryKeys = new Set(primaryKeyColumns.map(column => column.toLowerCase()))
+  for (const key of Object.keys(row)) {
+    if (primaryKeys.has(key.toLowerCase())) row[key] = null
+  }
+  return row
+}
+
 /** 生成 WHERE 子句中的条件（null 值用 IS NULL） */
 function whereCondition(col: string, val: unknown, dbType?: string): string {
   if (val === null || val === undefined) return `${quoteId(col, dbType)} IS NULL`
-  return `${quoteId(col, dbType)} = ${sqlValue(val)}`
+  return `${quoteId(col, dbType)} = ${sqlValue(val, dbType)}`
+}
+
+/** 主键列按精确键优先、唯一的大小写不敏感键兜底；缺失、未定义或歧义时拒绝生成 DML。 */
+function primaryKeyValue(row: RowData, column: string): unknown {
+  const matches = Object.keys(row).filter(key => key.toLowerCase() === column.toLowerCase())
+  const key = Object.prototype.hasOwnProperty.call(row, column)
+    ? column
+    : matches.length === 1
+      ? matches[0]
+      : undefined
+  if (key === undefined || row[key] === undefined) {
+    throw new Error(`结果行缺少可唯一匹配的主键列：${column}`)
+  }
+  return row[key]
+}
+
+function primaryKeyWhereConditions(
+  row: RowData,
+  primaryKeyColumns: string[],
+  dbType?: string
+): string[] {
+  return primaryKeyColumns.map(column => whereCondition(column, primaryKeyValue(row, column), dbType))
 }
 
 /** 根据数据库类型追加单行限制（虚拟主键保护） */
@@ -129,12 +161,12 @@ export function generateUpdateSql(
   dbType?: string,
   schemaName?: string
 ): string {
-  const setClauses = changes.map(c => `${quoteId(c.colKey, dbType)} = ${sqlValue(row[c.colKey])}`)
+  const setClauses = changes.map(c => `${quoteId(c.colKey, dbType)} = ${sqlValue(row[c.colKey], dbType)}`)
 
   let whereClauses: string[]
   if (primaryKeyColumns.length > 0) {
     // 有主键：用主键列的当前值
-    whereClauses = primaryKeyColumns.map(pk => whereCondition(pk, row[pk], dbType))
+    whereClauses = primaryKeyWhereConditions(row, primaryKeyColumns, dbType)
   } else {
     // 无主键：用所有列的原始值来唯一定位行
     const changedCols = new Set(changes.map(c => c.colKey))
@@ -165,7 +197,7 @@ export function generateInsertSql(
 ): string {
   const cols = Object.keys(row).filter(k => !k.startsWith('__'))
   if (!cols.length) return ''
-  const values = cols.map(k => sqlValue(row[k]))
+  const values = cols.map(k => sqlValue(row[k], dbType))
   return `INSERT INTO ${quoteTableRef(tableName, dbType, schemaName)} (${cols.map(c => quoteId(c, dbType)).join(', ')}) VALUES (${values.join(', ')});`
 }
 
@@ -185,15 +217,15 @@ export function generateUpdateSqlForRow(
   const cols = Object.keys(row).filter(k => !k.startsWith('__'))
   if (!cols.length) return ''
 
-  const pkSet = new Set(primaryKeyColumns)
+  const pkSet = new Set(primaryKeyColumns.map(column => column.toLowerCase()))
   const setCols = primaryKeyColumns.length > 0
-    ? cols.filter(c => !pkSet.has(c))
+    ? cols.filter(column => !pkSet.has(column.toLowerCase()))
     : cols
   if (!setCols.length) return ''
 
-  const setClauses = setCols.map(c => `${quoteId(c, dbType)} = ${sqlValue(row[c])}`)
+  const setClauses = setCols.map(c => `${quoteId(c, dbType)} = ${sqlValue(row[c], dbType)}`)
   const whereClauses = primaryKeyColumns.length > 0
-    ? primaryKeyColumns.map(pk => whereCondition(pk, row[pk], dbType))
+    ? primaryKeyWhereConditions(row, primaryKeyColumns, dbType)
     : cols.map(c => whereCondition(c, row[c], dbType))
 
   let sql = `UPDATE ${quoteTableRef(tableName, dbType, schemaName)} SET ${setClauses.join(', ')} WHERE ${whereClauses.join(' AND ')};`
@@ -214,7 +246,7 @@ export function generateDeleteSql(
   schemaName?: string
 ): string {
   let whereClauses = primaryKeyColumns.length > 0
-    ? primaryKeyColumns.map(pk => whereCondition(pk, row[pk], dbType))
+    ? primaryKeyWhereConditions(row, primaryKeyColumns, dbType)
     : Object.entries(row)
         .filter(([k]) => !k.startsWith('__'))
         .map(([k, v]) => whereCondition(k, v, dbType))

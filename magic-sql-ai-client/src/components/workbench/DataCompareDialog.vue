@@ -38,6 +38,19 @@
             <el-option v-for="d in targetDbOptions" :key="d" :label="d" :value="d" />
           </el-select>
         </el-form-item>
+        <el-form-item v-if="targetSchemaRequired" :label="translateOr('dataCompare.targetSchema', '目标 Schema')">
+          <el-select
+            v-model="targetSchema"
+            :placeholder="translateOr('dataCompare.selectSchema', '请选择 Schema')"
+            class="full"
+            :disabled="!targetDb"
+            :loading="schemaLoading"
+            filterable
+            data-testid="data-compare-target-schema"
+          >
+            <el-option v-for="schema in targetSchemaOptions" :key="schema" :label="schema" :value="schema" />
+          </el-select>
+        </el-form-item>
         <el-form-item :label="translateOr('dataCompare.compareTables', '对比表')">
           <el-select v-model="selectedTableNames" :placeholder="translateOr('dataCompare.selectTables', '选择表（可多选）')" class="full" filterable multiple :disabled="!targetDsId" :loading="tablesLoading">
             <el-option v-for="t in sourceTables" :key="t" :label="t" :value="t" />
@@ -256,11 +269,12 @@ import { ref, computed, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Loading, CircleCheckFilled, CircleCloseFilled } from '@element-plus/icons-vue'
 import { getDataSourceList } from '../../api/datasource'
-import { getDatabases, getTables } from '../../api/metadata'
+import { getDatabases, getSchemas, getTables } from '../../api/metadata'
 import { compareData, compareMultipleTables, generateDataSyncScripts, executeDataSyncScripts } from '../../api/data-compare'
 import type { DataCompareResult, RowDiff, TableCompareResult } from '../../api/data-compare'
 import type { SyncScriptResult, SyncExecuteResult } from '../../api/sync'
 import { listSyncProfiles, saveSyncProfile, type DataSyncProfileVO } from '../../api/profile'
+import { getSchemaStrategy } from '../../utils/dbSchemaStrategy'
 import { isRelationalToolUnsupportedDbType } from '../../utils/dbTypeGuards'
 import { translateOr, translateOrWith } from '../../utils/i18nText'
 import { publishAppNotification } from '../../notifications/events'
@@ -271,6 +285,7 @@ const props = defineProps<{
   connectionId: number
   database: string
   schemaName?: string
+  initialTableName?: string
   dbType: string
 }>()
 
@@ -283,10 +298,16 @@ const step = ref(0)
 const dsList = ref<any[]>([])
 const targetDsId = ref<number | null>(null)
 const targetDb = ref('')
+const targetSchema = ref('')
 const selectedScripts = ref<any[]>([])
 const targetDbOptions = ref<string[]>([])
+const targetSchemaOptions = ref<string[]>([])
 const dbLoading = ref(false)
+const schemaLoading = ref(false)
 const tablesLoading = ref(false)
+let targetDatabaseLoadGeneration = 0
+let targetSchemaLoadGeneration = 0
+let pendingProfileTarget: { dataSourceId: number; databaseName: string; schemaName?: string } | null = null
 const sourceTables = ref<string[]>([])
 const tableName = ref('')
 const selectedTableNames = ref<string[]>([])
@@ -335,9 +356,14 @@ function relationalUnsupportedText(dbType?: string) {
   )
 }
 
+const targetSchemaRequired = computed(() =>
+  getSchemaStrategy(targetDsDbType.value) === 'CATALOG_THEN_SCHEMA'
+)
+
 const canCompare = computed(() =>
   targetDsId.value &&
   selectedTableNames.value.length > 0 &&
+  (!targetSchemaRequired.value || targetSchema.value) &&
   !isRelationalToolUnsupportedDbType(props.dbType) &&
   !isRelationalToolUnsupportedDbType(targetDsDbType.value)
 )
@@ -350,6 +376,14 @@ const deleteCount = computed(() => scriptResult.value?.scripts.filter((s: any) =
 watch(() => props.visible, async (val) => {
   if (val) {
     step.value = 0
+    targetDsId.value = null
+    targetDb.value = ''
+    targetDbOptions.value = []
+    targetSchema.value = ''
+    targetSchemaOptions.value = []
+    targetDatabaseLoadGeneration += 1
+    targetSchemaLoadGeneration += 1
+    pendingProfileTarget = null
     compareResult.value = null
     scriptResult.value = null
     executeResult.value = null
@@ -369,6 +403,9 @@ watch(() => props.visible, async (val) => {
         sourceTables.value = (res as any)?.data ?? res ?? []
       } catch { sourceTables.value = [] }
     }
+    selectedTableNames.value = props.initialTableName && sourceTables.value.includes(props.initialTableName)
+      ? [props.initialTableName]
+      : []
     try {
       const res = await listSyncProfiles()
       syncProfiles.value = (res as any)?.data ?? res ?? []
@@ -376,10 +413,14 @@ watch(() => props.visible, async (val) => {
   }
 })
 
-// Load target databases when target DS changes
+// Load target databases when target DS changes. Generation guards prevent stale responses.
 watch(targetDsId, async (val) => {
+  const generation = ++targetDatabaseLoadGeneration
+  targetSchemaLoadGeneration += 1
   targetDb.value = ''
   targetDbOptions.value = []
+  targetSchema.value = ''
+  targetSchemaOptions.value = []
   if (!val) return
   if (isRelationalToolUnsupportedDbType(targetDsDbType.value)) {
     ElMessage.warning(relationalUnsupportedText(targetDsDbType.value))
@@ -388,9 +429,47 @@ watch(targetDsId, async (val) => {
   dbLoading.value = true
   try {
     const res = await getDatabases(val)
-    targetDbOptions.value = (res as any)?.data ?? res ?? []
-  } catch { targetDbOptions.value = [] }
-  dbLoading.value = false
+    if (generation !== targetDatabaseLoadGeneration) return
+    const databases = (res as any)?.data ?? res ?? []
+    targetDbOptions.value = Array.isArray(databases) ? databases.filter(Boolean) : []
+    const pending = pendingProfileTarget
+    if (pending?.dataSourceId === val && pending.databaseName) {
+      targetDb.value = pending.databaseName
+    } else if (targetDbOptions.value.length === 1) {
+      targetDb.value = targetDbOptions.value[0]
+    }
+  } catch {
+    if (generation === targetDatabaseLoadGeneration) targetDbOptions.value = []
+  } finally {
+    if (generation === targetDatabaseLoadGeneration) dbLoading.value = false
+  }
+})
+
+watch(targetDb, async value => {
+  const generation = ++targetSchemaLoadGeneration
+  targetSchema.value = ''
+  targetSchemaOptions.value = []
+  if (!value || !targetDsId.value || !targetSchemaRequired.value) return
+  schemaLoading.value = true
+  try {
+    const res = await getSchemas(targetDsId.value, value)
+    if (generation !== targetSchemaLoadGeneration) return
+    const schemas = (res as any)?.data ?? res ?? []
+    targetSchemaOptions.value = Array.isArray(schemas) ? schemas.filter(Boolean) : []
+    const pending = pendingProfileTarget
+    if (pending?.dataSourceId === targetDsId.value && pending.databaseName === value) {
+      targetSchema.value = pending.schemaName || ''
+      pendingProfileTarget = null
+    } else if (props.schemaName && targetSchemaOptions.value.includes(props.schemaName)) {
+      targetSchema.value = props.schemaName
+    } else if (targetSchemaOptions.value.length === 1) {
+      targetSchema.value = targetSchemaOptions.value[0]
+    }
+  } catch {
+    if (generation === targetSchemaLoadGeneration) targetSchemaOptions.value = []
+  } finally {
+    if (generation === targetSchemaLoadGeneration) schemaLoading.value = false
+  }
 })
 
 function rowDiffTagType(type: string) {
@@ -440,6 +519,10 @@ function onScriptSelect(rows: any[]) {
 
 async function doCompare() {
   if (!targetDsId.value || selectedTableNames.value.length === 0) return
+  if (targetSchemaRequired.value && !targetSchema.value) {
+    ElMessage.warning(translateOr('dataCompare.selectSchema', '请选择 Schema'))
+    return
+  }
   if (isRelationalToolUnsupportedDbType(props.dbType)) {
     ElMessage.warning(relationalUnsupportedText(props.dbType))
     return
@@ -475,7 +558,7 @@ async function doCompare() {
         sourceSchemaName: props.schemaName,
         targetDataSourceId: targetDsId.value!,
         targetDatabaseName: targetDb.value || undefined,
-        targetSchemaName: props.schemaName,
+        targetSchemaName: targetSchema.value || undefined,
         tableName: selectedTableNames.value[0],
         maxRows: sampleMode.value ? maxRows.value : undefined,
         useAllColumnsAsKey: useAllColumnsAsKey.value || undefined
@@ -490,7 +573,7 @@ async function doCompare() {
         sourceSchemaName: props.schemaName,
         targetDataSourceId: targetDsId.value!,
         targetDatabaseName: targetDb.value || undefined,
-        targetSchemaName: props.schemaName,
+        targetSchemaName: targetSchema.value || undefined,
         tableNames: selectedTableNames.value,
         maxRows: sampleMode.value ? maxRows.value : undefined,
         useAllColumnsAsKey: useAllColumnsAsKey.value || undefined
@@ -556,8 +639,10 @@ async function doGenerateScripts() {
     const res = await generateDataSyncScripts({
       sourceDataSourceId: props.connectionId,
       sourceDatabaseName: props.database,
+      sourceSchemaName: props.schemaName,
       targetDataSourceId: targetDsId.value!,
       targetDatabaseName: targetDb.value || undefined,
+      targetSchemaName: targetSchema.value || undefined,
       tableName: tableName.value,
       selectedDiffs: selectedRows.value.map((r: RowDiff) => ({
         diffType: r.diffType,
@@ -597,6 +682,7 @@ async function doExecute() {
     const res = await executeDataSyncScripts({
       targetDataSourceId: targetDsId.value!,
       targetDatabaseName: targetDb.value || undefined,
+      targetSchemaName: targetSchema.value || undefined,
       scripts
     })
     executeResult.value = (res as any)?.data ?? res
@@ -640,8 +726,21 @@ function onLoadSyncProfile(id: number | null) {
   if (!id) return
   const p = syncProfiles.value.find(s => s.id === id)
   if (!p) return
+  const sameTarget = targetDsId.value === p.targetDatasourceId
+  pendingProfileTarget = {
+    dataSourceId: p.targetDatasourceId,
+    databaseName: p.targetDatabase || '',
+    schemaName: p.targetSchemaName
+  }
   targetDsId.value = p.targetDatasourceId
-  targetDb.value = p.targetDatabase || ''
+  if (sameTarget) {
+    const sameDatabase = targetDb.value === (p.targetDatabase || '')
+    targetDb.value = p.targetDatabase || ''
+    if (sameDatabase) {
+      targetSchema.value = p.targetSchemaName || ''
+      pendingProfileTarget = null
+    }
+  }
   if (p.tableNames?.length) {
     selectedTableNames.value = p.tableNames.filter(t => sourceTables.value.includes(t))
   }
@@ -657,8 +756,10 @@ async function doSaveSyncProfile() {
       name: profileName.value.trim(),
       sourceDatasourceId: props.connectionId,
       sourceDatabase: props.database,
+      sourceSchemaName: props.schemaName,
       targetDatasourceId: targetDsId.value!,
       targetDatabase: targetDb.value,
+      targetSchemaName: targetSchema.value,
       tableNames: selectedTableNames.value,
     })
     ElMessage.success(translateOr('dataCompare.configSaved', '配置已保存'))

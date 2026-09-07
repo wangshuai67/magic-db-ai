@@ -215,7 +215,7 @@ public class BackupServiceImpl implements BackupService {
     public BackupTaskVO getTask(String taskId) {
         BackupTask task = backupTaskMapper.selectById(taskId);
         if (task == null) {
-            throw new BusinessException("备份任务不存在: " + taskId);
+            throw new BusinessException(404, "备份任务不存在: " + taskId);
         }
         return toTaskVO(task);
     }
@@ -257,6 +257,18 @@ public class BackupServiceImpl implements BackupService {
         copyTaskState(runningTask.task, persisted);
         runningTask.cancelRequested.set(true);
         return toTaskVO(persisted);
+    }
+
+    @Override
+    public void deleteTask(String taskId) {
+        BackupTask task = backupTaskMapper.selectById(taskId);
+        if (task == null) {
+            throw new BusinessException(404, "备份任务不存在: " + taskId);
+        }
+        if (!TERMINAL_TASK_STATUSES.contains(task.getStatus())) {
+            throw new BusinessException(409, "只能删除已完成、失败或已取消的备份任务");
+        }
+        backupTaskMapper.deleteById(taskId);
     }
 
     private BackupRecord executeBackup(Long dataSourceId, String databaseName, String name,
@@ -1014,8 +1026,14 @@ public class BackupServiceImpl implements BackupService {
             try {
                 jdbcTemplate.execute(statement);
             } catch (Exception e) {
+                Throwable cause = e;
+                while (cause.getCause() != null && cause.getCause() != cause) {
+                    cause = cause.getCause();
+                }
+                String causeMessage = cause.getMessage();
+                String diagnostic = causeMessage == null || causeMessage.isBlank() ? e.getMessage() : causeMessage;
                 throw new BusinessException("第 " + current + " 条 SQL 执行失败（目标库可能已部分恢复）: "
-                        + sanitizeTaskError(e.getMessage()) + "；SQL: " + truncate(statement.replaceAll("\\s+", " "), 180));
+                        + sanitizeTaskError(diagnostic) + "；SQL: " + truncate(statement.replaceAll("\\s+", " "), 180));
             }
             int completed = executed.incrementAndGet();
             progress.update("已恢复 " + completed + " / " + totalStatements + " 条语句",

@@ -7,6 +7,7 @@ import type { MigrationExecuteRequest, MigrationExecuteResult } from '@/api/migr
 const mocks = vi.hoisted(() => ({
   fetchDataSources: vi.fn(),
   getDatabases: vi.fn(),
+  getSchemas: vi.fn(),
   getTables: vi.fn(),
   executeMigration: vi.fn(),
   message: {
@@ -16,7 +17,9 @@ const mocks = vi.hoisted(() => ({
   },
   dataSources: [
     { id: 1, name: 'MySQL源', dbType: 'MYSQL' },
-    { id: 2, name: 'DM目标', dbType: 'DM' }
+    { id: 2, name: 'DM目标', dbType: 'DM' },
+    { id: 3, name: 'PostgreSQL源', dbType: 'POSTGRESQL' },
+    { id: 4, name: 'PostgreSQL目标', dbType: 'POSTGRESQL' }
   ]
 }))
 
@@ -28,6 +31,7 @@ vi.mock('@/stores/datasource', () => ({
 }))
 vi.mock('@/api/metadata', () => ({
   getDatabases: mocks.getDatabases,
+  getSchemas: mocks.getSchemas,
   getTables: mocks.getTables
 }))
 vi.mock('@/api/migration', () => ({ executeMigration: mocks.executeMigration }))
@@ -141,6 +145,7 @@ describe('MigrationWizard.vue', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mocks.getDatabases.mockResolvedValue([])
+    mocks.getSchemas.mockResolvedValue([])
     mocks.getTables.mockResolvedValue([])
   })
 
@@ -176,6 +181,63 @@ describe('MigrationWizard.vue', () => {
     expect(optionLabels(wrapper)).toEqual(expect.arrayContaining([
       'source_db', 'archive_db', 'target_db', 'DM8', 'DM7'
     ]))
+  })
+
+  it('PostgreSQL 双 schema 贯通门禁、表列表和特殊标识符执行 payload', async () => {
+    const sourceSchema = 'Source "Odd"'
+    const targetSchema = 'Target "Odd"'
+    const specialTable = 'Same "Table"'
+    mocks.getSchemas
+      .mockResolvedValueOnce(['public', sourceSchema])
+      .mockResolvedValueOnce(['public', targetSchema])
+    mocks.getTables.mockResolvedValue([specialTable])
+    mocks.executeMigration.mockResolvedValue(completedResult({
+      totalTables: 1,
+      completedTables: 1,
+      successTables: [specialTable]
+    }))
+    const wrapper = mountWizard()
+    wrapper.vm.form = baseForm({
+      sourceConnectionId: 3,
+      sourceDatabase: 'postgres',
+      sourceSchema: '',
+      targetConnectionId: 4,
+      targetDatabase: 'postgres',
+      targetSchema: '',
+      tables: []
+    })
+
+    expect(wrapper.vm.sourceSchemaRequired).toBe(true)
+    expect(wrapper.vm.targetSchemaRequired).toBe(true)
+    expect(wrapper.vm.canProceed).toBe(false)
+    await wrapper.vm.loadSourceTables()
+    expect(mocks.getTables).not.toHaveBeenCalled()
+    expect(mocks.message.warning).toHaveBeenCalledWith('请先选择源 Schema')
+
+    await wrapper.vm.onSourceDatabaseChange()
+    await wrapper.vm.onTargetDatabaseChange()
+    expect(mocks.getSchemas).toHaveBeenNthCalledWith(1, 3, 'postgres')
+    expect(mocks.getSchemas).toHaveBeenNthCalledWith(2, 4, 'postgres')
+    expect(wrapper.vm.form.sourceSchema).toBe('public')
+    expect(wrapper.vm.form.targetSchema).toBe('public')
+
+    wrapper.vm.form.sourceSchema = sourceSchema
+    wrapper.vm.form.targetSchema = targetSchema
+    expect(wrapper.vm.canProceed).toBe(true)
+    await wrapper.vm.loadSourceTables()
+    expect(mocks.getTables).toHaveBeenCalledWith(3, 'postgres', sourceSchema)
+    wrapper.vm.selectAllTables()
+
+    await wrapper.vm.startMigration()
+    expect(mocks.executeMigration).toHaveBeenCalledWith(expect.objectContaining({
+      sourceConnectionId: 3,
+      sourceDatabase: 'postgres',
+      sourceSchema,
+      targetConnectionId: 4,
+      targetDatabase: 'postgres',
+      targetSchema,
+      tables: [specialTable]
+    }))
   })
 
   it('按裸 string[] 契约加载表，并支持全选和取消全选', async () => {

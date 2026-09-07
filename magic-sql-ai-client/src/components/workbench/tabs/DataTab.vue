@@ -124,13 +124,14 @@ import { useResultExport } from '../../../utils/resultExport'
 import { formatResultGridClipboard, formatResultGridHeaders } from '../../../features/export/resultGridAdapter'
 import { runSqlForTab } from '../../../utils/workbench/sqlRunner'
 import { isTotalKnown, resolvePageTotal, type TotalLabelState } from '../../../utils/workbench/resultTotal'
+import { resolveResultEditCapability } from '../../../utils/workbench/resultEditability'
 import { useResultTotalCount } from '../../../composables/useResultTotalCount'
 import { useUiStore } from '../../../stores/ui'
 import { executeSelect, executeSql, queryResultPage } from '../../../api/sql'
 import { analyzeResult, executeWithSnapshot, type ColumnStats } from '../../../api/ai'
 import { getTableDetail } from '../../../api/metadata'
 import { inferDbTypeFromUrl } from '../../../utils/ddlGenerator'
-import { generateUpdateSqlsFromChanges, generateInsertSql, generateDeleteSql, injectVirtualPk } from '../../../utils/dmlGenerator'
+import { generateUpdateSqlsFromChanges, generateInsertSql, generateDeleteSql, clearPrimaryKeyValues, injectVirtualPk } from '../../../utils/dmlGenerator'
 import type { CellChange, RowData } from '../../../utils/dmlGenerator'
 import type { WorkbenchBrowserResult, ResultQueryMode, ResultDatabaseFilter, ResultDatabaseSort } from '../../../types/workbench'
 import type { AiContextSnapshot } from '../../../types/ai-context'
@@ -222,6 +223,15 @@ const resultSchema = computed(() => resultContext.value.schema ?? schemaName.val
 const isReadOnlyResultDb = computed(() => (
   resultContext.value.readOnly || isResultDbTypeReadOnly(resultDbType.value)
 ))
+const resultEditCapability = computed(() => resolveResultEditCapability({
+  viewType: resultState.value.viewType,
+  dataKind: resultState.value.dataKind || 'relational',
+  readOnly: isReadOnlyResultDb.value,
+  tableName: resultState.value.tableName,
+  primaryKeyColumns: resultState.value.primaryKeyColumns,
+  resultColumns: resultState.value.columns.map(column => column.prop)
+}))
+const canEditResultRows = computed(() => resultEditCapability.value.editable)
 /** 拼 SQL 用的 schema：为空时传 undefined，让生成器保持不限定 */
 const schemaRef = computed(() => resultSchema.value || undefined)
 
@@ -458,7 +468,7 @@ function openCellViewerFromContext(initialMode: CellValueViewMode) {
     rowIndex: resultState.value.rows.indexOf(row),
     initialMode: initialMode === 'formatted' && canFormat ? 'formatted' : 'raw',
     title: '查看单元格内容',
-    editable: !isReadOnlyResultDb.value,
+    editable: canEditResultRows.value,
     row
   }
 }
@@ -473,7 +483,7 @@ function openCellViewerFromPayload(cell: CtxCellPayload, initialMode: CellValueV
     rowIndex: cell.rowIndex,
     initialMode: initialMode === 'formatted' && canFormat ? 'formatted' : 'raw',
     title: '查看单元格内容',
-    editable: !isReadOnlyResultDb.value,
+    editable: canEditResultRows.value,
     row: cell.row
   }
 }
@@ -485,7 +495,7 @@ function onCellDoubleClick(cell: CtxCellPayload) {
 function saveCellViewerEdit(value: string) {
   const row = cellViewer.value.row
   const colProp = cellViewer.value.columnProp
-  if (!row || !colProp || isReadOnlyResultDb.value) {
+  if (!row || !colProp || !canEditResultRows.value) {
     ElMessage.info('当前单元格不可编辑')
     return
   }
@@ -530,7 +540,7 @@ const READ_ONLY_CONTEXT_ACTIONS = new Set([
 ])
 
 function filterReadOnlyContextItems(items: CtxMenuItem[]): CtxMenuItem[] {
-  const filtered = isReadOnlyResultDb.value
+  const filtered = !canEditResultRows.value
     ? items.filter(item => item.divider || !READ_ONLY_CONTEXT_ACTIONS.has(item.action || ''))
     : items
   return filtered.filter((item, index, all) => {
@@ -595,8 +605,8 @@ function copyText(t: string) {
 function runCtxMenu(item: CtxMenuItem) {
   closeCtxMenu()
   if (!item.action) return
-  if (isReadOnlyResultDb.value && READ_ONLY_CONTEXT_ACTIONS.has(item.action)) {
-    ElMessage.info('当前数据库结果仅支持只读浏览')
+  if (!canEditResultRows.value && READ_ONLY_CONTEXT_ACTIONS.has(item.action)) {
+    ElMessage.info(resultEditCapability.value.reason || '当前结果不可编辑')
     return
   }
 
@@ -639,9 +649,13 @@ function runCtxMenu(item: CtxMenuItem) {
       break
     case 'copy-update':
       if (row) {
-        const sql = buildUpdateForRow(row, resultState.value.primaryKeyColumns || [])
-        if (sql) copyText(sql)
-        else ElMessage.warning('当前行没有可生成 UPDATE 的字段')
+        try {
+          const sql = buildUpdateForRow(row, resultState.value.primaryKeyColumns || [])
+          if (sql) copyText(sql)
+          else ElMessage.warning('当前行没有可生成 UPDATE 的字段')
+        } catch (error: unknown) {
+          ElMessage.error(error instanceof Error ? error.message : '无法生成安全的行级 SQL')
+        }
       }
       break
     case 'set-null':
@@ -1152,8 +1166,8 @@ async function ensurePrimaryKeyInfo(): Promise<{
 
 // --- Edit handlers ---
 function ensureWritableResult(): boolean {
-  if (!isReadOnlyResultDb.value) return true
-  ElMessage.info('当前数据库结果仅支持只读浏览')
+  if (resultEditCapability.value.editable) return true
+  ElMessage.info(resultEditCapability.value.reason || '当前结果不可编辑')
   return false
 }
 
@@ -1172,12 +1186,10 @@ function onInsertRow() {
 
 function onDuplicateRows(rows: Record<string, unknown>[]) {
   if (!ensureWritableResult() || !rows.length) return
-  const pkCols = new Set(resultState.value.primaryKeyColumns || [])
+  const pkCols = resultState.value.primaryKeyColumns || []
   const clones = rows.map(r => {
     const clone: Record<string, unknown> = { ...(r as any), __rowStatus: 'inserted' }
-    for (const pk of pkCols) {
-      if (pk in clone) clone[pk] = null
-    }
+    clearPrimaryKeyValues(clone, pkCols)
     delete clone.__vpk
     return clone
   })
@@ -1196,8 +1208,15 @@ function onDeleteRows(rows: Record<string, unknown>[]) {
   const pkCols = resultState.value.primaryKeyColumns || []
 
   if (tbl) {
-    const sqls = rows.map(row => generateDeleteSql(tbl, row as RowData, pkCols, dbType.value, schemaRef.value))
-    const fullSql = sqls.join('\n')
+    let fullSql: string
+    try {
+      fullSql = rows
+        .map(row => generateDeleteSql(tbl, row as RowData, pkCols, dbType.value, schemaRef.value))
+        .join('\n')
+    } catch (error: unknown) {
+      ElMessage.error(error instanceof Error ? error.message : '无法生成安全的行级 SQL')
+      return
+    }
     ElMessageBox.confirm(
       `将执行以下 SQL 删除 ${rows.length} 行：\n\n${fullSql}`,
       '确认删除',
@@ -1271,16 +1290,21 @@ async function onCommitChanges(payload: {
 
   // Generate DML
   const sqls: string[] = []
-  for (const row of inserts) {
-    const sql = generateInsertSql(tbl, row as RowData, dbType.value, schemaRef.value)
-    if (sql) sqls.push(sql)
-  }
-  if (updates.length) {
-    sqls.push(...generateUpdateSqlsFromChanges(tbl, updates, pkCols, dbType.value, schemaRef.value))
-  }
-  for (const row of deletes) {
-    const sql = generateDeleteSql(tbl, row as RowData, pkCols, dbType.value, schemaRef.value)
-    if (sql) sqls.push(sql)
+  try {
+    for (const row of inserts) {
+      const sql = generateInsertSql(tbl, row as RowData, dbType.value, schemaRef.value)
+      if (sql) sqls.push(sql)
+    }
+    if (updates.length) {
+      sqls.push(...generateUpdateSqlsFromChanges(tbl, updates, pkCols, dbType.value, schemaRef.value))
+    }
+    for (const row of deletes) {
+      const sql = generateDeleteSql(tbl, row as RowData, pkCols, dbType.value, schemaRef.value)
+      if (sql) sqls.push(sql)
+    }
+  } catch (error: unknown) {
+    ElMessage.error(error instanceof Error ? error.message : '无法生成安全的行级 SQL')
+    return
   }
 
   const fullSql = sqls.join('\n')

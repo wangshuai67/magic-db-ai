@@ -32,6 +32,7 @@ import java.util.regex.Pattern;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.BeanUtils;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
@@ -44,12 +45,25 @@ public class DataGeneratorServiceImpl implements DataGeneratorService {
     private static final int MAX_BATCH_SIZE = 10_000;
     private static final int MAX_ERROR_SAMPLES = 10;
     private static final String ERROR_STRATEGY_CONTINUE = "CONTINUE_ON_ERROR";
+    private static final Set<String> TERMINAL_TASK_STATUSES = Set.of(
+        "SUCCESS",
+        "PARTIAL_SUCCESS",
+        "FAILED",
+        "CANCELLED"
+    );
 
     private final MetadataService metadataService;
     private final DataSourceMapper dataSourceMapper;
     private final DataSourcePasswordCrypto passwordCrypto;
     private final Map<String, GenerationTask> tasks = new ConcurrentHashMap<>();
+    private final Object taskLifecycleLock = new Object();
     private final ExecutorService executor = Executors.newFixedThreadPool(2);
+
+    @Value("${data.generator.task-retention-hours:24}")
+    private long taskRetentionHours = 24;
+
+    @Value("${data.generator.max-tasks:1000}")
+    private int maxTasks = 1000;
 
     private static final String[] CN_SURNAMES = {
         "王",

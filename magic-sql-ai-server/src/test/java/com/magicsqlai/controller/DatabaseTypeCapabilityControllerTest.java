@@ -24,7 +24,7 @@ class DatabaseTypeCapabilityControllerTest {
 
     @Test
     void returnsCapabilityEntryForEverySupportedType() throws Exception {
-        String[] expectedTypes = Arrays.stream(DbTypeEnum.values())
+        String[] expectedTypes = DbTypeEnum.getSupportedTypes().stream()
                 .map(Enum::name)
                 .toArray(String[]::new);
 

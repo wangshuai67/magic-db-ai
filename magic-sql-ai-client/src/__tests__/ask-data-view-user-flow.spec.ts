@@ -440,6 +440,88 @@ describe('AskDataView 真实用户流程', () => {
     wrapper.unmount()
   })
 
+  it('SQL 业务成功时直接生成回答，不调用自动修复', async () => {
+    const wrapper = await readyView()
+    await submit(wrapper, '各地区销售额')
+
+    await vi.waitFor(() => expect(wrapper.findComponent(AskTurnCard).props('turn').status).toBe('done'))
+    expect(mocks.executeSelect).toHaveBeenCalledTimes(1)
+    expect(mocks.fixSql).not.toHaveBeenCalled()
+    expect(mocks.askDataWithSnapshot).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+
+  it('SQL 业务失败时调用 fix-sql，并用修复后的 SQL 重试成功', async () => {
+    const initialSql = 'SELECT region, amount FROM orders\nLIMIT 200'
+    const fixedSql = 'SELECT region, amount FROM orders ORDER BY region\nLIMIT 200'
+    const errorMessage = "Unknown column 'missing_amount' in 'field list'"
+    mocks.executeSelect
+      .mockResolvedValueOnce({ ...firstResult, success: false, message: errorMessage, columns: [], data: [], rowCount: 0 })
+      .mockResolvedValueOnce(firstResult)
+    mocks.fixSql.mockResolvedValueOnce({
+      originalSql: initialSql,
+      fixedSql: 'SELECT region, amount FROM orders ORDER BY region',
+      reason: '使用真实存在的字段',
+      rawResponse: ''
+    })
+
+    const wrapper = await readyView()
+    await submit(wrapper, '各地区销售额')
+
+    await vi.waitFor(() => expect(wrapper.findComponent(AskTurnCard).props('turn').status).toBe('done'))
+    const signal = mocks.executeSelect.mock.calls[0][1] as AbortSignal
+    expect(mocks.fixSql).toHaveBeenCalledTimes(1)
+    expect(mocks.fixSql).toHaveBeenCalledWith({
+      sql: initialSql,
+      errorMessage,
+      dbType: 'MYSQL',
+      schemaContext: 'Table: orders\n  - region varchar\n  - amount decimal'
+    }, signal)
+    expect(mocks.executeSelect).toHaveBeenCalledTimes(2)
+    expect(mocks.executeSelect.mock.calls.map(call => call[0].sql)).toEqual([initialSql, fixedSql])
+    expect(mocks.askDataWithSnapshot).toHaveBeenCalledWith(
+      expect.objectContaining({ executedSql: fixedSql, rowCount: 2, sampleRows: firstResult.data }),
+      signal
+    )
+    expect(wrapper.findComponent(AskTurnCard).props('turn')).toMatchObject({
+      status: 'done',
+      sql: fixedSql,
+      originalSql: initialSql,
+      autoFixed: true,
+      autoFixReason: '使用真实存在的字段'
+    })
+    wrapper.unmount()
+  })
+
+  it('修复后的 SQL 再次业务失败时停止重试，保留修复建议且不生成回答', async () => {
+    const initialSql = 'SELECT region, amount FROM orders\nLIMIT 200'
+    const retryError = 'You have an error in your SQL syntax'
+    mocks.executeSelect
+      .mockResolvedValueOnce({ ...firstResult, success: false, message: "Unknown column 'missing_amount' in 'field list'", columns: [], data: [], rowCount: 0 })
+      .mockResolvedValueOnce({ ...firstResult, success: false, message: retryError, columns: [], data: [], rowCount: 0 })
+    mocks.fixSql.mockResolvedValueOnce({
+      originalSql: initialSql,
+      fixedSql: 'SELECT broken FROM orders',
+      reason: '尝试替换字段',
+      rawResponse: ''
+    })
+
+    const wrapper = await readyView()
+    await submit(wrapper, '各地区销售额')
+
+    await vi.waitFor(() => expect(wrapper.findComponent(AskTurnCard).props('turn').status).toBe('error'))
+    expect(mocks.executeSelect).toHaveBeenCalledTimes(2)
+    expect(mocks.fixSql).toHaveBeenCalledTimes(1)
+    expect(mocks.askDataWithSnapshot).not.toHaveBeenCalled()
+    expect(wrapper.findComponent(AskTurnCard).props('turn')).toMatchObject({
+      status: 'error',
+      error: retryError,
+      repairFixedSql: 'SELECT broken FROM orders',
+      repairReason: '尝试替换字段'
+    })
+    wrapper.unmount()
+  })
+
   it('请求失败时把原始错误写入轮次并显示，不继续执行 SQL 或生成回答', async () => {
     mocks.generateSql.mockRejectedValueOnce(new Error('模型网关不可用'))
     const wrapper = await readyView()

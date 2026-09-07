@@ -327,6 +327,17 @@ public class ConnectionBackupRestoreServiceImpl implements ConnectionBackupResto
         entity.setSshPassphrase(passwordCrypto.encryptIfPresent(textOrNull(node, "sshPassphrase")));
         entity.setSshProfileId(sshProfileId);
         entity.setFolderPath(textOrNull(node, "folderPath"));
+        try {
+            if (com.magicsqlai.enums.DbTypeEnum.fromName(entity.getDbType())
+                    == com.magicsqlai.enums.DbTypeEnum.MONGODB_NATIVE) {
+                entity.setDbType(com.magicsqlai.enums.DbTypeEnum.MONGODB_NATIVE.name());
+                entity.setUrl("");
+                entity.setDriverClass("");
+                entity.setDriverKey(null);
+            }
+        } catch (IllegalArgumentException ignored) {
+            // Unknown historical types retain their original backup fields.
+        }
         return entity;
     }
 

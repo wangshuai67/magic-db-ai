@@ -82,6 +82,33 @@ class DataSourceMapperLegacyDriverMigrationTest {
         assertRow(prefix + "-other-type", LEGACY_BIGQUERY_CLASS, LEGACY_BIGQUERY_URL, "other-key", FIXED_UPDATE_TIME);
     }
 
+    @Test
+    void migratesLegacyMongoAliasesToCanonicalNativeTypeAndClearsJdbcFields() {
+        String prefix = "legacy-mongodb-" + UUID.randomUUID();
+        insert(prefix + "-upper", "MONGODB", "com.example.MongoDriver", "jdbc:mongodb://upper", "mongodb", 0);
+        insert(prefix + "-mixed", "MongoDB", "com.example.MongoDriver", "jdbc:mongodb://mixed", "mongodb", 0);
+        insert(prefix + "-spaced", "MongoDB Native", "com.example.MongoDriver", "jdbc:mongodb://spaced", "mongodb", 0);
+        insert(prefix + "-compact", "MongoDBNative", "com.example.MongoDriver", "jdbc:mongodb://compact", "mongodb", 0);
+        insert(prefix + "-hyphen", "mongodb-native", "com.example.MongoDriver", "jdbc:mongodb://hyphen", "mongodb", 0);
+        insert(prefix + "-canonical-stale", "MONGODB_NATIVE", "keep.Canonical", "native://keep", "mongodb-native", 0);
+        insert(prefix + "-canonical-clean", "MONGODB_NATIVE", null, null, null, 0);
+        insert(prefix + "-deleted", "MongoDB", "keep.Deleted", "jdbc:mongodb://deleted", "mongodb", 1);
+        insert(prefix + "-other", "MYSQL", "keep.Other", "jdbc:mysql://keep", "mysql", 0);
+
+        assertEquals(6, dataSourceMapper.migrateLegacyMongoDbNativeDataSources());
+        assertEquals(0, dataSourceMapper.migrateLegacyMongoDbNativeDataSources());
+
+        assertMongoRow(prefix + "-upper", "MONGODB_NATIVE", null, null, null);
+        assertMongoRow(prefix + "-mixed", "MONGODB_NATIVE", null, null, null);
+        assertMongoRow(prefix + "-spaced", "MONGODB_NATIVE", null, null, null);
+        assertMongoRow(prefix + "-compact", "MONGODB_NATIVE", null, null, null);
+        assertMongoRow(prefix + "-hyphen", "MONGODB_NATIVE", null, null, null);
+        assertMongoRow(prefix + "-canonical-stale", "MONGODB_NATIVE", null, null, null);
+        assertMongoRow(prefix + "-canonical-clean", "MONGODB_NATIVE", null, null, null);
+        assertMongoRow(prefix + "-deleted", "MongoDB", "keep.Deleted", "jdbc:mongodb://deleted", "mongodb");
+        assertMongoRow(prefix + "-other", "MYSQL", "keep.Other", "jdbc:mysql://keep", "mysql");
+    }
+
     private void insert(String name, String dbType, String driverClass, String url,
                         String driverKey, int deleted) {
         jdbcTemplate.update("""
@@ -90,6 +117,20 @@ class DataSourceMapperLegacyDriverMigrationTest {
                         ) VALUES (?, ?, ?, ?, ?, ?, ?)
                         """,
                 name, dbType, driverClass, url, driverKey, deleted, FIXED_UPDATE_TIME);
+    }
+
+    private void assertMongoRow(String name, String dbType, String driverClass,
+                                String url, String driverKey) {
+        Map<String, Object> row = jdbcTemplate.queryForMap("""
+                SELECT db_type, driver_class, url, driver_key, update_time
+                FROM data_source
+                WHERE name = ?
+                """, name);
+        assertEquals(dbType, row.get("DB_TYPE"));
+        assertEquals(driverClass, row.get("DRIVER_CLASS"));
+        assertEquals(url, row.get("URL"));
+        assertEquals(driverKey, row.get("DRIVER_KEY"));
+        assertEquals(FIXED_UPDATE_TIME, ((java.sql.Timestamp) row.get("UPDATE_TIME")).toLocalDateTime());
     }
 
     private void assertRow(String name, String driverClass, String url,

@@ -20,6 +20,7 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 
 import java.util.List;
+import java.util.Map;
 import java.util.stream.IntStream;
 
 import static org.mockito.ArgumentMatchers.eq;
@@ -70,6 +71,81 @@ class MetadataControllerTest {
 
     @MockBean
     private DynamicDataSource dynamicDataSource;
+
+    @MockBean
+    private com.magicsqlai.service.CassandraSystemSchemaMetadataRouteService cassandraMetadataRouteService;
+
+    @Test
+    void getDatabasesUsesHandledRouteEvenWhenRouteResultIsEmpty() throws Exception {
+        when(cassandraMetadataRouteService.routeDatabases(12L)).thenReturn(
+                com.magicsqlai.service.CassandraSystemSchemaMetadataRouteService.RouteResult.handled(List.of()));
+
+        mockMvc.perform(get("/api/metadata/databases").param("dataSourceId", "12"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(0));
+
+        verify(metadataService, org.mockito.Mockito.never()).getDatabases(12L);
+    }
+
+    @Test
+    void getDatabasesDelegatesWhenRouteDoesNotHandleDatasource() throws Exception {
+        when(cassandraMetadataRouteService.routeDatabases(13L)).thenReturn(
+                com.magicsqlai.service.CassandraSystemSchemaMetadataRouteService.RouteResult.notHandled());
+        when(metadataService.getDatabases(13L)).thenReturn(List.of("app"));
+
+        mockMvc.perform(get("/api/metadata/databases").param("dataSourceId", "13"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0]").value("app"));
+
+        verify(metadataService).getDatabases(13L);
+    }
+
+    @Test
+    void getTablesUsesHandledRouteWithoutFallingBack() throws Exception {
+        when(cassandraMetadataRouteService.routeTables(14L, "fixture_space")).thenReturn(
+                com.magicsqlai.service.CassandraSystemSchemaMetadataRouteService.RouteResult.handled(List.of("rows_1")));
+
+        mockMvc.perform(get("/api/metadata/tables")
+                        .param("dataSourceId", "14")
+                        .param("databaseName", "fixture_space")
+                        .param("schemaName", "ignored"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0]").value("rows_1"));
+
+        verify(metadataService, org.mockito.Mockito.never())
+                .getTables(14L, "fixture_space", "ignored");
+    }
+
+    @Test
+    void getTablesDelegatesAllArgumentsWhenRouteDoesNotHandleDatasource() throws Exception {
+        when(cassandraMetadataRouteService.routeTables(15L, "app")).thenReturn(
+                com.magicsqlai.service.CassandraSystemSchemaMetadataRouteService.RouteResult.notHandled());
+        when(metadataService.getTables(15L, "app", "public")).thenReturn(List.of("orders"));
+
+        mockMvc.perform(get("/api/metadata/tables")
+                        .param("dataSourceId", "15")
+                        .param("databaseName", "app")
+                        .param("schemaName", "public"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0]").value("orders"));
+
+        verify(metadataService).getTables(15L, "app", "public");
+    }
+
+    @Test
+    void getDatabaseProduct_returnsRuntimeIdentityEnvelope() throws Exception {
+        when(metadataService.getDatabaseProduct(12L)).thenReturn(Map.of(
+                "productName", "PostgreSQL",
+                "productVersion", "14.5"
+        ));
+
+        mockMvc.perform(get("/api/metadata/product").param("dataSourceId", "12"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.productName").value("PostgreSQL"))
+                .andExpect(jsonPath("$.data.productVersion").value("14.5"));
+
+        verify(metadataService).getDatabaseProduct(12L);
+    }
 
     @Test
     void exportDataDictionaryPost_shouldAcceptHundredsOfTableNamesInRequestBody() throws Exception {

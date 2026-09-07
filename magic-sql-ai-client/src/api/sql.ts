@@ -32,6 +32,11 @@ export interface SqlExecuteParams {
 /** 总数状态。`unknown` 与 `totalRows === 0`（空表）是两件事，不能混用。 */
 export type TotalState = 'unknown' | 'calculating' | 'exact' | 'estimated'
 
+export interface SqlColumnType {
+  jdbcType?: number
+  typeName?: string
+}
+
 export interface SqlBatchItem {
   index: number
   sql: string
@@ -40,6 +45,7 @@ export interface SqlBatchItem {
   success: boolean
   message?: string
   columns?: string[]
+  columnTypes?: Record<string, SqlColumnType>
   data?: Record<string, any>[]
   rowCount?: number
   truncated?: boolean
@@ -50,6 +56,7 @@ export interface SqlResult {
   success: boolean
   message: string
   columns: string[]
+  columnTypes?: Record<string, SqlColumnType>
   data: Record<string, any>[]
   updateCount?: number
   rowCount?: number
@@ -103,6 +110,7 @@ export interface ResultQueryParams {
   schemaName?: string
   baseSql: string
   columns: string[]
+  columnTypes?: Record<string, SqlColumnType>
   filters: ResultQueryFilter[]
   sorts: ResultQuerySort[]
   offset?: number

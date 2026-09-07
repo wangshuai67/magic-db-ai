@@ -8,6 +8,7 @@ import com.magicsqlai.dto.AiSqlGenerateDTO;
 import com.magicsqlai.dto.SqlExecuteDTO;
 import com.magicsqlai.dto.*;
 import com.magicsqlai.service.*;
+import com.magicsqlai.vo.DataSourceVO;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
@@ -100,7 +101,7 @@ public class McpToolService {
                         booleanProp("includeIndexes"), booleanProp("includeForeignKeys"))));
         tools.add(readTool("ddl.export_object", "Export DDL for a database object (view, function, procedure, trigger).",
                 schema("DdlExportObjectRequest", requiredNumber("dataSourceId"), requiredString("objectKind"), requiredString("objectName"),
-                        stringProp("databaseName"), stringProp("schemaName"))));
+                        stringProp("databaseName"), stringProp("schemaName"), stringProp("parentTableName"))));
         tools.add(readTool("ddl.export_database", "Export full database DDL including all tables, views, procedures.",
                 schema("DdlExportDatabaseRequest", requiredNumber("dataSourceId"), stringProp("databaseName"), stringProp("schemaName"),
                         booleanProp("includeIndexes"), booleanProp("includeForeignKeys"),
@@ -170,7 +171,7 @@ public class McpToolService {
         }
         JsonNode args = arguments == null || arguments.isNull() ? objectMapper.createObjectNode() : arguments;
         return switch (name) {
-            case "datasource.list" -> objectMapper.valueToTree(dataSourceService.listAll());
+            case "datasource.list" -> callDataSourceList();
             case "metadata.databases" -> objectMapper.valueToTree(metadataService.getDatabases(requiredLong(args, "dataSourceId")));
             case "metadata.schemas" -> callSchemas(args);
             case "metadata.tables" -> callTables(args);
@@ -198,6 +199,20 @@ public class McpToolService {
             case "ai.generate_index" -> callGenerateIndex(args);
             default -> throw new IllegalArgumentException("Unknown MCP tool: " + name);
         };
+    }
+
+    private JsonNode callDataSourceList() {
+        ArrayNode result = objectMapper.createArrayNode();
+        for (DataSourceVO dataSource : dataSourceService.listAll()) {
+            ObjectNode publicDataSource = result.addObject();
+            publicDataSource.put("id", dataSource.getId());
+            publicDataSource.put("name", dataSource.getName());
+            publicDataSource.put("dbType", dataSource.getDbType());
+            publicDataSource.put("databaseName", dataSource.getDatabaseName());
+            publicDataSource.put("environment", dataSource.getEnvironment());
+            publicDataSource.put("folderPath", dataSource.getFolderPath());
+        }
+        return result;
     }
 
     private JsonNode callSchemas(JsonNode args) throws SQLException {
@@ -273,7 +288,8 @@ public class McpToolService {
                 optionalText(args, "databaseName"),
                 optionalText(args, "schemaName"),
                 requiredText(args, "objectKind"),
-                requiredText(args, "objectName"));
+                requiredText(args, "objectName"),
+                optionalText(args, "parentTableName"));
         return objectMapper.valueToTree(ddl);
     }
 

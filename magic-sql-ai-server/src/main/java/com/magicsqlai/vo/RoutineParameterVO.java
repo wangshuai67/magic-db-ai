@@ -30,7 +30,8 @@ public class RoutineParameterVO {
     private String dataType;
 
     /**
-     * 参数方向：{@code IN} / {@code OUT} / {@code INOUT} / {@code RETURN} / {@code UNKNOWN}。
+     * 参数方向：{@code IN} / {@code OUT} / {@code INOUT} / {@code TABLE} / {@code RETURN} / {@code UNKNOWN}。
+     * PostgreSQL TABLE 参数是函数输出列，不作为调用实参；
      * SQL Server 的 {@code is_output=1} 映射为 {@code INOUT}（T-SQL OUTPUT 参数同时可传入），
      * 不简单当纯 OUT。
      */

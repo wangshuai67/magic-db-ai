@@ -67,29 +67,42 @@ class TemporalFormatterTest {
     }
 
     @Test
-    void testFormatOffsetDateTime() {
-        // OffsetDateTime 应转为本地时区后格式化
-        OffsetDateTime odt = OffsetDateTime.parse("2026-08-04T10:30:00+08:00");
-        String result = TemporalFormatter.format(odt);
-        // 结果应该是本地时区的时间，格式为空格分隔
-        assertTrue(result.matches("\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}(\\.\\d+)?"));
-        assertFalse(result.contains("T"));
+    void testFormatLocalTimeWithMicros() {
+        assertEquals("10:30:00.123456", TemporalFormatter.format(LocalTime.parse("10:30:00.123456")));
     }
 
     @Test
-    void testFormatInstant() {
-        // Instant 转为系统时区后格式化
-        Instant instant = Instant.parse("2026-08-04T02:30:00Z");
-        String result = TemporalFormatter.format(instant);
-        assertTrue(result.matches("\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}"));
-        assertFalse(result.contains("T"));
-        assertFalse(result.contains("Z"));
+    void testFormatOffsetTimePreservesOffset() {
+        assertEquals("10:30:00.123456+08:00",
+                TemporalFormatter.format(OffsetTime.parse("10:30:00.123456+08:00")));
+    }
+
+    @Test
+    void testFormatOffsetDateTimePreservesOffsetAndInstant() {
+        OffsetDateTime odt = OffsetDateTime.parse("2026-08-04T10:30:00.123456+08:00");
+        String result = TemporalFormatter.format(odt);
+        assertEquals("2026-08-04 10:30:00.123456+08:00", result);
+        assertEquals(odt.toInstant(), OffsetDateTime.parse(result.replace(' ', 'T')).toInstant());
+    }
+
+    @Test
+    void testFormatInstantUsesUtcWithoutSystemTimezone() {
+        Instant instant = Instant.parse("2026-08-04T02:30:00.123456Z");
+        assertEquals("2026-08-04 02:30:00.123456Z", TemporalFormatter.format(instant));
     }
 
     @Test
     void testFormatTimestamp() {
-        Timestamp ts = Timestamp.valueOf("2026-08-04 10:30:00.123");
-        assertEquals("2026-08-04 10:30:00.123", TemporalFormatter.formatTimestamp(ts));
+        Timestamp ts = Timestamp.valueOf("2026-08-04 10:30:00.123456");
+        assertEquals("2026-08-04 10:30:00.123456", TemporalFormatter.formatTimestamp(ts));
+    }
+
+    @Test
+    void testFormatTimestampPreservesNanosAndTrimsOnlyTrailingZeros() {
+        Timestamp ts = Timestamp.valueOf("2026-08-04 10:30:00.123456789");
+        assertEquals("2026-08-04 10:30:00.123456789", TemporalFormatter.formatTimestamp(ts));
+        assertEquals("2026-08-04 10:30:00.1205",
+                TemporalFormatter.formatTimestamp(Timestamp.valueOf("2026-08-04 10:30:00.120500000")));
     }
 
     @Test
@@ -99,14 +112,11 @@ class TemporalFormatterTest {
     }
 
     @Test
-    void testFormatZonedDateTime() {
-        ZonedDateTime zdt = ZonedDateTime.parse("2026-08-04T10:30:00+08:00[Asia/Shanghai]");
+    void testFormatZonedDateTimePreservesEffectiveOffset() {
+        ZonedDateTime zdt = ZonedDateTime.parse("2026-08-04T10:30:00.123456+08:00[Asia/Shanghai]");
         String result = TemporalFormatter.format(zdt);
-        // 应该只包含 LocalDateTime 部分
-        assertTrue(result.startsWith("2026-08-04 10:30:00"));
-        assertFalse(result.contains("T"));
-        assertFalse(result.contains("+"));
-        assertFalse(result.contains("Asia"));
+        assertEquals("2026-08-04 10:30:00.123456+08:00", result);
+        assertEquals(zdt.toInstant(), OffsetDateTime.parse(result.replace(' ', 'T')).toInstant());
     }
 
     @Test

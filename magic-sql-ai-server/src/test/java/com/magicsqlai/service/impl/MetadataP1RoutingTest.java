@@ -221,6 +221,100 @@ class MetadataP1RoutingTest {
         verify(detailConnection, never()).getMetaData();
     }
 
+    @ParameterizedTest
+    @MethodSource("cassandraFamilyTypes")
+    void cassandraFamilyDatabasesUseKeyspacesFromSchemas(String dbType) throws Exception {
+        Connection connection = mock(Connection.class);
+        DatabaseMetaData metaData = mock(DatabaseMetaData.class);
+        ResultSet schemas = mock(ResultSet.class);
+        when(connection.getMetaData()).thenReturn(metaData);
+        when(metaData.getSchemas()).thenReturn(schemas);
+        when(schemas.next()).thenReturn(true, true, true, false);
+        when(schemas.getString("TABLE_SCHEM")).thenReturn("system", " ", null);
+
+        List<String> databases = withConnection(dbType, connection, () -> service.getDatabases(7L));
+
+        assertEquals(List.of("system"), databases);
+        verify(metaData).getSchemas();
+        verify(metaData, never()).getCatalogs();
+    }
+
+    @ParameterizedTest
+    @MethodSource("cassandraFamilyTypes")
+    void cassandraFamilyTablesAndViewsUseKeyspaceAsSchema(String dbType) throws Exception {
+        Connection connection = mock(Connection.class);
+        DatabaseMetaData metaData = mock(DatabaseMetaData.class);
+        ResultSet tables = mock(ResultSet.class);
+        ResultSet views = mock(ResultSet.class);
+        when(connection.getMetaData()).thenReturn(metaData);
+        when(metaData.getTables(null, "system", "%", new String[]{"TABLE"})).thenReturn(tables);
+        when(metaData.getTables(null, "system", "%", new String[]{"VIEW"})).thenReturn(views);
+        when(tables.next()).thenReturn(true, false);
+        when(tables.getString("TABLE_NAME")).thenReturn("local");
+        when(views.next()).thenReturn(true, false);
+        when(views.getString("TABLE_NAME")).thenReturn("system_view");
+
+        List<List<String>> objects = withConnection(dbType, connection, () -> List.of(
+                service.getTables(7L, "system", "ignored_schema"),
+                service.getViews(7L, "system", "ignored_schema")));
+
+        assertEquals(List.of(List.of("local"), List.of("system_view")), objects);
+        verify(metaData).getTables(null, "system", "%", new String[]{"TABLE"});
+        verify(metaData).getTables(null, "system", "%", new String[]{"VIEW"});
+    }
+
+    @ParameterizedTest
+    @MethodSource("cassandraFamilyTypes")
+    void cassandraFamilyTableDetailUsesOneKeyspaceScopeForAllMetadata(String dbType) throws Exception {
+        Connection connection = mock(Connection.class);
+        DatabaseMetaData metaData = mock(DatabaseMetaData.class);
+        ResultSet tableInfo = mock(ResultSet.class);
+        ResultSet primaryKeys = mock(ResultSet.class);
+        ResultSet columns = mock(ResultSet.class);
+        ResultSet indices = mock(ResultSet.class);
+        ResultSet importedKeys = mock(ResultSet.class);
+        when(connection.getMetaData()).thenReturn(metaData);
+        when(metaData.getTables(null, "system", "local", new String[]{"TABLE"})).thenReturn(tableInfo);
+        when(tableInfo.next()).thenReturn(false);
+        when(metaData.getPrimaryKeys(null, "system", "local")).thenReturn(primaryKeys);
+        when(primaryKeys.next()).thenReturn(false);
+        when(metaData.getColumns(null, "system", "local", "%")).thenReturn(columns);
+        when(columns.next()).thenReturn(false);
+        when(metaData.getDatabaseProductName()).thenReturn(dbType);
+        when(metaData.getIndexInfo(null, "system", "local", false, false)).thenReturn(indices);
+        when(indices.next()).thenReturn(false);
+        when(metaData.getImportedKeys(null, "system", "local")).thenReturn(importedKeys);
+        when(importedKeys.next()).thenReturn(false);
+
+        TableVO table = withConnection(dbType, connection,
+                () -> service.getTableDetail(7L, "system", "ignored_schema", "local"));
+
+        assertEquals("local", table.getTableName());
+        verify(metaData).getTables(null, "system", "local", new String[]{"TABLE"});
+        verify(metaData).getPrimaryKeys(null, "system", "local");
+        verify(metaData).getColumns(null, "system", "local", "%");
+        verify(metaData).getIndexInfo(null, "system", "local", false, false);
+        verify(metaData).getImportedKeys(null, "system", "local");
+    }
+
+    @ParameterizedTest
+    @MethodSource("cassandraFamilyTypes")
+    void cassandraFamilySchemaHintPathsBatchColumnsByKeyspaceSchema(String dbType) throws Exception {
+        BatchHintCall direct = invokeCassandraBatchHint(dbType, false);
+        assertEquals(List.of("partition_key"), direct.hint().getColumns().get("local"));
+        verify(direct.listMetadata()).getTables(null, "system", "%", new String[]{"TABLE"});
+        verify(direct.columnMetadata()).getColumns(null, "system", "%", "%");
+
+        BatchHintCall built = invokeCassandraBatchHint(dbType, true);
+        assertEquals(List.of("partition_key"), built.hint().getColumns().get("local"));
+        verify(built.listMetadata()).getTables(null, "system", "%", new String[]{"TABLE"});
+        verify(built.columnMetadata()).getColumns(null, "system", "%", "%");
+    }
+
+    static Stream<String> cassandraFamilyTypes() {
+        return Stream.of("Cassandra", "ScyllaDB");
+    }
+
     @Test
     void getTables_duckdbUsesBaseTableAndKeepsFlatStrategy() throws Exception {
         Connection connection = mock(Connection.class);
@@ -265,6 +359,41 @@ class MetadataP1RoutingTest {
                 Arguments.of("PostgreSQL", "catalog", "app", "catalog", "app"),
                 Arguments.of("Oracle", "ignored", "app", null, "app"),
                 Arguments.of("SQLite", "ignored", "ignored", null, null)
+        );
+    }
+
+    @ParameterizedTest
+    @MethodSource("informationSchemaTableCases")
+    void getTables_informationSchemaProductsUseExplicitReadOnlyQuery(
+            String dbType, String databaseName, String expectedSql, boolean bindSchema) throws Exception {
+        Connection connection = mock(Connection.class);
+        PreparedStatement statement = mock(PreparedStatement.class);
+        ResultSet resultSet = mock(ResultSet.class);
+        when(connection.prepareStatement(expectedSql)).thenReturn(statement);
+        when(statement.executeQuery()).thenReturn(resultSet);
+        when(resultSet.next()).thenReturn(true, false);
+        when(resultSet.getString("TABLE_NAME")).thenReturn("events");
+        when(resultSet.getString("TABLE_TYPE")).thenReturn("BASE TABLE");
+
+        List<String> tables = withConnection(dbType, databaseName, connection,
+                () -> service.getTables(7L, databaseName, null));
+
+        assertEquals(List.of("events"), tables);
+        if (bindSchema) {
+            verify(statement).setString(1, databaseName);
+        }
+        verify(connection, never()).getMetaData();
+    }
+
+    static Stream<Arguments> informationSchemaTableCases() {
+        return Stream.of(
+                Arguments.of(
+                        "MatrixOne", "analytics",
+                        "SELECT table_name, table_type FROM information_schema.tables "
+                                + "WHERE table_schema = ? ORDER BY table_name", true),
+                Arguments.of(
+                        "GreptimeDB", null,
+                        "SELECT table_name, table_type FROM information_schema.tables ORDER BY table_name", false)
         );
     }
 
@@ -381,6 +510,36 @@ class MetadataP1RoutingTest {
         verify(metaData).getCatalogs();
         verify(metaData).getSchemas("hive", null);
         verify(metaData).getTables("hive", "analytics", "%", new String[]{"TABLE"});
+    }
+
+    private BatchHintCall invokeCassandraBatchHint(String dbType, boolean buildPath) throws Exception {
+        Connection listConnection = mock(Connection.class);
+        DatabaseMetaData listMetadata = mock(DatabaseMetaData.class);
+        ResultSet tables = mock(ResultSet.class);
+        when(listConnection.getMetaData()).thenReturn(listMetadata);
+        when(listMetadata.getTables(null, "system", "%", new String[]{"TABLE"})).thenReturn(tables);
+        when(tables.next()).thenReturn(true, false);
+        when(tables.getString("TABLE_NAME")).thenReturn("local");
+
+        Connection columnConnection = mock(Connection.class);
+        DatabaseMetaData columnMetadata = mock(DatabaseMetaData.class);
+        ResultSet columns = mock(ResultSet.class);
+        when(columnConnection.getMetaData()).thenReturn(columnMetadata);
+        when(columnMetadata.getColumns(null, "system", "%", "%")).thenReturn(columns);
+        when(columns.next()).thenReturn(true, false);
+        when(columns.getString("TABLE_NAME")).thenReturn("local");
+        when(columns.getString("COLUMN_NAME")).thenReturn("partition_key");
+        when(columns.getString("TYPE_NAME")).thenReturn("text");
+
+        SchemaHintVO hint = withConnections(dbType, List.of(listConnection, columnConnection),
+                () -> buildPath
+                        ? service.getSmartSchemaContext(7L, "system", "ignored_schema", "local")
+                        : service.getSchemaHint(7L, "system", "ignored_schema", true));
+        return new BatchHintCall(hint, listMetadata, columnMetadata);
+    }
+
+    private record BatchHintCall(SchemaHintVO hint, DatabaseMetaData listMetadata,
+                                 DatabaseMetaData columnMetadata) {
     }
 
     private void assertHiveAutoIncrementColumn(String metadataLabel, boolean expectedAutoIncrement)

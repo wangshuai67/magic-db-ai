@@ -54,6 +54,25 @@ describe('dbObjectCapabilities', () => {
     }
   })
 
+  it('exposes OrientDB tables as read-only SQL objects', () => {
+    const capabilities = getDbObjectCapabilities('OrientDB')
+
+    expect(capabilities.folders).toMatchObject({
+      tables: true,
+      views: false,
+      functions: false,
+      procedures: false,
+    })
+    expect(capabilities.actions.table).toMatchObject({
+      openData: true,
+      openSql: true,
+      generateSelect: true,
+    })
+    for (const action of ['create', 'generateInsert', 'generateUpdate', 'rename', 'drop'] as const) {
+      expect(isDbObjectActionSupported('OrientDB', 'table', action), action).toBe(false)
+    }
+  })
+
   it('does not expose SQL object folders for native NoSQL connections', () => {
     expect(getDbObjectCapabilities('REDIS').folders.tables).toBe(false)
     expect(getDbObjectCapabilities('KAFKA').folders.queries).toBe(false)

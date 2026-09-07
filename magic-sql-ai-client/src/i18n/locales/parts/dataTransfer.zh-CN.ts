@@ -19,6 +19,8 @@ export default {
     targetDataSource: '目标数据源',
     selectTargetDataSource: '选择目标数据源',
     targetDatabase: '目标数据库',
+    targetSchema: '目标 Schema',
+    selectTargetSchema: '选择目标 Schema',
     selectTargetDatabase: '选择目标数据库',
     relationalToolUnsupportedTarget: '当前目标类型不支持关系型工具',
     modeBoth: '结构 + 数据',

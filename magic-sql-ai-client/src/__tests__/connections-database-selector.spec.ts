@@ -5,10 +5,15 @@ import ConnectionsView from '../views/ConnectionsView.vue'
 
 const hoisted = vi.hoisted(() => ({
   createMock: vi.fn(),
+  updateMock: vi.fn(),
   fetchDataSourcesMock: vi.fn(),
   getConnectionStateMock: vi.fn(() => ({ status: 'unknown' })),
+  getDataSourceDetailMock: vi.fn(),
   getDbTypesMock: vi.fn(),
   markUsedMock: vi.fn(),
+  testConnectionMock: vi.fn(),
+  testConnectionWithoutSaveMock: vi.fn(),
+  mongoTestConnectionMock: vi.fn(),
   vectorTestConnectionMock: vi.fn(),
   rabbitMqTestConnectionMock: vi.fn(),
   rocketMqTestConnectionMock: vi.fn(),
@@ -33,7 +38,7 @@ vi.mock('../stores/datasource', () => ({
     getConnectionState: hoisted.getConnectionStateMock,
     setConnectionStatus: vi.fn(),
     create: hoisted.createMock,
-    update: vi.fn(),
+    update: hoisted.updateMock,
     remove: vi.fn()
   })
 }))
@@ -52,17 +57,17 @@ vi.mock('../stores/connections', () => ({
 }))
 
 vi.mock('../api/datasource', () => ({
-  getDataSourceDetail: vi.fn(),
+  getDataSourceDetail: hoisted.getDataSourceDetailMock,
   getDbTypes: hoisted.getDbTypesMock,
   importDataGripConnections: vi.fn(),
   importDBeaverConnections: vi.fn(),
   importNavicatConnections: vi.fn(),
-  testConnection: vi.fn(),
-  testConnectionWithoutSave: vi.fn()
+  testConnection: hoisted.testConnectionMock,
+  testConnectionWithoutSave: hoisted.testConnectionWithoutSaveMock
 }))
 
 vi.mock('../api/nosql', () => ({
-  mongoTestConnection: vi.fn(),
+  mongoTestConnection: hoisted.mongoTestConnectionMock,
   redisTestConnection: vi.fn()
 }))
 vi.mock('../api/vector', () => ({ vectorTestConnection: hoisted.vectorTestConnectionMock }))
@@ -189,7 +194,7 @@ const dbTypes = [
   { name: 'ATHENA', displayName: 'Amazon Athena', driverClass: 'com.amazon.athena.jdbc.AthenaDriver' },
   { name: 'KAFKA', displayName: 'Kafka', driverClass: '' },
   { name: 'REDIS', displayName: 'Redis', driverClass: '' },
-  { name: 'MONGODB_NATIVE', displayName: 'MongoDB Native', driverClass: '' },
+  { name: 'MONGODB_NATIVE', displayName: 'MongoDB', driverClass: '' },
   { name: 'SQLITE', displayName: 'SQLite', driverClass: 'org.sqlite.JDBC' },
   { name: 'H2', displayName: 'H2', driverClass: 'org.h2.Driver' },
   { name: 'ZOOKEEPER', displayName: 'Apache ZooKeeper', driverClass: '' },
@@ -206,6 +211,11 @@ describe('ConnectionsView database selector catalog', () => {
     hoisted.fetchDataSourcesMock.mockResolvedValue([])
     hoisted.getDbTypesMock.mockResolvedValue(dbTypes)
     hoisted.createMock.mockResolvedValue({ id: 1 })
+    hoisted.updateMock.mockResolvedValue({ id: 1 })
+    hoisted.getDataSourceDetailMock.mockResolvedValue({})
+    hoisted.testConnectionMock.mockResolvedValue(true)
+    hoisted.testConnectionWithoutSaveMock.mockResolvedValue(true)
+    hoisted.mongoTestConnectionMock.mockResolvedValue(true)
     hoisted.vectorTestConnectionMock.mockResolvedValue(true)
     hoisted.rabbitMqTestConnectionMock.mockResolvedValue(true)
     hoisted.rocketMqTestConnectionMock.mockResolvedValue(true)
@@ -259,6 +269,69 @@ describe('ConnectionsView database selector catalog', () => {
     await wrapper.find('.db-facet-filter[data-facet="domestic"]').trigger('click')
     expect(wrapper.findAll('.db-type-item').map(item => item.attributes('data-db-type-name'))).toEqual(['OPENGAUSS'])
     expect(wrapper.find('.db-type-group').attributes('data-category')).toBe('relational')
+  })
+
+  it('routes the single MongoDB entry through its native test and save contract', async () => {
+    const wrapper = await openCreateDialog()
+
+    expect(wrapper.findAll('[data-db-type-name="MONGODB"]')).toHaveLength(0)
+    expect(wrapper.findAll('[data-db-type-name="MONGODB_NATIVE"]')).toHaveLength(1)
+    expect(wrapper.find('[data-db-type-name="MONGODB_NATIVE"]').attributes('data-driver-class')).toBe('')
+
+    await wrapper.find('[data-db-type-name="MONGODB_NATIVE"]').trigger('click')
+    await flushPromises()
+    expect((wrapper.vm as any).form).toMatchObject({ dbType: 'MongoDB', port: 27017, authDatabase: 'admin' })
+    expect(wrapper.find('.jdbc-input').attributes('value')).toMatch(/^mongodb:\/\//)
+
+    const testButton = wrapper.findAll('button').find(button => button.text() === '测试连接')!
+    await testButton.trigger('click')
+    await flushPromises()
+    expect(hoisted.mongoTestConnectionMock).toHaveBeenCalledWith(expect.objectContaining({
+      dbType: 'MONGODB_NATIVE',
+      port: 27017,
+      properties: expect.stringContaining('"authDatabase":"admin"'),
+    }))
+    expect(hoisted.testConnectionWithoutSaveMock).not.toHaveBeenCalled()
+
+    const saveButton = wrapper.findAll('button').find(button => button.text() === '保存')!
+    await saveButton.trigger('click')
+    await flushPromises()
+    const payload = hoisted.createMock.mock.calls.at(-1)?.[0]
+    expect(payload).toEqual(expect.objectContaining({ dbType: 'MONGODB_NATIVE', port: 27017 }))
+    expect(payload).not.toHaveProperty('url')
+    expect(payload).not.toHaveProperty('driverClass')
+    expect(payload).not.toHaveProperty('driverKey')
+  })
+
+  it('canonicalizes a historical MongoDB Native row and legacy auth property while editing', async () => {
+    routeMock.query = { connectionId: '92' }
+    hoisted.fetchDataSourcesMock.mockResolvedValue([{
+      id: 92,
+      name: 'legacy-mongo',
+      dbType: 'MongoDB Native',
+      host: 'mongo.internal',
+      port: 27017,
+      databaseName: 'admin',
+      username: 'legacy',
+      properties: '{"authenticationDatabase":"legacy-auth"}'
+    }])
+
+    const wrapper = mountView()
+    wrappers.push(wrapper)
+    await flushPromises()
+
+    const vm = wrapper.vm as any
+    expect(vm.form.dbType).toBe('MongoDB')
+    expect(vm.form.authDatabase).toBe('legacy-auth')
+    const saveButton = wrapper.findAll('button').find(button => button.text() === '保存')
+    await saveButton!.trigger('click')
+    await flushPromises()
+
+    const payload = hoisted.updateMock.mock.calls.at(-1)?.[1]
+    expect(payload).toEqual(expect.objectContaining({ dbType: 'MONGODB_NATIVE' }))
+    expect(payload).not.toHaveProperty('url')
+    expect(payload).not.toHaveProperty('driverClass')
+    expect(payload).not.toHaveProperty('driverKey')
   })
 
   it('uses Databricks HTTP Path in the preview and saved JDBC URL', async () => {

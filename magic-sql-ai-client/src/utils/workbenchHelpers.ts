@@ -5,6 +5,7 @@
  */
 
 import type { SavedQueryItem } from '../api/saved-queries'
+import { resolveDatabasePresentation } from '../catalog/databasePresentation'
 import { qualifiedNameParts } from './dbSchemaStrategy'
 
 // ============ 格式化函数 ============
@@ -66,9 +67,9 @@ const READ_ONLY_RESULT_DB_TYPES = new Set([
   'VERTICA', 'TERADATA', 'EXASOL', 'HIGHGO', 'VASTBASE',
   // Protocol-compatible aliases (2026-08-18 batch): all unverified, so all read-only.
   'TIMESCALEDB', 'EDB', 'NEON', 'SUPABASE', 'RISINGWAVE', 'MATERIALIZE', 'CRATEDB',
-  'AURORAPOSTGRESQL', 'PERCONA', 'MATRIXONE', 'GREPTIMEDB', 'AURORAMYSQL',
+  'AURORAPOSTGRESQL', 'MATRIXONE', 'GREPTIMEDB', 'AURORAMYSQL',
   'AZURESQL', 'AZURESYNAPSE', 'BABELFISH', 'ORACLEAUTONOMOUS',
-  'SCYLLADB', 'KYUUBI', 'STARBURST', 'BYCONITY'
+  'KYUUBI', 'STARBURST', 'BYCONITY'
 ])
 
 export interface WorkbenchResultWriteCapability {
@@ -76,18 +77,38 @@ export interface WorkbenchResultWriteCapability {
   tableDataEditSupported: boolean
 }
 
-/** 服务端清单可用时以 tableDataEdit 为准，否则使用静态兼容矩阵。 */
+/** 服务端清单可用时以 tableDataEdit 为准；旧版后端使用静态矩阵，未知类型 fail closed。 */
 export function isWorkbenchResultReadOnlyDbType(
   dbType?: string,
   capability?: WorkbenchResultWriteCapability
 ): boolean {
   if (capability?.hasSnapshot) return !capability.tableDataEditSupported
-  return READ_ONLY_RESULT_DB_TYPES.has(normalizeWorkbenchDbType(dbType))
+  const presentation = resolveDatabasePresentation(dbType)
+  if (presentation.dbType === 'DATABASE') return true
+  return READ_ONLY_RESULT_DB_TYPES.has(normalizeWorkbenchDbType(presentation.dbType))
 }
 
-/** 特殊 P1 方言尚无执行计划契约测试，不允许落入后端通用 EXPLAIN。 */
-export function isWorkbenchExecPlanUnsupportedDbType(dbType?: string): boolean {
-  return isWorkbenchResultReadOnlyDbType(dbType)
+const EXEC_PLAN_UNSUPPORTED_DB_TYPES = new Set([
+  'ELASTICSEARCH', 'TDENGINE', 'MONGODBNATIVE', 'REDIS', 'KAFKA',
+  'CASSANDRA', 'SCYLLADB', 'DATABEND', 'DATABRICKS', 'YASHANDB', 'IRIS',
+  'ACCESS', 'ATHENA', 'ZOOKEEPER', 'RABBITMQ', 'ROCKETMQ', 'PULSAR',
+  'QDRANT', 'MILVUS', 'WEAVIATE', 'CHROMA', 'ORACLEAUTONOMOUS',
+])
+
+export interface WorkbenchExecPlanCapability {
+  hasSnapshot: boolean
+  explainSupported: boolean
+}
+
+/** 服务端清单可用时以 explain 为准；旧版后端使用独立静态矩阵，未知类型 fail closed。 */
+export function isWorkbenchExecPlanUnsupportedDbType(
+  dbType?: string,
+  capability?: WorkbenchExecPlanCapability
+): boolean {
+  if (capability?.hasSnapshot) return !capability.explainSupported
+  const presentation = resolveDatabasePresentation(dbType)
+  if (presentation.dbType === 'DATABASE') return true
+  return EXEC_PLAN_UNSUPPORTED_DB_TYPES.has(normalizeWorkbenchDbType(presentation.dbType))
 }
 
 export interface WorkbenchResultContextSnapshot {

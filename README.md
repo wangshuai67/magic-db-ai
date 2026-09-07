@@ -398,36 +398,43 @@ QWEN_API_KEY=...          # 通义千问
 
 ### 跑测试
 
-单元测试随仓库发布，克隆下来就能跑，不需要任何数据库：
+先安装根 Python 测试、前端依赖和 Playwright Chromium：
 
 ```powershell
-cd magic-sql-ai-server; mvn test          # 后端单元测试
-cd magic-sql-ai-client; npx vitest run    # 前端单元测试
-cd magic-sql-ai-client; npx vue-tsc --noEmit
+python -m pip install -r requirements-test.txt
+cd magic-sql-ai-client
+npm ci
+npx playwright install chromium
+cd ..
 ```
 
-需要真实数据库的那部分（Python API 回归、跨库用例），用仓库自带的
-`docker-compose.test.yml` 起一套一次性测试库即可 —— 里面是 MySQL / PostgreSQL /
-ClickHouse / MariaDB / SQL Server / Oracle 六个容器，只监听 `127.0.0.1`，
-账号密码是公开的一次性凭据，不要用于任何真实环境：
+默认统一门禁会运行后端 Maven、前端 typecheck/Vitest、按当前环境可用性执行的 Python API
+回归，以及 mock 全部后端 API 的 hermetic Chromium UI。hermetic 不需要真实后端、数据库或
+本地认证，适合 PR/CI；缺少 Node、`node_modules`、E2E 套件或 Chromium 会明确失败，不会假绿。
+
+```powershell
+.\scripts\test-all.ps1 -E2EMode Hermetic  # 默认模式
+.\scripts\test-all.ps1 -E2EMode Real -E2EProject chromium
+.\scripts\test-all.ps1 -E2EMode Skip      # 只有显式 Skip 才记为 SKIPPED
+```
 
 ```bash
-docker compose -f docker-compose.test.yml up -d
-python -m tests.run_all --env local
+./scripts/test-all.sh --e2e-mode hermetic
+./scripts/test-all.sh --e2e-mode real --e2e-project chromium
+./scripts/test-all.sh --e2e-mode skip
 ```
 
-一键跑全部三层：
+单独运行 UI 门禁：
 
-```powershell
-.\scripts\test-all.ps1                 # 容器没起时，依赖数据库的层会显式跳过，不会假绿
-.\scripts\test-all.ps1 -TestEnv local
+```bash
+cd magic-sql-ai-client
+npm run test:e2e:ci
 ```
 
-完整说明（各库端口、`config/python-local.env`、如何接自己的测试库）见
-**[`docs/本地测试环境搭建.md`](docs/本地测试环境搭建.md)**。
-
-端到端测试（`magic-sql-ai-client/e2e/`）绑定了内网环境，不随仓库发布，因此提 PR 时
-不必附 E2E 结果；请在描述里写清你**手工验证了什么**（用了哪种数据库、跑通了哪条路径）。
+real E2E 使用真实后端、数据库和本地认证；visual 集合使用平台相关截图基线，命令为
+`npm run test:e2e:visual`，不属于默认 PR 门禁。需要本地一次性测试库时，可先运行
+`docker compose -f docker-compose.test.yml up -d`，再给统一入口传 `-TestEnv local` 或
+`--env local`。完整说明见 **[`docs/本地测试环境搭建.md`](docs/本地测试环境搭建.md)**。
 
 第三方依赖声明见 **[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)**。
 

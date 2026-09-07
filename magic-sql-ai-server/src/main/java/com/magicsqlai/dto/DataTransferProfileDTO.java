@@ -15,11 +15,13 @@ public class DataTransferProfileDTO {
     private Long sourceDatasourceId;
 
     private String sourceDatabase;
+    private String sourceSchemaName;
 
     @NotNull(message = "目标数据源ID不能为空")
     private Long targetDatasourceId;
 
     private String targetDatabase;
+    private String targetSchemaName;
 
     private String tables;
 

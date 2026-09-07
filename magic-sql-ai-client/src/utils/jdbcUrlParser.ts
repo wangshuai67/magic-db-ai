@@ -5,7 +5,7 @@
  * 保证「导出 URL → 重新导入」是可往返的（round-trip）。
  *
  * 同时接受少量非 jdbc: 前缀的原生 URL（mongodb://、redis://、kafka://），
- * 因为 buildJdbcUrl 对 MongoDB Native / Redis / Kafka 就是生成这些格式。
+ * 因为 buildJdbcUrl 对 MongoDB / Redis / Kafka 就是生成这些格式。
  */
 
 export interface ParsedJdbc {
@@ -116,8 +116,7 @@ export const SUB_PROTOCOL_AMBIGUOUS: Record<string, string[]> = {
   kingbase8: ['Kingbase', 'KingbaseES'],
   hive2: ['Hive', 'Apache Spark', 'Apache Kyuubi'],
   trino: ['Trino', 'Starburst Enterprise'],
-  clickhouse: ['ClickHouse', 'ByConity'],
-  mongodb: ['MongoDB', 'MongoDB Native']
+  clickhouse: ['ClickHouse', 'ByConity']
 }
 
 /** 文件型数据库，解析结果落在 filePath 而不是 host/port */
@@ -389,6 +388,7 @@ export function parseJdbcUrl(raw: string): ParsedJdbc | null {
     } else {
       scheme = rawScheme.toLowerCase()
     }
+    if (scheme === 'mongodb') return null
     // Oracle 的驱动类型确实是独立的一段：jdbc:oracle:thin:@...
     if (scheme === 'oracle') {
       const drv = body.match(/^(thin|oci|oci8|kprb):(.*)$/i)
@@ -491,12 +491,8 @@ export function parseJdbcUrl(raw: string): ParsedJdbc | null {
   }
   applyQueryParams(result, query)
 
-  if (scheme === 'mongodb') {
-    if (variant === 'srv') {
-      result.extraParams = (result.extraParams ? result.extraParams + '&' : '') + 'srv=true'
-    }
-    // 原生 mongodb:// 对应 dbType "MongoDB Native"
-    if (!lower.startsWith('jdbc:')) result.dbType = 'MongoDB Native'
+  if (scheme === 'mongodb' && variant === 'srv') {
+    result.extraParams = (result.extraParams ? result.extraParams + '&' : '') + 'srv=true'
   }
 
   return attachAmbiguity(result, scheme)

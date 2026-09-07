@@ -5,8 +5,8 @@
  * 不用 boolean 把「不知道」压成 false。
  */
 
-/** 参数方向。UNKNOWN 表示数据库未给出方向，按可输入处理但需提示用户复核 */
-export type RoutineParameterMode = 'IN' | 'OUT' | 'INOUT' | 'RETURN' | 'UNKNOWN'
+/** 参数方向。TABLE 是 PostgreSQL RETURNS TABLE 输出列；UNKNOWN 按可输入处理但需提示用户复核 */
+export type RoutineParameterMode = 'IN' | 'OUT' | 'INOUT' | 'TABLE' | 'RETURN' | 'UNKNOWN'
 
 /** 默认值已知程度。UNKNOWN = 数据库无法确认，不得当作「有默认值」自动省略 */
 export type RoutineDefaultKnowledge = 'YES' | 'NO' | 'UNKNOWN'
@@ -43,6 +43,7 @@ export function normalizeRoutineMode(raw: unknown): RoutineParameterMode {
   if (mode === 'IN') return 'IN'
   if (mode === 'OUT') return 'OUT'
   if (mode === 'INOUT' || mode === 'IN/OUT') return 'INOUT'
+  if (mode === 'TABLE') return 'TABLE'
   if (mode === 'RETURN') return 'RETURN'
   return 'UNKNOWN'
 }
@@ -58,11 +59,11 @@ export function canOmitByDefault(parameter: Pick<RoutineParameter, 'defaultKnowl
   return parameter.defaultKnowledge === 'YES'
 }
 
-/** 是否存在无法自动回收的输出参数（OUT / INOUT）；函数 RETURN 值由 SELECT 结果正常返回 */
+/** 是否存在无法自动回收的输出参数（OUT / INOUT / TABLE）；函数 RETURN 值由 SELECT 结果正常返回 */
 export function hasUnsupportedOutput(parameters: RoutineParameter[]): boolean {
   return parameters.some(p => {
     const m = normalizeRoutineMode(p.mode)
-    return m === 'OUT' || m === 'INOUT'
+    return m === 'OUT' || m === 'INOUT' || m === 'TABLE'
   })
 }
 

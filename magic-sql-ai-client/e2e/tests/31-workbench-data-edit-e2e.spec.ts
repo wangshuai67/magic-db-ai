@@ -12,118 +12,143 @@
  */
 
 import { test, expect, type Page, type APIRequestContext } from '../fixtures/authenticated.fixture'
-import { getDatabaseByType } from '../config/databases'
 import {
-  apiCreateDataSource,
-  apiDeleteDataSource,
   apiExecuteSql,
-  apiGetSqlSafety,
-  apiUpdateSqlSafety,
+  apiGetDataSourceList,
+  type SqlResult,
 } from '../helpers/api-helpers'
+import { runCleanupActions, runSuccessfulCleanup } from '../helpers/cleanup-helpers'
 
-const TEST_TAG = `[E2E-DATA-EDIT-${Date.now()}]`
+const TARGET_DATASOURCE_ID = 1
+const TARGET_DATABASE_NAME = 'testdata'
+const RUN_ID = `${Date.now()}_${Math.random().toString(36).slice(2, 10)}`
+const OBJECT_PREFIX = `mdb_e2e_${RUN_ID}`
 
 interface TestContext {
   dsId: number
-  dsName: string
   dbName: string
+  objectPrefix: string
   tableName: string
   noPkTableName: string
 }
 
+async function assertTargetDataSource(request: APIRequestContext) {
+  const dataSources = await apiGetDataSourceList(request)
+  const target = dataSources.find(dataSource => dataSource.id === TARGET_DATASOURCE_ID)
+  if (!target) throw new Error(`Target datasource ${TARGET_DATASOURCE_ID} not found`)
+  if (target.dbType.toUpperCase() !== 'MYSQL' || target.databaseName !== TARGET_DATABASE_NAME) {
+    throw new Error(`Datasource ${TARGET_DATASOURCE_ID} must be MYSQL/${TARGET_DATABASE_NAME}`)
+  }
+}
+
+async function executeSqlOrThrow(
+  request: APIRequestContext,
+  ctx: Pick<TestContext, 'dsId' | 'dbName'>,
+  sql: string,
+  operation: string,
+): Promise<SqlResult> {
+  const result = await apiExecuteSql(request, {
+    dataSourceId: ctx.dsId,
+    databaseName: ctx.dbName,
+    sql,
+  })
+  if (!result.success) throw new Error(`${operation} returned success=false: ${result.message || 'no message'}`)
+  return result
+}
+
+async function assertNoCatalogResidue(request: APIRequestContext, ctx: TestContext) {
+  const prefixLength = ctx.objectPrefix.length
+  const result = await executeSqlOrThrow(
+    request,
+    ctx,
+    `SELECT TABLE_TYPE AS object_type, TABLE_NAME AS object_name
+       FROM information_schema.TABLES
+      WHERE TABLE_SCHEMA = '${ctx.dbName}'
+        AND LEFT(TABLE_NAME, ${prefixLength}) = '${ctx.objectPrefix}'`,
+    'verify data-edit catalog residue',
+  )
+  if (result.data.length > 0) {
+    const residues = result.data.map(row => `${String(row.object_type)}:${String(row.object_name)}`)
+    throw new Error(`Data-edit catalog residue found: ${residues.join(', ')}`)
+  }
+}
+
+async function cleanupTestEnv(request: APIRequestContext, ctx: TestContext) {
+  await runCleanupActions([
+    {
+      label: `drop table ${ctx.noPkTableName}`,
+      run: () => runSuccessfulCleanup(`drop table ${ctx.noPkTableName}`, () => apiExecuteSql(request, {
+        dataSourceId: ctx.dsId,
+        databaseName: ctx.dbName,
+        sql: `DROP TABLE IF EXISTS \`${ctx.noPkTableName}\``,
+      })),
+    },
+    {
+      label: `drop table ${ctx.tableName}`,
+      run: () => runSuccessfulCleanup(`drop table ${ctx.tableName}`, () => apiExecuteSql(request, {
+        dataSourceId: ctx.dsId,
+        databaseName: ctx.dbName,
+        sql: `DROP TABLE IF EXISTS \`${ctx.tableName}\``,
+      })),
+    },
+    {
+      label: `verify zero catalog residue for ${ctx.objectPrefix}`,
+      run: () => assertNoCatalogResidue(request, ctx),
+    },
+  ], 'workbench data-edit suite')
+}
+
 async function prepareTestEnv(request: APIRequestContext): Promise<TestContext> {
-  const db = getDatabaseByType('MySQL')
-  if (!db) throw new Error('MySQL config not found')
+  const ctx: TestContext = {
+    dsId: TARGET_DATASOURCE_ID,
+    dbName: TARGET_DATABASE_NAME,
+    objectPrefix: OBJECT_PREFIX,
+    tableName: `${OBJECT_PREFIX}_edit`,
+    noPkTableName: `${OBJECT_PREFIX}_no_pk`,
+  }
+  let setupError: unknown
 
-  const dsName = `${TEST_TAG}-MySQL`
-  const dsId = await apiCreateDataSource(request, {
-    name: dsName,
-    dbType: db.dbType,
-    host: db.host,
-    port: db.port,
-    databaseName: db.databaseName,
-    username: db.username,
-    password: db.password,
-    url: db.url,
-    driverClass: db.driverClass,
-  })
-
-  const tableName = `e2e_edit_test_${Date.now()}`
-  const noPkTableName = `e2e_no_pk_${Date.now()}`
-
-  // 创建有主键的测试表
-  await apiExecuteSql(request, {
-    dataSourceId: dsId,
-    databaseName: db.databaseName,
-    sql: `DROP TABLE IF EXISTS \`${tableName}\``,
-  })
-
-  await apiExecuteSql(request, {
-    dataSourceId: dsId,
-    databaseName: db.databaseName,
-    sql: `CREATE TABLE \`${tableName}\` (
+  try {
+    await executeSqlOrThrow(request, ctx, `CREATE TABLE \`${ctx.tableName}\` (
       id INT PRIMARY KEY AUTO_INCREMENT,
       name VARCHAR(50) NOT NULL,
       email VARCHAR(100),
       age INT,
       balance DECIMAL(10,2) DEFAULT 0.00
-    )`,
-  })
+    )`, 'create editable table')
 
-  await apiExecuteSql(request, {
-    dataSourceId: dsId,
-    databaseName: db.databaseName,
-    sql: `INSERT INTO \`${tableName}\` (name, email, age, balance) VALUES
+    await executeSqlOrThrow(request, ctx, `INSERT INTO \`${ctx.tableName}\` (name, email, age, balance) VALUES
       ('Alice', 'alice@test.com', 25, 100.50),
       ('Bob', 'bob@test.com', 30, 200.75),
-      ('Charlie', 'charlie@test.com', 35, 300.00)`,
-  })
+      ('Charlie', 'charlie@test.com', 35, 300.00)`, 'seed editable table')
 
-  // 创建无主键的测试表
-  await apiExecuteSql(request, {
-    dataSourceId: dsId,
-    databaseName: db.databaseName,
-    sql: `DROP TABLE IF EXISTS \`${noPkTableName}\``,
-  })
-
-  await apiExecuteSql(request, {
-    dataSourceId: dsId,
-    databaseName: db.databaseName,
-    sql: `CREATE TABLE \`${noPkTableName}\` (
+    await executeSqlOrThrow(request, ctx, `CREATE TABLE \`${ctx.noPkTableName}\` (
       name VARCHAR(50),
       value INT
-    )`,
-  })
+    )`, 'create no-primary-key table')
 
-  await apiExecuteSql(request, {
-    dataSourceId: dsId,
-    databaseName: db.databaseName,
-    sql: `INSERT INTO \`${noPkTableName}\` (name, value) VALUES ('Test', 123)`,
-  })
-
-  return {
-    dsId,
-    dsName,
-    dbName: db.databaseName,
-    tableName,
-    noPkTableName,
+    await executeSqlOrThrow(
+      request,
+      ctx,
+      `INSERT INTO \`${ctx.noPkTableName}\` (name, value) VALUES ('Test', 123)`,
+      'seed no-primary-key table',
+    )
+    return ctx
+  } catch (error) {
+    setupError = error
+    throw error
+  } finally {
+    if (setupError) {
+      try {
+        await cleanupTestEnv(request, ctx)
+      } catch (cleanupError) {
+        throw new AggregateError(
+          [setupError, cleanupError],
+          'Workbench data-edit setup failed and cleanup also failed',
+        )
+      }
+    }
   }
-}
-
-async function cleanupTestEnv(request: APIRequestContext, ctx: TestContext) {
-  await apiExecuteSql(request, {
-    dataSourceId: ctx.dsId,
-    databaseName: ctx.dbName,
-    sql: `DROP TABLE IF EXISTS \`${ctx.tableName}\``,
-  }).catch(() => {})
-
-  await apiExecuteSql(request, {
-    dataSourceId: ctx.dsId,
-    databaseName: ctx.dbName,
-    sql: `DROP TABLE IF EXISTS \`${ctx.noPkTableName}\``,
-  }).catch(() => {})
-
-  await apiDeleteDataSource(request, ctx.dsId).catch(() => {})
 }
 
 async function openWorkbench(page: Page, ctx: TestContext) {
@@ -166,10 +191,15 @@ async function executeSql(page: Page) {
   await page.waitForTimeout(1500)
 }
 
+function resultActionGroups(page: Page) {
+  return page.locator('.result-data-toolbar .result-actionbar .result-action-group')
+}
+
 async function enterEditMode(page: Page) {
-  const editBtn = page.locator('.result-data-toolbar button').filter({ hasText: /编辑|锁/ }).first()
-  await editBtn.click()
-  await page.waitForTimeout(500)
+  const editBtn = resultActionGroups(page).nth(3).locator('button').nth(0)
+  await expect(editBtn).toBeEnabled()
+  if (!(await editBtn.getAttribute('class'))?.includes('is-active')) await editBtn.click()
+  await expect(editBtn).toHaveClass(/is-active/)
 }
 
 async function getCellValue(page: Page, rowIndex: number, colId: string): Promise<string> {
@@ -193,18 +223,21 @@ async function doubleCellEdit(page: Page, rowIndex: number, colId: string, newVa
 test.describe('工作台 - 数据编辑端到端验证', () => {
   test.slow()
 
-  let ctx: TestContext
-  let originalSafety: { guardEnabled: boolean; readOnlyDefault: boolean } | undefined
+  let ctx!: TestContext
+  let envPrepared = false
 
   test.beforeAll(async ({ request }) => {
-    originalSafety = await apiGetSqlSafety(request)
-    await apiUpdateSqlSafety(request, { guardEnabled: false, readOnlyDefault: false })
+    await assertTargetDataSource(request)
     ctx = await prepareTestEnv(request)
+    envPrepared = true
   })
 
   test.afterAll(async ({ request }) => {
-    await cleanupTestEnv(request, ctx)
-    if (originalSafety) await apiUpdateSqlSafety(request, originalSafety)
+    if (envPrepared) await cleanupTestEnv(request, ctx)
+  })
+
+  test.beforeEach(async ({ errorMonitor }) => {
+    errorMonitor.allowRequestFailure(/\/api\/ai\/inline-complete(?:\?|$)/, /ERR_ABORTED|aborted/i)
   })
 
   test('单元格双击编辑 - 验证编辑器激活', async ({ page }) => {
@@ -232,15 +265,11 @@ test.describe('工作台 - 数据编辑端到端验证', () => {
     // 修改第一行的 name
     await doubleCellEdit(page, 0, 'name', 'Alice Modified')
 
-    // 验证行状态标记（updated 行通常有特殊的 CSS 类或标记）
     const firstRow = page.locator('.ag-row[row-index="0"]').first()
-    const rowClasses = await firstRow.getAttribute('class')
+    await expect(firstRow).toHaveClass(/dg-row-updated/)
 
-    // 验证预览按钮显示修改计数
-    const previewBtn = page.locator('.result-data-toolbar button').filter({ hasText: /预览/ }).first()
-    await expect(previewBtn).toBeVisible()
-    const previewText = await previewBtn.textContent()
-    expect(previewText).toMatch(/[1-9]/)  // 应该显示数字
+    const previewBtn = resultActionGroups(page).nth(4).locator('button').nth(1)
+    await expect(previewBtn).toBeEnabled()
   })
 
   test('新增行验证 - INSERT SQL 生成正确性', async ({ page }) => {
@@ -249,10 +278,9 @@ test.describe('工作台 - 数据编辑端到端验证', () => {
     await executeSql(page)
     await enterEditMode(page)
 
-    // 点击新增按钮
-    const addBtn = page.locator('.result-data-toolbar button').filter({ hasText: /新增|添加/ }).first()
+    const addBtn = resultActionGroups(page).nth(3).locator('button').nth(1)
+    await expect(addBtn).toBeEnabled()
     await addBtn.click()
-    await page.waitForTimeout(500)
 
     // 验证新行出现
     const newRow = page.locator('.ag-row[row-index="0"]').first()
@@ -264,7 +292,7 @@ test.describe('工作台 - 数据编辑端到端验证', () => {
     await doubleCellEdit(page, 0, 'age', '28')
 
     // 打开预览抽屉
-    const previewBtn = page.locator('.result-data-toolbar button').filter({ hasText: /预览/ }).first()
+    const previewBtn = resultActionGroups(page).nth(4).locator('button').nth(1)
     await previewBtn.click()
     await page.waitForTimeout(500)
 
@@ -272,7 +300,7 @@ test.describe('工作台 - 数据编辑端到端验证', () => {
     const drawer = page.locator('.el-drawer:visible').first()
     await expect(drawer).toBeVisible({ timeout: 10000 })
 
-    const drawerContent = await drawer.textContent()
+    const drawerContent = (await drawer.textContent() || '').replace(/\s+/g, ' ')
     expect(drawerContent).toContain('INSERT INTO')
     expect(drawerContent).toContain(ctx.tableName)
     expect(drawerContent).toContain('NewUser')
@@ -300,12 +328,12 @@ test.describe('工作台 - 数据编辑端到端验证', () => {
     await doubleCellEdit(page, 0, 'email', 'bob_updated@test.com')
 
     // 打开预览
-    const previewBtn = page.locator('.result-data-toolbar button').filter({ hasText: /预览/ }).first()
+    const previewBtn = resultActionGroups(page).nth(4).locator('button').nth(1)
     await previewBtn.click()
     await page.waitForTimeout(500)
 
     const drawer = page.locator('.el-drawer:visible').first()
-    const drawerContent = await drawer.textContent()
+    const drawerContent = (await drawer.textContent() || '').replace(/\s+/g, ' ')
 
     // 验证 UPDATE SQL 结构
     expect(drawerContent).toContain('UPDATE')
@@ -335,18 +363,17 @@ test.describe('工作台 - 数据编辑端到端验证', () => {
     await checkbox.click()
     await page.waitForTimeout(300)
 
-    // 点击删除按钮
-    const deleteBtn = page.locator('.result-data-toolbar button').filter({ hasText: /删除/ }).first()
+    const deleteBtn = resultActionGroups(page).nth(3).locator('button').nth(2)
+    await expect(deleteBtn).toBeEnabled()
     await deleteBtn.click()
-    await page.waitForTimeout(500)
 
     // 打开预览
-    const previewBtn = page.locator('.result-data-toolbar button').filter({ hasText: /预览/ }).first()
+    const previewBtn = resultActionGroups(page).nth(4).locator('button').nth(1)
     await previewBtn.click()
     await page.waitForTimeout(500)
 
     const drawer = page.locator('.el-drawer:visible').first()
-    const drawerContent = await drawer.textContent()
+    const drawerContent = (await drawer.textContent() || '').replace(/\s+/g, ' ')
 
     // 验证 DELETE SQL
     expect(drawerContent).toContain('DELETE FROM')
@@ -371,28 +398,40 @@ test.describe('工作台 - 数据编辑端到端验证', () => {
     await doubleCellEdit(page, 0, 'age', '26')
     await doubleCellEdit(page, 0, 'balance', '150.00')
 
-    // 提交修改
-    const commitBtn = page.locator('.result-data-toolbar button').filter({ hasText: /提交/ }).first()
+    const commitBtn = resultActionGroups(page).nth(4).locator('button').nth(2)
+    await expect(commitBtn).toBeEnabled()
     await commitBtn.click()
-    await page.waitForTimeout(1000)
 
-    // 验证成功提示
+    const confirmBox = page.locator('.commit-confirm-box')
+    await expect(confirmBox).toBeVisible()
+    const confirmBtn = confirmBox.locator('.el-message-box__btns button.el-button--primary')
+    const responsePromise = page.waitForResponse(
+      response => response.url().includes('/api/sql/execute')
+        && !response.url().includes('/api/sql/execute/select')
+        && response.request().method() === 'POST',
+      { timeout: 30000 },
+    )
+    await confirmBtn.click()
+    const response = await responsePromise
+    expect(response.status()).toBe(200)
+    const responseBody = await response.json()
+    expect(responseBody.code).toBe(200)
+    expect(responseBody.data?.success, responseBody.data?.message).toBe(true)
+
     const message = page.locator('.el-message').first()
-    await expect(message).toBeVisible({ timeout: 10000 })
-    const messageText = await message.textContent()
-    expect(messageText).toMatch(/成功|完成/)
+    await expect(message).toContainText(/成功|完成/, { timeout: 10000 })
 
     // 通过 API 直接查询数据库验证
-    const result = await apiExecuteSql(request, {
-      dataSourceId: ctx.dsId,
-      databaseName: ctx.dbName,
-      sql: `SELECT age, balance FROM \`${ctx.tableName}\` WHERE id = ${originalId}`,
-    })
+    const result = await executeSqlOrThrow(
+      request,
+      ctx,
+      `SELECT age, balance FROM \`${ctx.tableName}\` WHERE id = ${originalId}`,
+      'verify committed row update',
+    )
 
-    expect(result.data.success).toBe(true)
-    expect(result.data.rows).toHaveLength(1)
-    expect(result.data.rows[0].age).toBe(26)
-    expect(parseFloat(result.data.rows[0].balance)).toBeCloseTo(150.00, 2)
+    expect(result.data).toHaveLength(1)
+    expect(result.data[0].age).toBe(26)
+    expect(parseFloat(String(result.data[0].balance))).toBeCloseTo(150.00, 2)
   })
 
   test('无主键表禁用编辑验证', async ({ page }) => {
@@ -400,28 +439,9 @@ test.describe('工作台 - 数据编辑端到端验证', () => {
     await setEditorSql(page, `SELECT * FROM \`${ctx.noPkTableName}\` LIMIT 5`)
     await executeSql(page)
 
-    // 尝试进入编辑模式
-    const editBtn = page.locator('.result-data-toolbar button').filter({ hasText: /编辑|锁/ }).first()
-
-    // 验证编辑按钮被禁用或点击后提示无法编辑
-    const isDisabled = await editBtn.isDisabled().catch(() => false)
-
-    if (!isDisabled) {
-      await editBtn.click()
-      await page.waitForTimeout(500)
-
-      // 应该显示错误提示或警告
-      const messageOrTooltip = page.locator('.el-message, .el-notification, .el-tooltip').first()
-      const hasWarning = await messageOrTooltip.isVisible().catch(() => false)
-
-      if (hasWarning) {
-        const text = await messageOrTooltip.textContent()
-        expect(text).toMatch(/主键|无法编辑|不支持/)
-      }
-    } else {
-      // 编辑按钮应该被禁用
-      expect(isDisabled).toBe(true)
-    }
+    const editBtn = resultActionGroups(page).nth(3).locator('button').nth(0)
+    await expect(editBtn).toBeVisible()
+    await expect(editBtn).toBeDisabled()
   })
 
   test('撤销功能验证 - Ctrl+Z', async ({ page }) => {
@@ -441,10 +461,9 @@ test.describe('工作台 - 数据编辑端到端验证', () => {
     const modifiedName = await getCellValue(page, 0, 'name')
     expect(modifiedName).toBe('TemporaryName')
 
-    // 撤销
-    const undoBtn = page.locator('.result-data-toolbar button[title*="撤销"], button[title*="Ctrl+Z"]').first()
+    const undoBtn = resultActionGroups(page).nth(4).locator('button').nth(0)
+    await expect(undoBtn).toBeEnabled()
     await undoBtn.click()
-    await page.waitForTimeout(500)
 
     // 验证恢复原值
     const restoredName = await getCellValue(page, 0, 'name')
@@ -466,10 +485,9 @@ test.describe('工作台 - 数据编辑端到端验证', () => {
     await checkbox.click()
     await page.waitForTimeout(300)
 
-    // 点击克隆按钮
-    const duplicateBtn = page.locator('.result-data-toolbar button').filter({ hasText: /克隆|复制/ }).first()
+    const duplicateBtn = resultActionGroups(page).nth(3).locator('button').nth(3)
+    await expect(duplicateBtn).toBeEnabled()
     await duplicateBtn.click()
-    await page.waitForTimeout(500)
 
     // 验证新行出现且数据相同（除了主键）
     const rowCount = await page.locator('.ag-row').count()

@@ -9,7 +9,7 @@ vi.mock('../utils/request', () => ({
   }
 }))
 
-import { getPackageMembers, getRoutineParameters } from '../api/metadata'
+import { exportObjectDdl, getPackageMembers, getRoutineParameters } from '../api/metadata'
 
 describe('getRoutineParameters', () => {
   beforeEach(() => {
@@ -31,7 +31,9 @@ describe('getRoutineParameters', () => {
       schemaName: 'HR',
       packageName: 'EMP_PKG',
       subprogramId: undefined,
-      overload: undefined
+      overload: undefined,
+      objectKind: undefined,
+      argSignature: undefined
     })
   })
 
@@ -46,7 +48,9 @@ describe('getRoutineParameters', () => {
       schemaName: undefined,
       packageName: undefined,
       subprogramId: undefined,
-      overload: undefined
+      overload: undefined,
+      objectKind: undefined,
+      argSignature: undefined
     })
   })
 
@@ -61,7 +65,26 @@ describe('getRoutineParameters', () => {
       schemaName: 'HR',
       packageName: 'EMP_PKG',
       subprogramId: 3,
-      overload: '2'
+      overload: '2',
+      objectKind: undefined,
+      argSignature: undefined
+    })
+  })
+
+  it('PostgreSQL 透传对象类型与 identity signature', async () => {
+    await getRoutineParameters(
+      12, 'sync_orders', 'application', 'audit', undefined, undefined, undefined,
+      'function', 'integer, text'
+    )
+
+    const [, config] = getMock.mock.calls[0]
+    expect(config?.params).toMatchObject({
+      dataSourceId: 12,
+      routineName: 'sync_orders',
+      databaseName: 'application',
+      schemaName: 'audit',
+      objectKind: 'function',
+      argSignature: 'integer, text'
     })
   })
 
@@ -89,6 +112,25 @@ describe('getRoutineParameters', () => {
     const res = await getRoutineParameters(7, 'ADD_EMP')
     expect(res).toHaveLength(2)
     expect(res[1]).toMatchObject({ mode: 'INOUT', defaultKnowledge: 'UNKNOWN' })
+  })
+})
+
+describe('exportObjectDdl', () => {
+  it('PostgreSQL trigger 透传 parentTableName 精确定位所属表', async () => {
+    getMock.mockResolvedValue('CREATE TRIGGER trg_changed ...')
+
+    await exportObjectDdl(12, 'trigger', 'trg_changed', 'application', 'audit', 'orders')
+
+    expect(getMock).toHaveBeenCalledWith('/metadata/ddl/object', {
+      params: {
+        dataSourceId: 12,
+        objectKind: 'trigger',
+        objectName: 'trg_changed',
+        databaseName: 'application',
+        schemaName: 'audit',
+        parentTableName: 'orders'
+      }
+    })
   })
 })
 

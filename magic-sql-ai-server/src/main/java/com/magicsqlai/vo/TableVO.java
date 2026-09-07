@@ -70,12 +70,19 @@ public class TableVO {
         /** Whether this index is the physical backing index of the table primary-key constraint. */
         private Boolean primaryKey;
         private List<String> columnNames;
+        /** PostgreSQL catalog definition from pg_get_indexdef, retained for lossless DDL export. */
+        private String rawDefinition;
+        /** PostgreSQL expression-index expression, when present. */
+        private String expression;
+        /** PostgreSQL partial-index predicate, when present. */
+        private String predicate;
     }
 
     @Data
     public static class ForeignKeyVO {
         private String constraintName;
         private String columnName;
+        private String referencedSchemaName;
         private String referencedTableName;
         private String referencedColumnName;
         private Integer updateRule;

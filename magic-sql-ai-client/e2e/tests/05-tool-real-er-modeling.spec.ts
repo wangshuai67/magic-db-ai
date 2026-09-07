@@ -5,6 +5,7 @@ import {
   apiCreateDataSource,
   apiDeleteDataSource,
   apiEvictMetadataCache,
+  apiGetDataSourceList,
   apiGetSqlSafety,
   apiUpdateSqlSafety,
 } from '../helpers/api-helpers'
@@ -30,16 +31,36 @@ type Fixture = {
   connectionName: string
   databaseName: string
   schemaName?: string
+  mysqlPrefix?: string
+  mysqlParentUniqueIndex?: string
+  mysqlForeignKeyName?: string
   parentTable: string
   childTable: string
   dataDir: string
   db: RealDbTestContext
 }
 
+const MYSQL_TEST_DATABASE = 'testdata'
+const MYSQL_OWNED_NAME = /^mdb_e2e_[a-z0-9_]+$/
+
 function requireDatabase(dbType: DbType): DatabaseConfig {
   const config = getDatabaseByType(dbType)
   if (!config) throw new Error(`未配置真实 ${dbType} 数据库`)
+  if (dbType === 'MySQL' && config.databaseName !== MYSQL_TEST_DATABASE) {
+    throw new Error(`MySQL ER 真实测试只允许写入 ${MYSQL_TEST_DATABASE}，实际配置为 ${config.databaseName}`)
+  }
   return config
+}
+
+function quoteOwnedMysqlIdentifier(prefix: string, name: string): string {
+  if (!name.startsWith(`${prefix}_`) || !MYSQL_OWNED_NAME.test(name)) {
+    throw new Error(`拒绝操作非本轮 MySQL ER 对象：${name}`)
+  }
+  return `\`${name}\``
+}
+
+function sqlLiteral(value: string): string {
+  return `'${value.replace(/'/g, "''")}'`
 }
 
 async function createDataSource(request: APIRequestContext, config: DatabaseConfig, name: string, sqliteFile?: string) {
@@ -58,10 +79,13 @@ async function createFixture(request: APIRequestContext, dbType: DbType): Promis
   const config = requireDatabase(dbType)
   const runId = createRunId()
   const suffix = runId.replace(/[^a-zA-Z0-9]/g, '').slice(-9).toLowerCase()
+  const mysqlPrefix = `mdb_e2e_${runId.toLowerCase()}`
+  const mysqlParentUniqueIndex = `${mysqlPrefix}_uk_parent_code`
+  const mysqlForeignKeyName = `${mysqlPrefix}_fk_child_parent`
   // Oracle 元数据一律大写回传，表名直接建成大写，断言口径才一致
   const up = (name: string) => (dbType === 'Oracle' ? name.toUpperCase() : name)
-  const parentTable = up(`er_parent_${suffix}`)
-  const childTable = up(`er_child_${suffix}`)
+  const parentTable = up(dbType === 'MySQL' ? `${mysqlPrefix}_er_parent` : `er_parent_${suffix}`)
+  const childTable = up(dbType === 'MySQL' ? `${mysqlPrefix}_er_child` : `er_child_${suffix}`)
   // PG/SQLServer 是 CATALOG_THEN_SCHEMA，建独立 schema 隔离；Oracle 的库节点本身就是 schema。
   const schemaName = dbType === 'PostgreSQL' || dbType === 'SQLServer' ? `e2e_er_${suffix}` : undefined
   const connectionName = `E2E-ER-${dbType}-${runId}`
@@ -71,7 +95,20 @@ async function createFixture(request: APIRequestContext, dbType: DbType): Promis
   const dataSourceId = await createDataSource(request, config, connectionName, sqliteFile)
   const databaseName = dbType === 'SQLite' ? 'main' : (DB_NODE[dbType] ?? config.databaseName)
   const db = new RealDbTestContext(request, { dataSourceId, databaseName, dbType })
-  const fixture = { dbType, dataSourceId, connectionName, databaseName, schemaName, parentTable, childTable, dataDir, db }
+  const fixture: Fixture = {
+    dbType,
+    dataSourceId,
+    connectionName,
+    databaseName,
+    schemaName,
+    mysqlPrefix: dbType === 'MySQL' ? mysqlPrefix : undefined,
+    mysqlParentUniqueIndex: dbType === 'MySQL' ? mysqlParentUniqueIndex : undefined,
+    mysqlForeignKeyName: dbType === 'MySQL' ? mysqlForeignKeyName : undefined,
+    parentTable,
+    childTable,
+    dataDir,
+    db,
+  }
   // Oracle 的 schema 就是库节点自己
   const schemaOf = schemaName ?? databaseName
   try {
@@ -81,8 +118,12 @@ async function createFixture(request: APIRequestContext, dbType: DbType): Promis
       await db.execute(`CREATE TABLE "${schemaName}"."${parentTable}" (id BIGINT PRIMARY KEY, code VARCHAR(40) NOT NULL UNIQUE)`)
       await db.execute(`CREATE TABLE "${schemaName}"."${childTable}" (id BIGINT PRIMARY KEY, parent_id BIGINT NOT NULL, note VARCHAR(80), CONSTRAINT "fk_${suffix}" FOREIGN KEY (parent_id) REFERENCES "${schemaName}"."${parentTable}" (id))`)
     } else if (dbType === 'MySQL') {
-      await db.execute(`CREATE TABLE \`${parentTable}\` (id BIGINT PRIMARY KEY, code VARCHAR(40) NOT NULL UNIQUE) ENGINE=InnoDB`)
-      await db.execute(`CREATE TABLE \`${childTable}\` (id BIGINT PRIMARY KEY, parent_id BIGINT NOT NULL, note VARCHAR(80), CONSTRAINT \`fk_${suffix}\` FOREIGN KEY (parent_id) REFERENCES \`${parentTable}\` (id)) ENGINE=InnoDB`)
+      const parent = quoteOwnedMysqlIdentifier(mysqlPrefix, parentTable)
+      const child = quoteOwnedMysqlIdentifier(mysqlPrefix, childTable)
+      const parentUniqueIndex = quoteOwnedMysqlIdentifier(mysqlPrefix, mysqlParentUniqueIndex)
+      const childForeignKey = quoteOwnedMysqlIdentifier(mysqlPrefix, mysqlForeignKeyName)
+      await db.execute(`CREATE TABLE ${parent} (id BIGINT PRIMARY KEY, code VARCHAR(40) NOT NULL, UNIQUE KEY ${parentUniqueIndex} (code)) ENGINE=InnoDB`)
+      await db.execute(`CREATE TABLE ${child} (id BIGINT PRIMARY KEY, parent_id BIGINT NOT NULL, note VARCHAR(80), CONSTRAINT ${childForeignKey} FOREIGN KEY (parent_id) REFERENCES ${parent} (id)) ENGINE=InnoDB`)
     } else if (dbType === 'Oracle') {
       // 库节点就是 schema，直接建在 MAGIC_TEST 下。列名加引号保持小写，
       // 断言里的 [data-column-name="id"] / "parent_id" 才对得上。
@@ -132,6 +173,38 @@ async function assertFixtureMetadata(fixture: Fixture): Promise<void> {
     && foreignKey.referencedTableName.toLowerCase() === fixture.parentTable.toLowerCase()
     && foreignKey.referencedColumnName.toLowerCase() === 'id'
   ), 'ER 夹具 metadata 应包含 child.parent_id → parent.id 外键').toBe(true)
+}
+
+async function assertMysqlErObjectsAbsent(
+  request: APIRequestContext,
+  fixture: Fixture,
+  tableNames: string[],
+  relatedObjectNames: string[],
+): Promise<void> {
+  const prefix = fixture.mysqlPrefix
+  if (!prefix || fixture.databaseName !== MYSQL_TEST_DATABASE) {
+    throw new Error(`拒绝在非 ${MYSQL_TEST_DATABASE} MySQL 上核验 ER 清理`)
+  }
+  for (const name of [...tableNames, ...relatedObjectNames]) quoteOwnedMysqlIdentifier(prefix, name)
+
+  const residualCount = Number(await fixture.db.scalar(
+    `SELECT (`
+    + `SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = ${sqlLiteral(fixture.databaseName)}`
+    + ` AND table_name IN (${tableNames.map(sqlLiteral).join(', ')})`
+    + `) + (`
+    + `SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema = ${sqlLiteral(fixture.databaseName)}`
+    + ` AND index_name IN (${relatedObjectNames.map(sqlLiteral).join(', ')})`
+    + `) + (`
+    + `SELECT COUNT(*) FROM information_schema.table_constraints WHERE constraint_schema = ${sqlLiteral(fixture.databaseName)}`
+    + ` AND constraint_name IN (${relatedObjectNames.map(sqlLiteral).join(', ')})`
+    + `) AS residual_count`,
+  ))
+  if (residualCount !== 0) throw new Error(`information_schema 仍有 ${residualCount} 个本轮 ER 对象`)
+
+  await apiEvictMetadataCache(request, fixture.dataSourceId)
+  const remaining = (await fixture.db.tables()).map(String)
+  const leaked = tableNames.filter(name => remaining.includes(name))
+  if (leaked.length) throw new Error(`metadata 仍返回本轮 ER 表: ${leaked.join(', ')}`)
 }
 
 async function cleanupFixture(request: APIRequestContext, fixture: Fixture | undefined): Promise<string[]> {
@@ -197,10 +270,26 @@ async function cleanupFixture(request: APIRequestContext, fixture: Fixture | und
         ))
         if (count !== 0) throw new Error(`tables still exist in ${fixture.databaseName}`)
       })
+    } else if (fixture.dbType === 'MySQL') {
+      const prefix = fixture.mysqlPrefix
+      if (!prefix) {
+        failures.push('drop MySQL ER fixture tables: missing owned object prefix')
+      } else {
+        for (const tableName of [fixture.parentTable, fixture.childTable].reverse()) {
+          await attempt(`drop MySQL ER fixture table ${tableName}`, () => fixture.db.execute(
+            `DROP TABLE IF EXISTS ${quoteOwnedMysqlIdentifier(prefix, tableName)}`,
+          ))
+        }
+      }
+      await attempt('verify MySQL ER fixture cleanup', () => assertMysqlErObjectsAbsent(
+        request,
+        fixture,
+        [fixture.parentTable, fixture.childTable],
+        [fixture.mysqlParentUniqueIndex!, fixture.mysqlForeignKeyName!],
+      ))
     } else {
-      const quote = (name: string) => fixture.dbType === 'MySQL' ? `\`${name}\`` : `"${name}"`
-      await attempt('drop child table', () => fixture.db.execute(`DROP TABLE IF EXISTS ${quote(fixture.childTable)}`))
-      await attempt('drop parent table', () => fixture.db.execute(`DROP TABLE IF EXISTS ${quote(fixture.parentTable)}`))
+      await attempt('drop child table', () => fixture.db.execute(`DROP TABLE IF EXISTS "${fixture.childTable}"`))
+      await attempt('drop parent table', () => fixture.db.execute(`DROP TABLE IF EXISTS "${fixture.parentTable}"`))
       await attempt('verify table cleanup', async () => {
         await apiEvictMetadataCache(request, fixture.dataSourceId)
         const remaining = (await fixture.db.tables()).map(String)
@@ -216,6 +305,12 @@ async function cleanupFixture(request: APIRequestContext, fixture: Fixture | und
 
   await attempt('evict metadata', () => apiEvictMetadataCache(request, fixture.dataSourceId))
   await attempt('delete datasource', () => apiDeleteDataSource(request, fixture.dataSourceId))
+  if (fixture.dbType === 'MySQL') {
+    await attempt('verify MySQL datasource cleanup', async () => {
+      const leaked = (await apiGetDataSourceList(request)).find(dataSource => dataSource.id === fixture.dataSourceId)
+      if (leaked) throw new Error(`data source still exists: ${fixture.dataSourceId}/${fixture.connectionName}`)
+    })
+  }
   await attempt('remove data dir', () => fs.rm(fixture.dataDir, { recursive: true, force: true }))
   return failures
 }
@@ -572,8 +667,26 @@ async function assertSuccessfulSqlExecutionResponse(response: APIResponse): Prom
   expect(failedItems, `Forward-engineering SQL has failed batch items: ${JSON.stringify(failedItems)}`).toEqual([])
 }
 
+function forwardObjectNames(fixture: Fixture, parentTable: string, childTable: string) {
+  if (fixture.dbType === 'MySQL') {
+    const prefix = fixture.mysqlPrefix
+    if (!prefix) throw new Error('MySQL ER fixture missing owned object prefix')
+    return {
+      parentIndex: `${prefix}_uk_forward_code`,
+      childIndex: `${prefix}_idx_forward_parent`,
+      foreignKey: `${prefix}_fk_forward_child_parent`,
+    }
+  }
+  return {
+    parentIndex: 'uk_' + parentTable + '_code',
+    childIndex: 'idx_' + childTable + '_parent',
+    foreignKey: undefined,
+  }
+}
+
 function buildForwardModel(fixture: Fixture, parentTable: string, childTable: string) {
   const now = new Date().toISOString()
+  const objectNames = forwardObjectNames(fixture, parentTable, childTable)
   return {
     id: 'forward-' + createRunId(),
     name: '正向工程-' + fixture.dbType,
@@ -591,7 +704,7 @@ function buildForwardModel(fixture: Fixture, parentTable: string, childTable: st
           { id: 'parent-id', name: 'id', dataType: 'INTEGER', nullable: false, defaultValue: '', comment: '', primaryKey: true, autoIncrement: false, foreignKey: false },
           { id: 'parent-code', name: 'code', dataType: 'VARCHAR(120)', nullable: false, defaultValue: 'seed', comment: '业务编码', primaryKey: false, autoIncrement: false, foreignKey: false },
         ],
-        indices: [{ name: 'uk_' + parentTable + '_code', unique: true, columns: ['code'] }],
+        indices: [{ name: objectNames.parentIndex, unique: true, columns: ['code'] }],
       },
       {
         id: 'forward-child', name: childTable, fromDb: false,
@@ -600,7 +713,7 @@ function buildForwardModel(fixture: Fixture, parentTable: string, childTable: st
           { id: 'child-parent', name: 'parent_id', dataType: 'INTEGER', nullable: false, defaultValue: '', comment: '', primaryKey: false, autoIncrement: false, foreignKey: true },
           { id: 'child-note', name: 'note', dataType: 'VARCHAR(80)', nullable: true, defaultValue: 'draft', comment: '', primaryKey: false, autoIncrement: false, foreignKey: false },
         ],
-        indices: [{ name: 'idx_' + childTable + '_parent', unique: false, columns: ['parent_id'] }],
+        indices: [{ name: objectNames.childIndex, unique: false, columns: ['parent_id'] }],
       },
     ],
     relations: [{
@@ -616,10 +729,11 @@ async function dropForwardTables(
   request: APIRequestContext,
   fixture: Fixture | undefined,
   tableNames: string[],
+  relatedObjectNames: string[],
 ): Promise<string[]> {
   // PG 的正向表建在夹具 schema 里，cleanupFixture 的 DROP SCHEMA ... CASCADE 一并带走。
   // SQLServer 不行：DROP SCHEMA 要求 schema 已空，必须先在这里删干净。
-  if (!fixture || fixture.dbType === 'PostgreSQL') return []
+  if (!fixture || fixture.dbType === 'PostgreSQL' || !tableNames.length) return []
   const failures: string[] = []
   const attempt = async (label: string, action: () => Promise<void>) => {
     try {
@@ -629,7 +743,10 @@ async function dropForwardTables(
     }
   }
   const quote = (name: string) => {
-    if (fixture.dbType === 'MySQL') return String.fromCharCode(96) + name + String.fromCharCode(96)
+    if (fixture.dbType === 'MySQL') {
+      if (!fixture.mysqlPrefix) throw new Error('MySQL ER fixture missing owned object prefix')
+      return quoteOwnedMysqlIdentifier(fixture.mysqlPrefix, name)
+    }
     if (fixture.dbType === 'SQLServer') return '[' + fixture.schemaName + '].[' + name + ']'
     if (fixture.dbType === 'Oracle') return '"' + fixture.databaseName + '"."' + name + '"'
     return '"' + name + '"'
@@ -659,12 +776,21 @@ async function dropForwardTables(
         }
       })
     }
-    await attempt('verify forward table cleanup', async () => {
-      await apiEvictMetadataCache(request, fixture.dataSourceId)
-      const remaining = (await fixture.db.tables()).map(String)
-      const leaked = tableNames.filter(name => remaining.includes(name))
-      if (leaked.length) throw new Error(`tables still exist: ${leaked.join(', ')}`)
-    })
+    if (fixture.dbType === 'MySQL') {
+      await attempt('verify MySQL forward ER cleanup', () => assertMysqlErObjectsAbsent(
+        request,
+        fixture,
+        tableNames,
+        relatedObjectNames,
+      ))
+    } else {
+      await attempt('verify forward table cleanup', async () => {
+        await apiEvictMetadataCache(request, fixture.dataSourceId)
+        const remaining = (await fixture.db.tables()).map(String)
+        const leaked = tableNames.filter(name => remaining.includes(name))
+        if (leaked.length) throw new Error(`tables still exist: ${leaked.join(', ')}`)
+      })
+    }
   } finally {
     if (originalSafety) {
       await attempt('restore SQL safety after forward cleanup', () => apiUpdateSqlSafety(request, originalSafety!))
@@ -679,6 +805,7 @@ for (const dbType of ['SQLite', 'MySQL', 'PostgreSQL', 'Oracle', 'SQLServer'] as
       test.setTimeout(360_000)
       let fixture: Fixture | undefined
       let forwardTables: string[] = []
+      let forwardRelatedObjects: string[] = []
       const cleanupFailures: string[] = []
       try {
         fixture = await createFixture(request, dbType)
@@ -689,9 +816,20 @@ for (const dbType of ['SQLite', 'MySQL', 'PostgreSQL', 'Oracle', 'SQLServer'] as
         // Oracle 11g/XE 标识符上限 30 个字符，而夹具会派生出 `uk_<表名>_code` 这种索引名，
         // 所以 Oracle 上用短表名（uk_er_fwd_p_xxxxxxxx_code = 26 字符），其它方言保留可读的长名。
         const shortNames = dbType === 'Oracle'
-        const forwardParent = up((shortNames ? 'er_fwd_p_' : 'er_forward_parent_') + suffix)
-        const forwardChild = up((shortNames ? 'er_fwd_c_' : 'er_forward_child_') + suffix)
+        const mysqlPrefix = fixture.mysqlPrefix
+        if (dbType === 'MySQL' && !mysqlPrefix) throw new Error('MySQL ER fixture missing owned object prefix')
+        const forwardParent = up(dbType === 'MySQL'
+          ? `${mysqlPrefix}_er_forward_parent`
+          : (shortNames ? 'er_fwd_p_' : 'er_forward_parent_') + suffix)
+        const forwardChild = up(dbType === 'MySQL'
+          ? `${mysqlPrefix}_er_forward_child`
+          : (shortNames ? 'er_fwd_c_' : 'er_forward_child_') + suffix)
+        const scopedNames = forwardObjectNames(fixture, forwardParent, forwardChild)
         forwardTables = [forwardParent, forwardChild]
+        if (dbType === 'MySQL') {
+          forwardRelatedObjects = [scopedNames.parentIndex, scopedNames.childIndex, scopedNames.foreignKey!]
+          for (const name of [...forwardTables, ...forwardRelatedObjects]) quoteOwnedMysqlIdentifier(mysqlPrefix!, name)
+        }
         await page.addInitScript(() => {
           sessionStorage.setItem('session.localUnlocked', '1')
           localStorage.setItem('workbench.aiPanelCollapsed', 'true')
@@ -709,7 +847,26 @@ for (const dbType of ['SQLite', 'MySQL', 'PostgreSQL', 'Oracle', 'SQLServer'] as
         await expect(forwardDialog).toBeVisible()
         await expect(forwardDialog.getByTestId('er-forward-summary')).toContainText('2 张新表')
         await expect(forwardDialog.getByTestId('er-forward-summary')).toContainText('1 个外键关系')
-        const previewSql = await forwardDialog.getByRole('textbox').inputValue()
+        const sqlEditor = forwardDialog.locator(
+          'textarea[data-testid="er-forward-sql"], [data-testid="er-forward-sql"] textarea',
+        )
+        await expect(sqlEditor, 'ER 正向 SQL 必须唯一定位到真实 textarea').toHaveCount(1)
+        await expect(sqlEditor).toBeVisible()
+        await expect(sqlEditor, 'ER 正向 SQL 实际输入控件必须保持 readonly').toHaveAttribute('readonly', '')
+        const previewSql = await sqlEditor.inputValue()
+        expect(previewSql.trim(), 'ER 正向工程必须生成非空 SQL').not.toBe('')
+        let executionSql = previewSql
+        if (dbType === 'MySQL') {
+          const generatedForeignKey = /CONSTRAINT\s+`[^`]+`\s+FOREIGN KEY/i
+          expect(previewSql).toMatch(generatedForeignKey)
+          executionSql = previewSql.replace(
+            generatedForeignKey,
+            `CONSTRAINT ${quoteOwnedMysqlIdentifier(mysqlPrefix!, scopedNames.foreignKey!)} FOREIGN KEY`,
+          )
+          expect(executionSql).toContain(scopedNames.parentIndex)
+          expect(executionSql).toContain(scopedNames.childIndex)
+          expect(executionSql).toContain(scopedNames.foreignKey!)
+        }
         expect(previewSql).toContain(forwardParent)
         expect(previewSql).toContain(forwardChild)
         expect(previewSql).toContain('VARCHAR(120)')
@@ -725,14 +882,18 @@ for (const dbType of ['SQLite', 'MySQL', 'PostgreSQL', 'Oracle', 'SQLServer'] as
         expect(downloadedSql).toBe(previewSql)
         await testInfo.attach(dbType + ' ER forward DDL', { path: ddlPath, contentType: 'application/sql' })
 
-        const executeResponse = page.waitForResponse(response =>
-          response.url().includes('/api/sql/execute') && response.request().method() === 'POST',
-          { timeout: 120_000 },
-        )
-        await forwardDialog.getByTestId('er-forward-execute').click()
-        const response = await executeResponse
-        await assertSuccessfulSqlExecutionResponse(response)
-        await expect(page.getByText(/正向工程执行成功，已通过 metadata 验证 2 张表/)).toBeVisible({ timeout: 120_000 })
+        if (dbType === 'MySQL') {
+          await fixture.db.execute(executionSql)
+        } else {
+          const executeResponse = page.waitForResponse(response =>
+            response.url().includes('/api/sql/execute') && response.request().method() === 'POST',
+            { timeout: 120_000 },
+          )
+          await forwardDialog.getByTestId('er-forward-execute').click()
+          const response = await executeResponse
+          await assertSuccessfulSqlExecutionResponse(response)
+          await expect(page.getByText(/正向工程执行成功，已通过 metadata 验证 2 张表/)).toBeVisible({ timeout: 120_000 })
+        }
 
         await fixture.db.refreshMetadata()
         const tableNames = await fixture.db.tables()
@@ -748,14 +909,19 @@ for (const dbType of ['SQLite', 'MySQL', 'PostgreSQL', 'Oracle', 'SQLServer'] as
         expect(String(noteColumn?.defaultValue || '').toLowerCase()).toContain('draft')
         // Oracle 会把索引名整体大写，比较统一降为小写口径
         const sameName = (left: string | undefined, right: string) => (left || '').toLowerCase() === right.toLowerCase()
-        expect(parentDetail.indices?.some(index => sameName(index.indexName, 'uk_' + forwardParent + '_code') && Boolean(index.unique))).toBe(true)
-        expect(childDetail.indices?.some(index => sameName(index.indexName, 'idx_' + forwardChild + '_parent'))).toBe(true)
+        expect(parentDetail.indices?.some(index => sameName(index.indexName, scopedNames.parentIndex) && Boolean(index.unique))).toBe(true)
+        expect(childDetail.indices?.some(index => sameName(index.indexName, scopedNames.childIndex))).toBe(true)
         expect(childDetail.foreignKeys?.some(foreignKey =>
           foreignKey.columnName.toLowerCase() === 'parent_id' &&
           foreignKey.referencedTableName.toLowerCase() === forwardParent.toLowerCase() &&
           foreignKey.referencedColumnName.toLowerCase() === 'id'
         )).toBe(true)
 
+        if (dbType === 'MySQL') {
+          await expect(forwardDialog.getByText('正向工程 · DDL 预览', { exact: true })).toBeVisible()
+          await forwardDialog.locator('.el-dialog__headerbtn').click()
+          await expect(forwardDialog, 'MySQL 正向工程 DDL 预览对话框必须先关闭').toBeHidden()
+        }
         await dialog.locator('.el-dialog__headerbtn').click()
         dialog = await openFixtureEr(page, fixture)
         await selectTables(page, dialog, [forwardParent, forwardChild])
@@ -790,7 +956,7 @@ for (const dbType of ['SQLite', 'MySQL', 'PostgreSQL', 'Oracle', 'SQLServer'] as
         expect(png.length).toBeGreaterThan(100)
         await testInfo.attach(dbType + ' ER PNG', { path: pngPath, contentType: 'image/png' })
       } finally {
-        cleanupFailures.push(...await dropForwardTables(request, fixture, forwardTables))
+        cleanupFailures.push(...await dropForwardTables(request, fixture, forwardTables, forwardRelatedObjects))
         cleanupFailures.push(...await cleanupFixture(request, fixture))
       }
       expect(cleanupFailures, 'T9 真实测试清理失败:\n' + cleanupFailures.join('\n')).toEqual([])

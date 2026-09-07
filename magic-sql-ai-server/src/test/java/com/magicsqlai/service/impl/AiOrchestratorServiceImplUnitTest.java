@@ -1,16 +1,81 @@
 package com.magicsqlai.service.impl;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.magicsqlai.dto.AiSqlGenerateDTO;
+import com.magicsqlai.service.AiChatHistoryService;
+import com.magicsqlai.service.AiMetricsService;
+import com.magicsqlai.service.LlmGatewayService;
+import com.magicsqlai.service.PromptTemplateService;
+import com.magicsqlai.service.SqlSafetyGuardService;
 import com.magicsqlai.vo.AiDesignTableResultVO;
+import com.magicsqlai.vo.AiSqlResultVO;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.lang.reflect.Method;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
 
 class AiOrchestratorServiceImplUnitTest {
 
     private final AiOrchestratorServiceImpl service = new AiOrchestratorServiceImpl(null, null, null, null, null, null);
+
+    @ParameterizedTest
+    @ValueSource(strings = {"MONGODB_NATIVE", "MONGODB", "MongoDB", "MongoDB Native", "MongoDBNative"})
+    void generateSql_routesMongoAliasesToNativePrompt(String dbType) {
+        LlmGatewayService llmGatewayService = mock(LlmGatewayService.class);
+        PromptTemplateService promptTemplateService = mock(PromptTemplateService.class);
+        SqlSafetyGuardService sqlSafetyGuardService = mock(SqlSafetyGuardService.class);
+        AiMetricsService aiMetricsService = mock(AiMetricsService.class);
+        AiChatHistoryService aiChatHistoryService = mock(AiChatHistoryService.class);
+        AiOrchestratorServiceImpl orchestrator = new AiOrchestratorServiceImpl(
+                llmGatewayService, promptTemplateService, sqlSafetyGuardService, new ObjectMapper(),
+                aiMetricsService, aiChatHistoryService);
+        AiSqlGenerateDTO dto = new AiSqlGenerateDTO();
+        dto.setDbType(dbType);
+        dto.setDescription("查询用户");
+
+        when(promptTemplateService.buildGenerateMongoPrompt(dto)).thenReturn("mongo-user");
+        when(promptTemplateService.getGenerateMongoSystemPrompt()).thenReturn("mongo-system");
+        when(llmGatewayService.chatWithUsage("mongo-system", "mongo-user", null, -1, null))
+                .thenReturn(new LlmGatewayService.ChatResult("```javascript\ndb.users.find({})\n```", null));
+
+        AiSqlResultVO result = orchestrator.generateSql(dto);
+
+        assertEquals("db.users.find({})", result.getSql());
+        verify(promptTemplateService).buildGenerateMongoPrompt(dto);
+        verify(promptTemplateService).getGenerateMongoSystemPrompt();
+        verify(promptTemplateService, never()).buildGenerateSqlPrompt(dto);
+        verify(promptTemplateService, never()).getGenerateSqlSystemPrompt();
+        verifyNoInteractions(sqlSafetyGuardService);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"MONGODB_NATIVE", "MONGODB", "MongoDB", "MongoDB Native", "MongoDBNative"})
+    void generateSqlStream_routesMongoAliasesToNativePrompt(String dbType) {
+        LlmGatewayService llmGatewayService = mock(LlmGatewayService.class);
+        PromptTemplateService promptTemplateService = mock(PromptTemplateService.class);
+        AiOrchestratorServiceImpl orchestrator = new AiOrchestratorServiceImpl(
+                llmGatewayService, promptTemplateService, mock(SqlSafetyGuardService.class), new ObjectMapper(),
+                mock(AiMetricsService.class), mock(AiChatHistoryService.class));
+        AiSqlGenerateDTO dto = new AiSqlGenerateDTO();
+        dto.setDbType(dbType);
+        dto.setDescription("查询用户");
+        when(promptTemplateService.buildGenerateMongoPrompt(dto)).thenReturn("mongo-user");
+        when(promptTemplateService.getGenerateMongoSystemPrompt()).thenReturn("mongo-system");
+
+        orchestrator.generateSqlStream(dto);
+
+        verify(promptTemplateService).buildGenerateMongoPrompt(dto);
+        verify(promptTemplateService).getGenerateMongoSystemPrompt();
+        verify(promptTemplateService, never()).buildGenerateSqlPrompt(dto);
+        verify(promptTemplateService, never()).getGenerateSqlSystemPrompt();
+        verify(llmGatewayService).chatStream(
+                eq("mongo-system"), eq("mongo-user"), isNull(), isNull(), any(), any(), any());
+    }
 
     @Test
     void extractSql_fromSqlCodeBlock() throws Exception {

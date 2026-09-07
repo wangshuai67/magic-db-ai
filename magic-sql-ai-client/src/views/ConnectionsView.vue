@@ -614,7 +614,7 @@
                 <el-form-item v-if="form.dbType === 'MongoDB' || form.dbType === 'MongoDB Native'" :label="translateOr('connections.labelAuthDatabase', '认证库')">
                   <el-input v-model="form.authDatabase" placeholder="默认 admin" />
                 </el-form-item>
-                <el-form-item v-if="form.dbType === 'MongoDB' || form.dbType === 'MongoDB Native'" :label="translateOr('connections.labelAllowWrite', '允许写入')">
+                <el-form-item v-if="isMongoDbType(form.dbType)" :label="translateOr('connections.labelAllowWrite', '允许写入')">
                   <el-switch v-model="form.allowWrite" />
                   <span style="margin-left:8px;color:var(--text-muted);font-size:12px">{{ translateOr('connections.mongoWriteHint', '开启后允许 insert/update/delete') }}</span>
                 </el-form-item>
@@ -1280,9 +1280,14 @@ function dbTypeLookupKey(value: string): string {
   return String(value || '').trim().toUpperCase().replace(/[\s_-]+/g, '')
 }
 
+function isMongoDbType(dbType: string): boolean {
+  return ['MONGODB', 'MONGODBNATIVE'].includes(dbTypeLookupKey(dbType))
+}
+
 function normalizeDbType(dbType: string): string {
   const value = String(dbType || '').trim()
   if (!value) return 'MySQL'
+  if (isMongoDbType(value)) return 'MongoDB'
   const lookupKey = dbTypeLookupKey(value)
   const enumName = dbTypeDisplayToName.get(lookupKey) || value
   const mapped = dbTypeNameToDisplay.get(dbTypeLookupKey(enumName))
@@ -1979,12 +1984,12 @@ const supportsSsl = computed(() => {
   if (form.dbType === 'Apache Pulsar') return false
   if (form.dbType === 'Kafka') return false
   if (form.dbType === 'Redis') return false
-  if (form.dbType === 'MongoDB Native') return false
+  if (isMongoDbType(form.dbType)) return false
   // QuestDB 开源版的 PG wire 协议不提供 TLS（TLS 属企业版），开着开关只会让连接静默失败
   if (form.dbType === 'QuestDB') return false
   return true
 })
-const isNativeNoSql = computed(() => NO_SQL_TYPES.has(form.dbType))
+const isNativeNoSql = computed(() => NO_SQL_TYPES.has(form.dbType) || isMongoDbType(form.dbType))
 const supportsSsh = computed(() => !isFileDbType.value && !isNativeNoSql.value && form.dbType !== 'BigQuery' && form.dbType !== 'Amazon Athena')
 const isVectorDbType = computed(() => VECTOR_DB_TYPES.has(form.dbType))
 const showUsernameField = computed(() => {
@@ -2041,7 +2046,7 @@ const credentialLabel = computed(() => {
 const usernamePlaceholder = computed(() => form.dbType === 'Databricks' ? '通常为 token' : '')
 const passwordPlaceholder = computed(() => {
   if (editing.value) return translateOr('connections.formPasswordEditPlaceholder', '留空则保留已保存的凭据')
-  if (form.dbType === 'Redis' || VECTOR_TOKEN_TYPES.has(form.dbType) || form.dbType === 'Apache Pulsar' || form.dbType === 'Apache RocketMQ' || form.dbType === 'Apache ZooKeeper' || form.dbType === 'MongoDB Native' || form.dbType === 'Milvus') {
+  if (form.dbType === 'Redis' || VECTOR_TOKEN_TYPES.has(form.dbType) || form.dbType === 'Apache Pulsar' || form.dbType === 'Apache RocketMQ' || form.dbType === 'Apache ZooKeeper' || isMongoDbType(form.dbType) || form.dbType === 'Milvus') {
     return translateOr('connections.formCredentialOptionalPlaceholder', '未启用认证时可留空')
   }
   return translateOr('connections.formPasswordCreatePlaceholder', '请输入连接凭据')
@@ -2112,7 +2117,7 @@ function buildFormFromRow(row: Row): Partial<ConnectionForm> {
     oracleDriver: props.oracleDriver || 'thin',
     instanceName: props.instanceName || '',
     filePath: isFileLike ? row.databaseName || '' : '',
-    authDatabase: props.authDatabase || 'admin',
+    authDatabase: props.authDatabase || props.authenticationDatabase || 'admin',
     allowWrite: !!props.allowWrite,
     h2Mode,
     redisMode: props.redisMode || 'standalone',
@@ -2243,7 +2248,7 @@ const formRules: FormRules = {
         if (form.dbType === 'Apache Pulsar' && form.nativeAuthMode === 'BASIC' && !form.username?.trim()) return cb(new Error('Basic 认证需要用户名'))
         if (form.dbType === 'Kafka' && form.kafkaSecurityProtocol.startsWith('SASL') && !form.username?.trim()) return cb(new Error('SASL 认证需要用户名'))
         if (form.dbType === 'Milvus' && (!!form.username?.trim() !== !!form.password)) return cb(new Error('Milvus 用户名和密码必须同时填写'))
-        if (form.dbType === 'MongoDB Native' || form.dbType === 'Apache RocketMQ' || form.dbType === 'Apache ZooKeeper') {
+        if (isMongoDbType(form.dbType) || form.dbType === 'Apache RocketMQ' || form.dbType === 'Apache ZooKeeper') {
           if (!!form.username?.trim() !== !!form.password) return cb(new Error('用户名和密码必须同时填写或同时留空'))
           return cb()
         }
@@ -2264,7 +2269,7 @@ const formRules: FormRules = {
         }
         if (form.dbType === 'Kafka' && form.kafkaSecurityProtocol.startsWith('SASL') && !form.password) return cb(new Error('SASL 认证需要密码'))
         if (form.dbType === 'Milvus' && (!!form.username?.trim() !== !!form.password)) return cb(new Error('Milvus 用户名和密码必须同时填写'))
-        if (form.dbType === 'MongoDB Native' || form.dbType === 'Apache RocketMQ' || form.dbType === 'Apache ZooKeeper') {
+        if (isMongoDbType(form.dbType) || form.dbType === 'Apache RocketMQ' || form.dbType === 'Apache ZooKeeper') {
           if (!!form.username?.trim() !== !!form.password) return cb(new Error('用户名和密码必须同时填写或同时留空'))
         }
         cb()
@@ -2849,7 +2854,6 @@ function buildJdbcUrl(formLike: ConnectionForm): string {
       return `jdbc:oracle:${formLike.oracleDriver}:@${formLike.host}:${formLike.port}:${sid || '<sid>'}`
     }
     case 'MongoDB':
-      return `jdbc:mongodb://${formLike.host}:${formLike.port}/${db || ''}?authSource=${formLike.authDatabase || 'admin'}`
     case 'MongoDB Native':
       return `mongodb://${formLike.host}:${formLike.port}/${db || ''}?authSource=${formLike.authDatabase || 'admin'}`
     case 'Neo4j':
@@ -2897,7 +2901,7 @@ function applyDbPreset(dbType: DbType) {
     form.serviceName = ''
     form.sid = ''
   }
-  if (dbType === 'MongoDB Native') {
+  if (isMongoDbType(dbType)) {
     form.authDatabase = 'admin'
   }
   if (dbType === 'Redis') {
@@ -3044,7 +3048,7 @@ function applyAiConnectionDefaults() {
   form.autoCommit = true
 
   if (isPostgresFamily.value && !form.schema) form.schema = 'public'
-  if ((dbType === 'MongoDB' || dbType === 'MongoDB Native') && !form.authDatabase) form.authDatabase = 'admin'
+  if ((dbType === 'MongoDB' || isMongoDbType(dbType)) && !form.authDatabase) form.authDatabase = 'admin'
   if (dbType === 'Kafka' && !form.kafkaBootstrapServers) form.kafkaBootstrapServers = 'localhost:9092'
   if (dbType === 'ClickHouse') form.clickhouseProtocol = form.clickhouseProtocol || 'http'
   if (FILE_DB_TYPES.has(dbType) && !form.filePath) {
@@ -3096,7 +3100,7 @@ function buildRowDiagnosisContext(row: Row, failureMessage?: string): AiConnecti
     && normalizedType !== 'Apache Pulsar'
     && normalizedType !== 'Kafka'
     && normalizedType !== 'Redis'
-    && normalizedType !== 'MongoDB Native'
+    && !isMongoDbType(normalizedType)
   return {
     name: row.name,
     dbType: row.dbType,
@@ -3206,8 +3210,8 @@ function buildConnectionProperties() {
     sid: (form.dbType === 'Oracle' || form.dbType === 'OceanBase Oracle') ? form.sid || undefined : undefined,
     oracleDriver: (form.dbType === 'Oracle' || form.dbType === 'OceanBase Oracle' || form.dbType === 'Oracle Autonomous Database') ? form.oracleDriver : undefined,
     instanceName: form.dbType === 'SQL Server' ? form.instanceName || undefined : undefined,
-    authDatabase: (form.dbType === 'MongoDB' || form.dbType === 'MongoDB Native') ? form.authDatabase || 'admin' : undefined,
-    allowWrite: (form.dbType === 'MongoDB' || form.dbType === 'MongoDB Native') ? form.allowWrite || undefined : undefined,
+    authDatabase: (form.dbType === 'MongoDB' || isMongoDbType(form.dbType)) ? form.authDatabase || 'admin' : undefined,
+    allowWrite: isMongoDbType(form.dbType) ? form.allowWrite || undefined : undefined,
     tlsEnabled: form.dbType === 'RabbitMQ' ? form.ssl : undefined,
     tlsSkipVerify: form.dbType === 'RabbitMQ' ? form.sslSkipVerify : undefined,
     tls: form.dbType === 'Apache RocketMQ' ? form.ssl : undefined,
@@ -3280,6 +3284,7 @@ function shouldSendPreviewUrl() {
 
 function buildDataSourcePayload(includeSecrets = true) {
   const dbType = form.dbType
+  const canonicalDbType = isMongoDbType(dbType) ? 'MONGODB_NATIVE' : dbType
   const kafkaEndpoint = kafkaBootstrapEndpoint()
   // profile 模式只传 sshProfileId，inline SSH 字段不再发送；inline 模式行为与现状一致
   const useSsh = supportsSsh.value && form.sshEnabled === 1
@@ -3293,7 +3298,7 @@ function buildDataSourcePayload(includeSecrets = true) {
     : undefined
   const payload: any = {
     name: form.name || form.host || '当前连接',
-    dbType,
+    dbType: canonicalDbType,
     host: dbType === 'Kafka' ? kafkaEndpoint.host : (requiresHost.value ? form.host : nativeEndpointHost),
     port: dbType === 'Kafka' ? kafkaEndpoint.port : (requiresHost.value ? Number(form.port || 0) : Number(form.port || 0) || undefined),
     databaseName,
@@ -3324,7 +3329,7 @@ function buildDataSourcePayload(includeSecrets = true) {
 
 async function testConnectionPayload(payload: any) {
   if (payload.dbType === 'Redis') return redisTestConnection(payload)
-  if (payload.dbType === 'MongoDB Native') return mongoTestConnection(payload)
+  if (isMongoDbType(payload.dbType)) return mongoTestConnection(payload)
   if (payload.dbType === 'Kafka') return kafkaTestConnection(payload)
   if (payload.dbType === 'RabbitMQ') return rabbitMqTestConnection(payload)
   if (payload.dbType === 'Apache RocketMQ') return rocketMqTestConnection(payload)
@@ -3376,7 +3381,7 @@ function openDialog(row?: Row) {
       instanceName: props.instanceName || '',
       h2Mode,
       filePath: FILE_DB_TYPES.has(normalizedType) || (normalizedType === 'H2' && h2Mode === 'file') ? (row.databaseName || '') : '',
-      authDatabase: props.authDatabase || 'admin',
+      authDatabase: props.authDatabase || props.authenticationDatabase || 'admin',
       allowWrite: !!props.allowWrite,
       redisMode: props.redisMode || props.mode || 'standalone',
       redisDatabase: Number(props.defaultDb ?? props.redisDatabase ?? 0),
@@ -3557,7 +3562,7 @@ async function testConn(row: Row) {
     const rowPayload = { id: row.id, name: row.name, dbType: row.dbType }
     const ok = row.dbType === 'Redis'
       ? await redisTestConnection(rowPayload)
-      : row.dbType === 'MongoDB Native'
+      : isMongoDbType(row.dbType)
         ? await mongoTestConnection(rowPayload)
         : row.dbType === 'Kafka'
           ? await kafkaTestConnection(rowPayload)
@@ -3666,8 +3671,14 @@ async function save() {
   if (editing.value && editingId.value != null) {
     const existing = await getDataSourceDetail(editingId.value)
     if (!payload.password && (existing as any)?.password) payload.password = (existing as any).password
-    if (!shouldSendPreviewUrl()) payload.url = undefined
-    payload.driverClass = undefined
+    if (isMongoDbType(form.dbType)) {
+      delete payload.url
+      delete payload.driverClass
+      delete payload.driverKey
+    } else {
+      if (!shouldSendPreviewUrl()) payload.url = undefined
+      payload.driverClass = undefined
+    }
     await dsStore.update(editingId.value, payload)
   } else {
     await dsStore.create(payload)

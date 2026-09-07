@@ -183,6 +183,9 @@ public class DataSourceServiceImpl extends ServiceImpl<DataSourceMapper, DataSou
 
     private void fillUrlAndDriver(DataSourceDTO dto, DataSource entity) {
         DbTypeEnum dbType = resolveDbType(dto.getDbType());
+        if (dbType == DbTypeEnum.MONGODB_NATIVE) {
+            entity.setDbType(DbTypeEnum.MONGODB_NATIVE.name());
+        }
         if (dbType.isNative()) {
             entity.setUrl("");
             entity.setDriverClass("");

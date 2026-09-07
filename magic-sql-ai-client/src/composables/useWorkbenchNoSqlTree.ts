@@ -5,7 +5,7 @@ import {
 } from '../api/nosql'
 import type { NavNode } from '../views/WorkbenchView.vue'
 
-const MONGO_TYPES = new Set(['MONGODBNATIVE', 'MONGODB'])
+const MONGO_TYPES = new Set(['MONGODB', 'MONGODBNATIVE'])
 const NOSQL_TYPES = new Set([...MONGO_TYPES, 'REDIS'])
 
 function normalizeDbType(dbType?: string): string {
@@ -135,6 +135,10 @@ export async function loadMongoChildNode(data: NavNode, resolve: (data: NavNode[
     } catch {
       resolve([])
     }
+    return
+  }
+  if (data.nodeKind === 'table' && Array.isArray(data.children)) {
+    resolve(data.children)
     return
   }
   if (data.nodeKind === 'folder' && data.folderKind === 'tables' && data.allTables) {

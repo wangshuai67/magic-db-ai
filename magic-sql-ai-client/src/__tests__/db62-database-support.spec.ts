@@ -16,16 +16,16 @@ import { q } from '../utils/ddlGenerator'
 import { isWorkbenchResultReadOnlyDbType } from '../utils/workbenchHelpers'
 
 /**
- * The backend DbTypeEnum is the single source of truth. These names are the enum entries as the
- * /api/db-types payload spells them, so a type added to the backend without frontend wiring shows
- * up here as a concrete failure rather than a silent MySQL fallback at runtime.
+ * The backend `/api/db-types` response is the source of truth for public canonical types. The
+ * deprecated MONGODB enum alias remains declared for persisted-data compatibility but is excluded
+ * here because the public API exposes only MONGODB_NATIVE.
  */
 const BACKEND_DB_TYPES = [
   'MYSQL', 'MARIADB', 'POSTGRESQL', 'GREENPLUM', 'OPENGAUSS', 'KINGBASE', 'KINGBASE_ES',
   'GAUSSDB', 'SUNDB', 'COCKROACHDB', 'REDSHIFT', 'ORACLE', 'DM', 'GBASE8A', 'GBASE8S',
   'DB2', 'INFORMIX', 'SQLSERVER', 'SQLITE', 'H2', 'HIVE', 'CLICKHOUSE', 'DORIS', 'STARROCKS',
   'OCEANBASE', 'OCEANBASE_ORACLE', 'TIDB', 'PRESTO', 'APACHE_KYLIN', 'XUGUDB', 'BIGQUERY',
-  'ELASTICSEARCH', 'TDENGINE', 'MONGODB', 'MONGODB_NATIVE', 'REDIS', 'KAFKA', 'DUCKDB',
+  'ELASTICSEARCH', 'TDENGINE', 'MONGODB_NATIVE', 'REDIS', 'KAFKA', 'DUCKDB',
   'IOTDB', 'CLOUDBERRY', 'SELECTDB', 'KWDB', 'GOLDENDB', 'TDSQL', 'POLARDB', 'GREATSQL',
   'QUESTDB', 'MANTICORE', 'TRINO', 'SPARK',
   'YUGABYTEDB', 'ALLOYDB', 'SINGLESTORE', 'SNOWFLAKE', 'FIREBIRD', 'SYBASE', 'SAP_HANA',
@@ -60,9 +60,9 @@ const EXPECTED_STRATEGY: Record<string, string> = {
 }
 
 describe('database support coverage', () => {
-  it('registers every backend database type exactly once', () => {
-    expect(BACKEND_DB_TYPES).toHaveLength(99)
-    expect(new Set(BACKEND_DB_TYPES).size).toBe(99)
+  it('registers every public canonical backend database type exactly once', () => {
+    expect(BACKEND_DB_TYPES).toHaveLength(98)
+    expect(new Set(BACKEND_DB_TYPES).size).toBe(98)
   })
 
   it('resolves a schema strategy for every type', () => {

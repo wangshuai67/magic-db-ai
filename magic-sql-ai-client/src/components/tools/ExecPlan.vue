@@ -122,6 +122,7 @@ import { explainSqlPlan } from '../../api/sql'
 import { getDataSourceList } from '../../api/datasource'
 import { getDatabases } from '../../api/metadata'
 import { explainSql, optimizeSql, explainPlanAi, generateIndex } from '../../api/ai'
+import { useDatabaseCapabilitiesStore } from '../../stores/databaseCapabilities'
 import { isRelationalToolUnsupportedDbType, relationalToolUnsupportedMessage } from '../../utils/dbTypeGuards'
 import { isWorkbenchExecPlanUnsupportedDbType } from '../../utils/workbenchHelpers'
 import DIcon from '../DIcon.vue'
@@ -151,8 +152,15 @@ const error = ref('')
 const result = ref<ExplainPlanVO | null>(null)
 const dataSources = ref<{ id: number; name: string; dbType?: string }[]>([])
 const databases = ref<string[]>([])
+const databaseCapabilities = useDatabaseCapabilitiesStore()
 const selectedDataSource = computed(() => dataSources.value.find(ds => ds.id === selectedDs.value))
-const execPlanUnsupported = computed(() => isWorkbenchExecPlanUnsupportedDbType(selectedDataSource.value?.dbType))
+const execPlanUnsupported = computed(() => {
+  const dbType = selectedDataSource.value?.dbType
+  return isWorkbenchExecPlanUnsupportedDbType(dbType, {
+    hasSnapshot: databaseCapabilities.hasSnapshot,
+    explainSupported: databaseCapabilities.supports(dbType, 'explain'),
+  })
+})
 
 function warnUnverifiedExecPlan(): boolean {
   if (!execPlanUnsupported.value) return false

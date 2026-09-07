@@ -3,7 +3,7 @@
  * 那个模块会拉进 element-plus、`api/nosql`，还会从 `WorkbenchView.vue` 引类型 —
  * 一个纯函数模块引它就成了环，单测也得跟着 mock 一堆无关东西。
  */
-const NOSQL_DB_TYPES = new Set(['MONGODBNATIVE', 'MONGODB', 'REDIS'])
+const NOSQL_DB_TYPES = new Set(['MONGODB', 'MONGODBNATIVE', 'REDIS'])
 
 function isNoSqlDbType(dbType?: string): boolean {
   return NOSQL_DB_TYPES.has(String(dbType || '').trim().toUpperCase().replace(/[\s_-]+/g, ''))
@@ -136,6 +136,32 @@ export function extractEditableSelectTableName(sql: string, dbType?: string): st
   if (!match) return undefined
   const parts = match[1].match(/`[^`]+`|"[^"]+"|\[[^\]]+\]|[^.]+/g) || []
   const raw = parts[parts.length - 1]?.trim()
+  if (!raw) return undefined
+  if ((raw.startsWith('`') && raw.endsWith('`')) || (raw.startsWith('"') && raw.endsWith('"'))) {
+    return raw.slice(1, -1)
+  }
+  if (raw.startsWith('[') && raw.endsWith(']')) return raw.slice(1, -1)
+  return raw
+}
+
+/**
+ * 从可编辑 SELECT 的限定表名中取 schema 段。
+ *
+ * 只返回倒数第二段：`catalog.schema.table` → `schema`；裸表没有 schema。
+ * MySQL 的 `database.table` 也能被语法解析出前缀，因此调用方必须按数据库层级策略
+ * 决定是否采用该值，避免把 catalog 误当 schema。
+ */
+export function extractEditableSelectSchemaName(sql: string, dbType?: string): string | undefined {
+  if (!isEditableSelect(sql, dbType)) return undefined
+  const s = stripSqlComments(sql)
+  const qualifiedIdentifier = new RegExp(
+    `\\bFROM\\s+(${IDENTIFIER_PART}(?:\\s*\\.\\s*${IDENTIFIER_PART})+)`,
+    'i'
+  )
+  const match = s.match(qualifiedIdentifier)
+  if (!match) return undefined
+  const parts = match[1].match(new RegExp(IDENTIFIER_PART, 'g')) || []
+  const raw = parts.at(-2)?.trim()
   if (!raw) return undefined
   if ((raw.startsWith('`') && raw.endsWith('`')) || (raw.startsWith('"') && raw.endsWith('"'))) {
     return raw.slice(1, -1)

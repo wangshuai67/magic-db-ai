@@ -7,6 +7,7 @@ import com.magicsqlai.dto.DataDictionaryExportRequest;
 import com.magicsqlai.dto.RenameObjectDTO;
 import com.magicsqlai.dto.RoutineSourceSaveDTO;
 import com.magicsqlai.entity.ToolUsageRecord;
+import com.magicsqlai.service.CassandraSystemSchemaMetadataRouteService;
 import com.magicsqlai.service.DataDictionaryService;
 import com.magicsqlai.service.DatabaseObjectMetadataService;
 import com.magicsqlai.service.DdlExportService;
@@ -60,11 +61,16 @@ public class MetadataController {
     private final DataDictionaryService dataDictionaryService;
     private final ToolUsageRecordService toolUsageRecordService;
     private final CacheManager cacheManager;
+    private final CassandraSystemSchemaMetadataRouteService cassandraMetadataRouteService;
 
     @GetMapping("/databases")
     public Result<List<String>> getDatabases(@RequestParam Long dataSourceId) throws SQLException {
         log.info("[metadata] getDatabases dataSourceId={}", dataSourceId);
-        List<String> result = metadataService.getDatabases(dataSourceId);
+        CassandraSystemSchemaMetadataRouteService.RouteResult routed =
+                cassandraMetadataRouteService.routeDatabases(dataSourceId);
+        List<String> result = routed.handled()
+                ? routed.values()
+                : metadataService.getDatabases(dataSourceId);
         log.info("[metadata] getDatabases success resultCount={}", result != null ? result.size() : 0);
         return Result.success(result);
     }
@@ -83,6 +89,11 @@ public class MetadataController {
         String result = metadataService.getDatabaseVersion(dataSourceId);
         log.info("[metadata] getDatabaseVersion success version={}", result);
         return Result.success(result);
+    }
+
+    @GetMapping("/product")
+    public Result<Map<String, String>> getDatabaseProduct(@RequestParam Long dataSourceId) throws SQLException {
+        return Result.success(metadataService.getDatabaseProduct(dataSourceId));
     }
 
     @GetMapping("/schemas")
@@ -107,7 +118,11 @@ public class MetadataController {
                                           @RequestParam(required = false) String databaseName,
                                           @RequestParam(required = false) String schemaName) throws SQLException {
         log.info("[metadata] getTables dataSourceId={} databaseName={} schemaName={}", dataSourceId, databaseName, schemaName);
-        List<String> result = metadataService.getTables(dataSourceId, databaseName, schemaName);
+        CassandraSystemSchemaMetadataRouteService.RouteResult routed =
+                cassandraMetadataRouteService.routeTables(dataSourceId, databaseName);
+        List<String> result = routed.handled()
+                ? routed.values()
+                : metadataService.getTables(dataSourceId, databaseName, schemaName);
         log.info("[metadata] getTables success resultCount={}", result != null ? result.size() : 0);
         return Result.success(result);
     }
@@ -184,7 +199,7 @@ public class MetadataController {
         return Result.success(result);
     }
 
-    /** 过程 / 函数参数元数据；Package 成员用 subprogramId / overload 精确定位重载。 */
+    /** 过程 / 函数参数元数据；Package 成员或 PostgreSQL signature 用附加身份精确定位重载。 */
     @GetMapping("/routine-parameters")
     public Result<List<RoutineParameterVO>> getRoutineParameters(@RequestParam Long dataSourceId,
                                                                  @RequestParam(required = false) String databaseName,
@@ -192,14 +207,23 @@ public class MetadataController {
                                                                  @RequestParam String routineName,
                                                                  @RequestParam(required = false) String packageName,
                                                                  @RequestParam(required = false) Integer subprogramId,
-                                                                 @RequestParam(required = false) String overload)
+                                                                 @RequestParam(required = false) String overload,
+                                                                 @RequestParam(required = false) String objectKind,
+                                                                 @RequestParam(required = false) String argSignature)
             throws SQLException {
         log.info("[metadata] getRoutineParameters dataSourceId={} databaseName={} schemaName={} routineName={} "
-                        + "packageName={} subprogramId={} overload={}",
-                dataSourceId, databaseName, schemaName, routineName, packageName, subprogramId, overload);
-        List<RoutineParameterVO> result = routineParameterMetadataService
-                .getRoutineParameters(dataSourceId, databaseName, schemaName, routineName, packageName,
-                        subprogramId, overload);
+                        + "packageName={} subprogramId={} overload={} objectKind={} argSignature={}",
+                dataSourceId, databaseName, schemaName, routineName, packageName, subprogramId, overload,
+                objectKind, argSignature);
+        List<RoutineParameterVO> result;
+        if ((objectKind == null || objectKind.isBlank()) && (argSignature == null || argSignature.isBlank())) {
+            result = routineParameterMetadataService.getRoutineParameters(
+                    dataSourceId, databaseName, schemaName, routineName, packageName, subprogramId, overload);
+        } else {
+            result = routineParameterMetadataService.getRoutineParameters(
+                    dataSourceId, databaseName, schemaName, routineName, packageName, subprogramId, overload,
+                    objectKind, argSignature);
+        }
         log.info("[metadata] getRoutineParameters success resultCount={}", result != null ? result.size() : 0);
         return Result.success(result);
     }
@@ -349,9 +373,12 @@ public class MetadataController {
                                           @RequestParam(required = false) String databaseName,
                                           @RequestParam(required = false) String schemaName,
                                           @RequestParam String objectKind,
-                                          @RequestParam String objectName) throws SQLException {
-        log.info("[metadata] exportObjectDdl dataSourceId={} objectKind={} objectName={}", dataSourceId, objectKind, objectName);
-        String result = ddlExportService.exportObjectDdl(dataSourceId, databaseName, schemaName, objectKind, objectName);
+                                          @RequestParam String objectName,
+                                          @RequestParam(required = false) String parentTableName) throws SQLException {
+        log.info("[metadata] exportObjectDdl dataSourceId={} objectKind={} objectName={} parentTableName={}",
+                dataSourceId, objectKind, objectName, parentTableName);
+        String result = ddlExportService.exportObjectDdl(
+                dataSourceId, databaseName, schemaName, objectKind, objectName, parentTableName);
         log.info("[metadata] exportObjectDdl success length={}", result != null ? result.length() : 0);
         return Result.success(result);
     }

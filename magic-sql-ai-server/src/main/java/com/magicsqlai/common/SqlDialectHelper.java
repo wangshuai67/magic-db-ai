@@ -113,6 +113,9 @@ public final class SqlDialectHelper {
     public static String defaultValueSql(String val, String dbType) {
         if (val == null) return "NULL";
         String trimmed = val.trim();
+        // PostgreSQL JDBC COLUMN_DEF is already a complete SQL expression. Re-quoting values such as
+        // 'pending'::text, nextval('orders_id_seq'::regclass), or clock_timestamp() corrupts the DDL.
+        if (dbType != null && isPGFamily(dbType)) return trimmed;
         if (trimmed.equalsIgnoreCase("NULL") || trimmed.equalsIgnoreCase("CURRENT_TIMESTAMP")
                 || trimmed.equalsIgnoreCase("NOW()") || trimmed.toUpperCase().startsWith("CURRENT_")
                 || trimmed.endsWith("()") || trimmed.matches("-?\\d+(\\.\\d+)?")) {

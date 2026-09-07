@@ -11,6 +11,8 @@ export interface TablePreviewColumn {
   minWidth?: number
   /** 列数据类型，用于单元格编辑器选择 */
   dataType?: string
+  jdbcType?: number
+  typeName?: string
 }
 
 export type WorkbenchResultKind = 'grid' | 'code'
@@ -112,8 +114,8 @@ export interface WorkbenchBrowserResult {
   exportQualifiedName?: string[]
   /** 主键列名列表（用于DML生成WHERE子句） */
   primaryKeyColumns?: string[]
-  /** 列元数据（nullable、maxLength 等，用于提交前校验） */
-  columnMeta?: Record<string, { nullable?: boolean; maxLength?: number; dataType?: string; comment?: string }>
+  /** 列元数据（nullable、maxLength、autoIncrement 等，用于提交前校验） */
+  columnMeta?: Record<string, { nullable?: boolean; maxLength?: number; dataType?: string; comment?: string; autoIncrement?: boolean }>
   /** 结果集只读（SHOW/DESC/EXPLAIN 等非表数据不可编辑） */
   readOnly?: boolean
   /** 批量执行明细（多条 SQL 时返回） */

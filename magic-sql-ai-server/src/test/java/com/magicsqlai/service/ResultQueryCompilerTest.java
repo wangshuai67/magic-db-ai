@@ -1,13 +1,19 @@
 package com.magicsqlai.service;
 
 import com.magicsqlai.common.BusinessException;
+import com.magicsqlai.dto.ColumnTypeDTO;
 import com.magicsqlai.dto.ResultFilterRuleDTO;
 import com.magicsqlai.dto.ResultQueryDTO;
 import com.magicsqlai.dto.ResultSortRuleDTO;
 import org.junit.jupiter.api.Test;
 
+import java.math.BigDecimal;
+import java.sql.Types;
+import java.time.LocalDate;
+import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -35,7 +41,7 @@ class ResultQueryCompilerTest {
         assertTrue(result.filteredSql().contains("AND (`magic_result`.`id` IN (?, ?, ?))"));
         assertTrue(result.sortedSql().endsWith("ORDER BY `magic_result`.`amount` DESC"));
         assertTrue(result.pageSql().endsWith("LIMIT ? OFFSET ?"));
-        assertEquals(List.of("%A\\%\\_\\\\' OR 1=1 --%", 10, 99, 1, 2, 3, 25, 50), result.parameters());
+        assertEquals(List.of("%A\\%\\_\\\\' OR 1=1 --%", 10, 99, 1, 2, 3, 25, 50), result.parameters().stream().map(ResultQueryCompiler.BoundParameter::value).toList());
         assertFalse(result.previewSql().contains("OR 1=1"), "预览 SQL 不能回显筛选值");
         assertEquals(result.pageSql(), result.previewSql());
     }
@@ -59,7 +65,7 @@ class ResultQueryCompilerTest {
         ResultQueryCompiler.CompileResult result = compiler.compile(dto, "PostgreSQL", false);
 
         assertTrue(result.filteredSql().contains("\"magic_result\".\"odd\"\"name\" = ?"));
-        assertEquals(List.of("value", 100, 0), result.parameters());
+        assertEquals(List.of("value", 100, 0), result.parameters().stream().map(ResultQueryCompiler.BoundParameter::value).toList());
     }
 
     @Test
@@ -74,7 +80,7 @@ class ResultQueryCompilerTest {
         assertTrue(result.pageSql().startsWith("SELECT COUNT(*) FROM"));
         assertTrue(result.pageSql().contains("IS NOT NULL"));
         assertFalse(result.pageSql().contains("ORDER BY"));
-        assertTrue(result.parameters().isEmpty());
+        assertTrue(result.parameters().stream().map(ResultQueryCompiler.BoundParameter::value).toList().isEmpty());
     }
 
     @Test
@@ -84,12 +90,12 @@ class ResultQueryCompilerTest {
         oracle.setLimit(10);
         ResultQueryCompiler.CompileResult oracleResult = compiler.compile(oracle, "Oracle", false);
         assertTrue(oracleResult.pageSql().endsWith("OFFSET ? ROWS FETCH NEXT ? ROWS ONLY"));
-        assertEquals(List.of(20, 10), oracleResult.parameters());
+        assertEquals(List.of(20, 10), oracleResult.parameters().stream().map(ResultQueryCompiler.BoundParameter::value).toList());
 
         ResultQueryDTO sqlServer = query("SELECT id FROM t", "id");
         ResultQueryCompiler.CompileResult sqlServerResult = compiler.compile(sqlServer, "SQL Server", false);
         assertTrue(sqlServerResult.pageSql().contains("ORDER BY (SELECT 0)"));
-        assertEquals(List.of(0, 100), sqlServerResult.parameters());
+        assertEquals(List.of(0, 100), sqlServerResult.parameters().stream().map(ResultQueryCompiler.BoundParameter::value).toList());
     }
 
     @Test
@@ -122,6 +128,52 @@ class ResultQueryCompilerTest {
     }
 
     @Test
+    void convertsFilterValuesFromJdbcMetadataAndLeavesPaginationUntyped() {
+        ResultQueryDTO dto = query(
+                "SELECT id, amount, created_on, happened_at FROM events",
+                "id", "amount", "created_on", "happened_at");
+        dto.setColumnTypes(Map.of(
+                "id", columnType(Types.BIGINT, "int8"),
+                "amount", columnType(Types.NUMERIC, "numeric"),
+                "created_on", columnType(Types.DATE, "date"),
+                "happened_at", columnType(Types.TIMESTAMP_WITH_TIMEZONE, "timestamptz")
+        ));
+        dto.setFilters(List.of(
+                filter("id", "BETWEEN", "-2", "9223372036854775807", null, "AND"),
+                filter("amount", "EQ", "1234567890.00100", null, null, "AND"),
+                filter("created_on", "EQ", "2026-09-04", null, null, "AND"),
+                filter("happened_at", "EQ", "2026-09-04 12:30:45.123456+08:00", null, null, "AND")
+        ));
+        dto.setLimit(20);
+        dto.setOffset(5);
+
+        List<ResultQueryCompiler.BoundParameter> parameters = compiler.compile(dto, "PostgreSQL", false).parameters();
+
+        assertEquals(-2L, parameters.get(0).value());
+        assertEquals(Types.BIGINT, parameters.get(0).jdbcType());
+        assertEquals(Long.MAX_VALUE, parameters.get(1).value());
+        assertEquals(new BigDecimal("1234567890.00100"), parameters.get(2).value());
+        assertEquals(Types.NUMERIC, parameters.get(2).jdbcType());
+        assertEquals(LocalDate.of(2026, 9, 4), parameters.get(3).value());
+        assertEquals(OffsetDateTime.parse("2026-09-04T12:30:45.123456+08:00"), parameters.get(4).value());
+        assertEquals(List.of(20, 5), parameters.subList(5, 7).stream().map(ResultQueryCompiler.BoundParameter::value).toList());
+        assertTrue(parameters.subList(5, 7).stream().allMatch(parameter -> parameter.jdbcType() == null));
+    }
+
+    @Test
+    void rejectsInvalidTypedFilterValueWithColumnAndTypeContext() {
+        ResultQueryDTO dto = query("SELECT id FROM events", "id");
+        dto.setColumnTypes(Map.of("id", columnType(Types.BIGINT, "BIGINT")));
+        dto.setFilters(List.of(filter("id", "EQ", "not-a-long", null, null, "AND")));
+
+        BusinessException error = assertThrows(BusinessException.class,
+                () -> compiler.compile(dto, "PostgreSQL", false));
+
+        assertTrue(error.getMessage().contains("id"));
+        assertTrue(error.getMessage().contains("BIGINT"));
+    }
+
+    @Test
     void validatesOperatorsAndRequiredValues() {
         ResultQueryDTO emptyIn = query("SELECT id FROM t", "id");
         emptyIn.setFilters(List.of(filter("id", "IN", null, null, List.of(), "AND")));
@@ -137,7 +189,7 @@ class ResultQueryCompilerTest {
         assertFalse(result.supported());
         assertTrue(result.reason().contains(reasonFragment), result.reason());
         assertNull(result.previewSql());
-        assertTrue(result.parameters().isEmpty());
+        assertTrue(result.parameters().stream().map(ResultQueryCompiler.BoundParameter::value).toList().isEmpty());
     }
 
     private static ResultQueryDTO query(String sql, String... columns) {
@@ -148,6 +200,13 @@ class ResultQueryCompilerTest {
         dto.setFilters(new ArrayList<>());
         dto.setSorts(new ArrayList<>());
         return dto;
+    }
+
+    private static ColumnTypeDTO columnType(int jdbcType, String typeName) {
+        ColumnTypeDTO type = new ColumnTypeDTO();
+        type.setJdbcType(jdbcType);
+        type.setTypeName(typeName);
+        return type;
     }
 
     private static ResultFilterRuleDTO filter(

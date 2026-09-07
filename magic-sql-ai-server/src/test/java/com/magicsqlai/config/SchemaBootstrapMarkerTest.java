@@ -35,8 +35,8 @@ class SchemaBootstrapMarkerTest {
     @Test
     void markerFileNameEncodesVersion() {
         assertThat(SchemaBootstrapMarker.markerFileName(3)).isEqualTo(".schema-init-v3.done");
-        assertThat(SchemaBootstrapMarker.SCHEMA_VERSION).isEqualTo(2);
-        assertThat(SchemaBootstrapMarker.markerFileName()).isEqualTo(".schema-init-v2.done");
+        assertThat(SchemaBootstrapMarker.SCHEMA_VERSION).isEqualTo(3);
+        assertThat(SchemaBootstrapMarker.markerFileName()).isEqualTo(".schema-init-v3.done");
     }
 
     @Test

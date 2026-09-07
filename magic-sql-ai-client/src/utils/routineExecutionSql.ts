@@ -138,13 +138,13 @@ export function routineExecutionWarnings(parameters: RoutineParameterValue[], db
   const outputNames = parameters
     .filter(p => {
       const m = normalizeRoutineMode(p.mode)
-      return m === 'OUT' || m === 'INOUT'
+      return m === 'OUT' || m === 'INOUT' || m === 'TABLE'
     })
     .map(p => p.name)
   if (outputNames.length) {
     warnings.push(isSqlServerDialect(dbType)
       ? `以下 OUTPUT 参数当前不自动回收，请手工补 OUTPUT 变量：${outputNames.join('、')}`
-      : `以下 OUT / IN OUT 参数当前不自动回收，请手工补声明与输出：${outputNames.join('、')}`)
+      : `以下 OUT / IN OUT / TABLE 参数当前不自动回收，请手工补声明与输出：${outputNames.join('、')}`)
   }
   if (modes.has('UNKNOWN')) {
     warnings.push('存在方向未知的参数，已按输入参数处理，执行前请检查生成 SQL')

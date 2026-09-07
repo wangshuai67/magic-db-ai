@@ -1,21 +1,88 @@
 import { expect, test, type Page, type APIRequestContext } from '../fixtures/authenticated.fixture'
-import { getDatabaseByType } from '../config/databases'
 import {
-  apiCreateDataSource,
-  apiDeleteDataSource,
+  apiEvictMetadataCache,
   apiExecuteSql,
   apiGetDatabases,
   apiGetDataSourceList,
+  apiGetGlobalSettings,
   apiGetSqlSafety,
   apiGetTables,
+  apiSetGlobalSettings,
   apiUpdateSqlSafety,
+  type SqlResult,
 } from '../helpers/api-helpers'
 
+const TARGET_DATABASE = 'testdata'
+const RUN_ID = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`
+const OBJECT_PREFIX = `mdb_e2e_${RUN_ID}`
 const API_BASE_URL = process.env.TEST_BASE_URL || 'http://localhost:18080'
+
+type JsonSetting = Record<string, unknown>
+
+type TestKeyBinding = {
+  ctrlKey?: boolean
+  shiftKey?: boolean
+  altKey?: boolean
+  key: string
+}
+
+function parseJsonSetting(data: unknown, key: string): JsonSetting {
+  if (typeof data !== 'string') throw new Error(`${key} settings payload must be a JSON string`)
+  const parsed = JSON.parse(data || '{}')
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error(`${key} settings payload must decode to an object`)
+  }
+  return parsed as JsonSetting
+}
+
+async function apiGetJsonSetting(request: APIRequestContext, key: string): Promise<JsonSetting> {
+  const response = await request.get(`${API_BASE_URL}/api/settings?key=${encodeURIComponent(key)}`)
+  expect(response.ok(), `GET ${key} settings HTTP status`).toBe(true)
+  const envelope = await response.json() as { code?: number; data?: unknown }
+  expect(envelope.code, `GET ${key} settings business code`).toBe(200)
+  return parseJsonSetting(envelope.data, key)
+}
+
+async function apiSetJsonSetting(request: APIRequestContext, key: string, value: JsonSetting): Promise<void> {
+  const response = await request.put(`${API_BASE_URL}/api/settings?key=${encodeURIComponent(key)}`, {
+    data: JSON.stringify(value),
+    headers: { 'Content-Type': 'application/json' },
+  })
+  expect(response.ok(), `PUT ${key} settings HTTP status`).toBe(true)
+  const envelope = await response.json() as { code?: number }
+  expect(envelope.code, `PUT ${key} settings business code`).toBe(200)
+}
+
+function isSameKeyBinding(value: unknown, expected: TestKeyBinding): boolean {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const binding = value as Record<string, unknown>
+  return Boolean(binding.ctrlKey) === Boolean(expected.ctrlKey)
+    && Boolean(binding.shiftKey) === Boolean(expected.shiftKey)
+    && Boolean(binding.altKey) === Boolean(expected.altKey)
+    && String(binding.key || '').toLowerCase() === expected.key.toLowerCase()
+}
+
+function toPlaywrightShortcut(binding: TestKeyBinding): string {
+  const keys: string[] = []
+  if (binding.ctrlKey) keys.push('Control')
+  if (binding.altKey) keys.push('Alt')
+  if (binding.shiftKey) keys.push('Shift')
+  keys.push(binding.key)
+  return keys.join('+')
+}
+
+async function focusSqlMonaco(page: Page) {
+  const input = page.locator('.sql-monaco-host textarea.inputarea').first()
+  await expect(input).toBeAttached({ timeout: 15000 })
+  await input.focus()
+  await expect(input).toBeFocused()
+}
 
 let LOCAL_CONNECTION_ID = 0
 let LOCAL_CONNECTION_NAME = ''
 let LOCAL_DATABASE = ''
+let configuredResultRowLimit = 0
+let tempTableSequence = 0
 
 async function setEditorSql(page: Page, sql: string) {
   const monacoHost = page.locator('.sql-monaco-host, .monaco-editor, .editor-container').first()
@@ -56,18 +123,20 @@ async function openLocalWorkbench(page: Page) {
   await expect(page.locator('.sql-db-select')).toContainText(LOCAL_DATABASE, { timeout: 10000 })
 }
 
-async function runCurrentSql(page: Page, sql: string) {
+async function runCurrentSql(page: Page, sql: string, expectedLimit = configuredResultRowLimit) {
   await setEditorSql(page, sql)
   const [response] = await Promise.all([
-    page.waitForResponse((res) => res.url().includes('/api/sql/execute') && res.request().method() === 'POST', { timeout: 30000 }),
+    page.waitForResponse((res) => res.url().includes('/api/sql/execute/select') && res.request().method() === 'POST', { timeout: 30000 }),
     page.locator('.sql-action-btn.sql-ico-run').first().click(),
   ])
   expect(response.status()).toBe(200)
   const payload = JSON.parse(response.request().postData() || '{}')
   expect(payload.dataSourceId).toBe(LOCAL_CONNECTION_ID)
   expect(payload.databaseName).toBe(LOCAL_DATABASE)
+  expect(payload.offset).toBe(0)
+  expect(payload.limit).toBe(expectedLimit)
   const json = await response.json()
-  expect(json.success).toBe(true)
+  expect(json.code).toBe(200)
   expect(json.data?.success).toBe(true)
   return json.data
 }
@@ -129,169 +198,255 @@ async function waitForConfirmAndHandle(page: Page, confirm = true, timeout = 500
 
 async function runSqlWithOptionalDangerConfirm(page: Page, sql: string, confirm = true) {
   await setEditorSql(page, sql)
-  const responsePromise = page.waitForResponse((res) => res.url().includes('/api/sql/execute') && res.request().method() === 'POST', { timeout: 30000 })
+  const responsePromise = confirm
+    ? page.waitForResponse((res) => res.url().includes('/api/sql/execute') && res.request().method() === 'POST', { timeout: 30000 })
+    : undefined
   await page.locator('.sql-action-btn.sql-ico-run').first().click()
   const shown = await waitForConfirmAndHandle(page, confirm, 5000)
-  if (confirm) {
-    const response = await responsePromise
-    expect(response.status()).toBe(200)
-    return response.json()
+  if (!responsePromise) return { shown }
+
+  const response = await responsePromise
+  expect(response.status()).toBe(200)
+  return response.json()
+}
+
+interface CleanupAction {
+  label: string
+  run: () => Promise<void>
+}
+
+async function executeSqlOrThrow(request: APIRequestContext, sql: string, operation: string): Promise<SqlResult> {
+  const result = await apiExecuteSql(request, {
+    dataSourceId: LOCAL_CONNECTION_ID,
+    databaseName: LOCAL_DATABASE,
+    sql,
+  })
+  if (!result.success) throw new Error(`${operation} returned success=false: ${result.message || 'no message'}`)
+  return result
+}
+
+function assertOwnedTableName(tableName: string) {
+  if (!tableName.startsWith(`${OBJECT_PREFIX}_`) || !/^mdb_e2e_[a-z0-9_]+$/.test(tableName)) {
+    throw new Error(`Refusing to touch non-owned table: ${tableName}`)
   }
-  responsePromise.catch(() => {})
-  return { shown }
+}
+
+async function assertTableState(request: APIRequestContext, tableName: string, expected: 'present' | 'absent') {
+  assertOwnedTableName(tableName)
+  const catalog = await executeSqlOrThrow(
+    request,
+    `SELECT COUNT(*) AS table_count
+       FROM information_schema.tables
+      WHERE table_schema = '${TARGET_DATABASE}'
+        AND table_name = '${tableName}'`,
+    `inspect information_schema for ${tableName}`,
+  )
+  const catalogCount = Number(Object.values(catalog.data[0] || {})[0] || 0)
+  expect(catalogCount, `${tableName} information_schema state`).toBe(expected === 'present' ? 1 : 0)
+
+  await apiEvictMetadataCache(request, LOCAL_CONNECTION_ID)
+  const tables = await apiGetTables(request, LOCAL_CONNECTION_ID, LOCAL_DATABASE)
+  expect(tables.includes(tableName), `${tableName} metadata state`).toBe(expected === 'present')
+}
+
+async function assertNoOwnedResidue(request: APIRequestContext) {
+  const catalog = await executeSqlOrThrow(
+    request,
+    `SELECT table_name
+       FROM information_schema.tables
+      WHERE table_schema = '${TARGET_DATABASE}'
+        AND LEFT(table_name, ${OBJECT_PREFIX.length}) = '${OBJECT_PREFIX}'`,
+    `inspect run-scoped residue for ${OBJECT_PREFIX}`,
+  )
+  expect(catalog.data, `information_schema residue for ${OBJECT_PREFIX}`).toEqual([])
+
+  await apiEvictMetadataCache(request, LOCAL_CONNECTION_ID)
+  const tables = await apiGetTables(request, LOCAL_CONNECTION_ID, LOCAL_DATABASE)
+  expect(tables.filter((tableName) => tableName.startsWith(OBJECT_PREFIX)), `metadata residue for ${OBJECT_PREFIX}`).toEqual([])
+}
+
+async function dropOwnedTable(request: APIRequestContext, tableName: string) {
+  assertOwnedTableName(tableName)
+  await executeSqlOrThrow(request, `DROP TABLE IF EXISTS \`${tableName}\``, `drop ${tableName}`)
+  await assertTableState(request, tableName, 'absent')
+}
+
+async function runCleanupStack(actions: CleanupAction[], scope: string) {
+  const errors: unknown[] = []
+  while (actions.length > 0) {
+    const action = actions.pop()!
+    try {
+      await action.run()
+    } catch (error) {
+      errors.push(new Error(`${action.label}: ${error instanceof Error ? error.message : String(error)}`, { cause: error }))
+    }
+  }
+  if (errors.length > 0) throw new AggregateError(errors, `${scope} cleanup failed`)
 }
 
 async function createTempTable(request: APIRequestContext) {
-  const rand = Math.random().toString(36).slice(2, 8)
-  const tableName = `e2e_local_${Date.now()}_${rand}`
+  const tableName = `${OBJECT_PREFIX}_temp_${++tempTableSequence}`
+  const setupCleanup: CleanupAction[] = []
+  let setupComplete = false
+  let setupError: unknown
 
-  const createResult = await apiExecuteSql(request, {
-    dataSourceId: LOCAL_CONNECTION_ID,
-    databaseName: LOCAL_DATABASE,
-    sql: `CREATE TABLE \`${tableName}\` (
+  try {
+    await executeSqlOrThrow(request, `CREATE TABLE \`${tableName}\` (
       id INT PRIMARY KEY AUTO_INCREMENT,
       name VARCHAR(50),
       age INT
-    )`,
-  })
-  expect(createResult.success).toBe(true)
+    )`, `create ${tableName}`)
+    setupCleanup.push({ label: `drop ${tableName}`, run: () => dropOwnedTable(request, tableName) })
 
-  const insertResult = await apiExecuteSql(request, {
-    dataSourceId: LOCAL_CONNECTION_ID,
-    databaseName: LOCAL_DATABASE,
-    sql: `INSERT INTO \`${tableName}\` (name, age) VALUES ('init', 20)`,
-  })
-  expect(insertResult.success).toBe(true)
-
-  const drop = async () => {
-    await apiExecuteSql(request, {
-      dataSourceId: LOCAL_CONNECTION_ID,
-      databaseName: LOCAL_DATABASE,
-      sql: `DROP TABLE IF EXISTS \`${tableName}\``,
-    })
+    await executeSqlOrThrow(
+      request,
+      `INSERT INTO \`${tableName}\` (name, age) VALUES ('init', 20)`,
+      `seed ${tableName}`,
+    )
+    await assertTableState(request, tableName, 'present')
+    setupComplete = true
+    return { tableName, drop: () => dropOwnedTable(request, tableName) }
+  } catch (error) {
+    setupError = error
+    throw error
+  } finally {
+    if (!setupComplete && setupCleanup.length > 0) {
+      try {
+        await runCleanupStack(setupCleanup, `setup ${tableName}`)
+      } catch (cleanupError) {
+        throw new AggregateError([setupError, cleanupError], `Setup and cleanup both failed for ${tableName}`)
+      }
+    }
   }
-
-  return { tableName, drop }
 }
 
 let sharedFixtureTableName = ''
 
 async function createSharedFixtureTable(request: APIRequestContext) {
-  const rand = Math.random().toString(36).slice(2, 8)
-  const tableName = `e2e_local_fixture_${Date.now()}_${rand}`
-  const createResult = await apiExecuteSql(request, {
-    dataSourceId: LOCAL_CONNECTION_ID,
-    databaseName: LOCAL_DATABASE,
-    sql: `CREATE TABLE \`${tableName}\` (
+  const tableName = `${OBJECT_PREFIX}_fixture`
+  const setupCleanup: CleanupAction[] = []
+  let setupComplete = false
+  let setupError: unknown
+
+  try {
+    await executeSqlOrThrow(request, `CREATE TABLE \`${tableName}\` (
       id INT PRIMARY KEY AUTO_INCREMENT,
       username VARCHAR(64) NOT NULL,
       email VARCHAR(128) NOT NULL,
       status VARCHAR(20) NOT NULL
-    )`,
-  })
-  expect(createResult.success).toBe(true)
+    )`, `create ${tableName}`)
+    setupCleanup.push({ label: `drop ${tableName}`, run: () => dropOwnedTable(request, tableName) })
 
-  const values = Array.from({ length: 25 }, (_, index) => {
-    const number = index + 1
-    const username = index === 0 ? 'zhangsan' : `fixture_user_${String(number).padStart(2, '0')}`
-    return `('${username}', '${username}@example.test', '${index % 2 === 0 ? 'active' : 'inactive'}')`
-  }).join(', ')
-  const insertResult = await apiExecuteSql(request, {
-    dataSourceId: LOCAL_CONNECTION_ID,
-    databaseName: LOCAL_DATABASE,
-    sql: `INSERT INTO \`${tableName}\` (username, email, status) VALUES ${values}`,
-  })
-  expect(insertResult.success).toBe(true)
-  return tableName
+    const values = Array.from({ length: 125 }, (_, index) => {
+      const number = index + 1
+      const username = index === 0 ? 'zhangsan' : `fixture_user_${String(number).padStart(3, '0')}`
+      return `('${username}', '${username}@example.test', '${index % 2 === 0 ? 'active' : 'inactive'}')`
+    }).join(', ')
+    await executeSqlOrThrow(
+      request,
+      `INSERT INTO \`${tableName}\` (username, email, status) VALUES ${values}`,
+      `seed ${tableName}`,
+    )
+    await assertTableState(request, tableName, 'present')
+    setupComplete = true
+    return tableName
+  } catch (error) {
+    setupError = error
+    throw error
+  } finally {
+    if (!setupComplete && setupCleanup.length > 0) {
+      try {
+        await runCleanupStack(setupCleanup, `setup ${tableName}`)
+      } catch (cleanupError) {
+        throw new AggregateError([setupError, cleanupError], `Setup and cleanup both failed for ${tableName}`)
+      }
+    }
+  }
 }
 
 async function dropSharedFixtureTable(request: APIRequestContext) {
   if (!sharedFixtureTableName) return
-  await apiExecuteSql(request, {
-    dataSourceId: LOCAL_CONNECTION_ID,
-    databaseName: LOCAL_DATABASE,
-    sql: `DROP TABLE IF EXISTS \`${sharedFixtureTableName}\``,
-  })
+  const tableName = sharedFixtureTableName
+  await dropOwnedTable(request, tableName)
   sharedFixtureTableName = ''
 }
 
 test.describe('工作台 - 真实 MySQL 主流程', () => {
   let originalSqlSafety: { guardEnabled: boolean; readOnlyDefault: boolean } | undefined
+  let suiteRequest: APIRequestContext
+  const suiteCleanupActions: CleanupAction[] = []
+
+  test.beforeEach(async ({ errorMonitor }) => {
+    errorMonitor.allowRequestFailure(/\/api\/ai\/inline-complete(?:\?|$)/, /ERR_ABORTED|aborted/i)
+  })
 
   test.beforeAll(async ({ request }) => {
-    originalSqlSafety = await apiGetSqlSafety(request)
-    await apiUpdateSqlSafety(request, { guardEnabled: false, readOnlyDefault: false })
+    suiteRequest = request
+    let setupError: unknown
+    try {
+      const dataSources = await apiGetDataSourceList(request)
+      const dataSource = dataSources.find((item) => item.id === 1)
+      if (!dataSource) throw new Error('缺少固定 MySQL E2E 数据源 datasource 1')
+      expect(dataSource).toMatchObject({
+        id: 1,
+        dbType: 'MYSQL',
+        databaseName: TARGET_DATABASE,
+      })
+      LOCAL_CONNECTION_ID = dataSource.id!
+      LOCAL_CONNECTION_NAME = dataSource.name
+      LOCAL_DATABASE = dataSource.databaseName
+      expect(LOCAL_CONNECTION_ID).toBe(1)
 
-    const db = getDatabaseByType('MySQL')
-    if (!db) throw new Error('缺少可用的 MySQL E2E 数据库配置')
+      const globalSettings = await apiGetGlobalSettings(request)
+      configuredResultRowLimit = Number(globalSettings.resultRowLimit)
+      expect(
+        Number.isInteger(configuredResultRowLimit) && configuredResultRowLimit > 0,
+        'global resultRowLimit must be a positive integer',
+      ).toBe(true)
 
-    LOCAL_CONNECTION_NAME = `[E2E-WB-MYSQL-${Date.now()}]`
-    LOCAL_DATABASE = db.databaseName
-    LOCAL_CONNECTION_ID = await apiCreateDataSource(request, {
-      name: LOCAL_CONNECTION_NAME,
-      dbType: db.dbType,
-      host: db.host,
-      port: db.port,
-      databaseName: db.databaseName,
-      username: db.username,
-      password: db.password,
-      url: db.url,
-      driverClass: db.driverClass,
-      properties: db.properties,
-    })
+      originalSqlSafety = await apiGetSqlSafety(request)
+      await apiUpdateSqlSafety(request, { guardEnabled: false, readOnlyDefault: false })
+      suiteCleanupActions.push({
+        label: 'restore SQL safety settings',
+        run: async () => {
+          if (originalSqlSafety) await apiUpdateSqlSafety(suiteRequest, originalSqlSafety)
+          originalSqlSafety = undefined
+        },
+      })
+      suiteCleanupActions.push({
+        label: `verify zero run-scoped residue for ${OBJECT_PREFIX}`,
+        run: () => assertNoOwnedResidue(suiteRequest),
+      })
 
-    const dataSources = await apiGetDataSourceList(request)
-    expect(dataSources.some((item) => item.id === LOCAL_CONNECTION_ID && item.name === LOCAL_CONNECTION_NAME)).toBe(true)
+      const databases = await apiGetDatabases(request, LOCAL_CONNECTION_ID)
+      expect(databases).toContain(LOCAL_DATABASE)
 
-    const databases = await apiGetDatabases(request, LOCAL_CONNECTION_ID)
-    expect(databases).toContain(LOCAL_DATABASE)
+      sharedFixtureTableName = await createSharedFixtureTable(request)
+      suiteCleanupActions.push({
+        label: `drop ${sharedFixtureTableName}`,
+        run: () => dropSharedFixtureTable(suiteRequest),
+      })
 
-    // Remove leftovers from failed retries so the suite remains isolated and repeatable.
-    const oldTempTables = await apiExecuteSql(request, {
-      dataSourceId: LOCAL_CONNECTION_ID,
-      databaseName: LOCAL_DATABASE,
-      sql: `SELECT table_name AS t FROM information_schema.tables WHERE table_schema='${LOCAL_DATABASE.replace(/'/g, "''")}' AND table_name LIKE 'e2e_local_%'`,
-    })
-    for (const row of oldTempTables.data || []) {
-      const tableName = String(row.t || row.table_name || '')
-      if (tableName) {
-        await apiExecuteSql(request, {
-          dataSourceId: LOCAL_CONNECTION_ID,
-          databaseName: LOCAL_DATABASE,
-          sql: `DROP TABLE IF EXISTS \`${tableName}\``,
-        })
+      const probe = await executeSqlOrThrow(
+        request,
+        `SELECT COUNT(*) AS total_count FROM \`${sharedFixtureTableName}\``,
+        `probe ${sharedFixtureTableName}`,
+      )
+      expect(Number(probe.data?.[0]?.total_count || 0)).toBe(125)
+    } catch (error) {
+      setupError = error
+      try {
+        await runCleanupStack(suiteCleanupActions, 'MySQL workbench suite setup')
+      } catch (cleanupError) {
+        throw new AggregateError([setupError, cleanupError], 'MySQL workbench setup and cleanup both failed')
       }
+      throw error
     }
-
-    sharedFixtureTableName = await createSharedFixtureTable(request)
-    // SQL DDL and metadata listing use separate cache paths; emulate a real object-tree refresh
-    // before asserting that the newly-created fixture is discoverable through metadata.
-    const evictResponse = await request.post(
-      `${API_BASE_URL}/api/metadata/cache/evict?dataSourceId=${LOCAL_CONNECTION_ID}`
-    )
-    expect(evictResponse.ok()).toBe(true)
-    const tables = await apiGetTables(request, LOCAL_CONNECTION_ID, LOCAL_DATABASE)
-    expect(tables).toContain(sharedFixtureTableName)
-
-    const probe = await apiExecuteSql(request, {
-      dataSourceId: LOCAL_CONNECTION_ID,
-      databaseName: LOCAL_DATABASE,
-      sql: `SELECT COUNT(*) AS total_count FROM \`${sharedFixtureTableName}\``,
-    })
-    expect(probe.success).toBe(true)
-    expect(Number(probe.data?.[0]?.total_count || 0)).toBe(25)
   })
 
   test.afterAll(async ({ request }) => {
-    try {
-      await dropSharedFixtureTable(request)
-    } finally {
-      try {
-        if (LOCAL_CONNECTION_ID) await apiDeleteDataSource(request, LOCAL_CONNECTION_ID)
-      } finally {
-        if (originalSqlSafety) await apiUpdateSqlSafety(request, originalSqlSafety)
-      }
-    }
+    suiteRequest = request
+    await runCleanupStack(suiteCleanupActions, 'MySQL workbench suite')
   })
 
   test('固定连接和数据库上下文可执行 SQL', async ({ page }) => {
@@ -302,7 +457,7 @@ test.describe('工作台 - 真实 MySQL 主流程', () => {
     expect(result.columns).toContain('db_name')
     expect(result.columns).toContain('total_count')
     expect(result.data[0].db_name).toBe(LOCAL_DATABASE)
-    expect(Number(result.data[0].total_count)).toBeGreaterThan(0)
+    expect(Number(result.data[0].total_count)).toBe(125)
     await expectResultGridReady(page)
     await expect(page.getByRole('gridcell', { name: LOCAL_DATABASE }).first()).toBeVisible({ timeout: 15000 })
   })
@@ -323,39 +478,153 @@ test.describe('工作台 - 真实 MySQL 主流程', () => {
     await expect(page.locator('.ai-prompt-bar')).toBeHidden({ timeout: 10000 })
   })
 
-  test('查询结果、视图切换、分页和导出菜单可用', async ({ page }) => {
-    await openLocalWorkbench(page)
+  test('查询结果、视图切换、分页和导出菜单可用', async ({ page, request }) => {
+    const originalGlobalSettings = { ...await apiGetGlobalSettings(request) }
+    const cleanupActions: CleanupAction[] = [{
+      label: 'restore global settings after pagination test',
+      run: async () => {
+        await apiSetGlobalSettings(request, originalGlobalSettings)
+        expect(await apiGetGlobalSettings(request)).toEqual(originalGlobalSettings)
+      },
+    }]
 
-    const result = await runCurrentSql(page, `SELECT id, username, email, status FROM \`${sharedFixtureTableName}\` ORDER BY id LIMIT 50`)
-    expect(result.rowCount).toBeGreaterThan(0)
+    try {
+      await apiSetGlobalSettings(request, {
+        ...originalGlobalSettings,
+        resultRowLimit: 100,
+        autoCalculateTotalRows: true,
+      })
+      const appliedSettings = await apiGetGlobalSettings(request)
+      expect(appliedSettings.resultRowLimit).toBe(100)
+      expect(appliedSettings.autoCalculateTotalRows).toBe(true)
 
-    await expectResultGridReady(page)
-    await expect(page.getByRole('columnheader', { name: 'username' })).toBeVisible({ timeout: 15000 })
-    await expect(page.getByRole('gridcell', { name: 'zhangsan' }).first()).toBeVisible({ timeout: 15000 })
-    await expect(page.locator('.result-data-toolbar')).toBeVisible()
-    await expect(page.locator('.result-data-pager .el-pagination')).toBeVisible()
+      await page.addInitScript(({ resultRowLimit, autoCalculateTotalRows }) => {
+        localStorage.setItem('ui.resultRowLimit', String(resultRowLimit))
+        localStorage.setItem('ui.autoCalculateTotalRows', String(autoCalculateTotalRows))
+      }, { resultRowLimit: 100, autoCalculateTotalRows: true })
+      const settingsLoadPromise = page.waitForResponse((res) => {
+        const url = new URL(res.url())
+        return res.request().method() === 'GET'
+          && url.pathname === '/api/settings'
+          && url.searchParams.get('key') === 'global'
+      }, { timeout: 30000 })
 
-    const viewSwitcher = page.locator('.result-data-toolbar .view-switcher-btn').first()
-    const viewModes = [
-      { label: '表格视图', mode: 'grid', selector: '.workbench-table' },
-      { label: '树形视图', mode: 'tree', selector: '.result-tree-view' },
-      { label: 'JSON 视图', mode: 'json', selector: '.result-json-view' },
-      { label: '表单视图', mode: 'form', selector: '.result-form-view' },
-    ]
-    await expect(viewSwitcher).toBeVisible()
-    for (const view of viewModes) {
-      await viewSwitcher.click()
-      const option = page.locator('.el-dropdown-menu:visible .el-dropdown-menu__item').filter({ hasText: view.label }).first()
-      await expect(option).toBeVisible({ timeout: 10000 })
-      await option.click()
-      await expect(viewSwitcher).toHaveClass(new RegExp(`view-${view.mode}`))
-      await expect(page.locator(view.selector).first()).toBeVisible({ timeout: 10000 })
+      await openLocalWorkbench(page)
+
+      const settingsResponse = await settingsLoadPromise
+      expect(settingsResponse.status()).toBe(200)
+      const settingsEnvelope = await settingsResponse.json() as { code?: number; data?: unknown }
+      expect(settingsEnvelope.code).toBe(200)
+      const loadedSettings = parseJsonSetting(settingsEnvelope.data, 'global page load')
+      expect(loadedSettings.resultRowLimit).toBe(100)
+      expect(loadedSettings.autoCalculateTotalRows).toBe(true)
+
+      const paginationSql = `SELECT id, username, email, status FROM \`${sharedFixtureTableName}\` ORDER BY id`
+      const countResponsePromise = page.waitForResponse((res) => {
+        if (res.request().method() !== 'POST' || new URL(res.url()).pathname !== '/api/sql/count') return false
+        try {
+          const payload = JSON.parse(res.request().postData() || '{}')
+          return payload.sql === paginationSql
+        } catch {
+          return false
+        }
+      }, { timeout: 30000 })
+      const result = await runCurrentSql(page, paginationSql, 100)
+      expect(result.rowCount).toBe(100)
+      expect(result.totalRows).toBeNull()
+      expect(result.totalState).toBe('unknown')
+      expect(result.data).toHaveLength(100)
+
+      const countResponse = await countResponsePromise
+      expect(countResponse.status()).toBe(200)
+      const countPayload = JSON.parse(countResponse.request().postData() || '{}')
+      expect(countPayload).toMatchObject({
+        dataSourceId: LOCAL_CONNECTION_ID,
+        databaseName: LOCAL_DATABASE,
+        sql: paginationSql,
+      })
+      expect(countPayload).not.toHaveProperty('offset')
+      expect(countPayload).not.toHaveProperty('limit')
+      expect(typeof countPayload.executionId).toBe('string')
+      const countJson = await countResponse.json()
+      expect(countJson.code).toBe(200)
+      expect(countJson.data).toMatchObject({
+        success: true,
+        totalRows: 125,
+        totalState: 'exact',
+        status: 'success',
+      })
+
+      await expectResultGridReady(page)
+      await expect(page.getByRole('columnheader', { name: 'username' })).toBeVisible({ timeout: 15000 })
+      await expect(page.getByRole('gridcell', { name: 'zhangsan' }).first()).toBeVisible({ timeout: 15000 })
+      await expect(page.locator('.result-data-toolbar')).toBeVisible()
+      await expect(page.locator('.result-data-pager .el-pagination')).toBeVisible()
+      await expect(page.locator('.result-pager-total')).toContainText('125')
+
+      const secondPageButton = page.locator('.result-data-pager .el-pager li.number').filter({ hasText: /^2$/ })
+      await expect(secondPageButton).toHaveCount(1)
+      const [secondPageResponse] = await Promise.all([
+        page.waitForResponse((res) => {
+          if (res.request().method() !== 'POST' || new URL(res.url()).pathname !== '/api/sql/execute/select') return false
+          try {
+            const payload = JSON.parse(res.request().postData() || '{}')
+            return payload.sql === paginationSql && payload.offset === 100
+          } catch {
+            return false
+          }
+        }, { timeout: 30000 }),
+        secondPageButton.click(),
+      ])
+      expect(secondPageResponse.status()).toBe(200)
+      const secondPagePayload = JSON.parse(secondPageResponse.request().postData() || '{}')
+      expect(secondPagePayload).toMatchObject({
+        dataSourceId: LOCAL_CONNECTION_ID,
+        databaseName: LOCAL_DATABASE,
+        offset: 100,
+        limit: 100,
+      })
+      const secondPageJson = await secondPageResponse.json()
+      expect(secondPageJson.code).toBe(200)
+      expect(secondPageJson.data?.success).toBe(true)
+      expect(secondPageJson.data?.totalRows).toBe(125)
+      expect(secondPageJson.data?.data).toHaveLength(25)
+      const gridViewport = page.locator('.workbench-table .ag-body-viewport').first()
+      await expect(gridViewport).toBeVisible({ timeout: 15000 })
+      await gridViewport.evaluate((element) => {
+        element.scrollTop = element.scrollHeight
+      })
+      const lastPageUsernameCell = page.locator('.workbench-table .ag-row[row-index="24"] .ag-cell[col-id="username"]')
+      await expect(lastPageUsernameCell).toBeVisible({ timeout: 15000 })
+      await expect(lastPageUsernameCell).toHaveText('fixture_user_125')
+      await expect(page.getByRole('gridcell', { name: 'fixture_user_125', exact: true }).first()).toBeVisible()
+
+      const viewSwitcher = page.locator('.result-data-toolbar .view-switcher-btn').first()
+      const viewModes = [
+        { label: '表格视图', mode: 'grid', selector: '.workbench-table' },
+        { label: '树形视图', mode: 'tree', selector: '.result-tree-view' },
+        { label: 'JSON 视图', mode: 'json', selector: '.result-json-view' },
+        { label: '表单视图', mode: 'form', selector: '.result-form-view' },
+      ]
+      await expect(viewSwitcher).toBeVisible()
+      for (const view of viewModes) {
+        await viewSwitcher.click()
+        const option = page.locator('.el-dropdown-menu:visible .el-dropdown-menu__item').filter({ hasText: view.label }).first()
+        await expect(option).toBeVisible({ timeout: 10000 })
+        await option.click()
+        await expect(viewSwitcher).toHaveClass(new RegExp(`view-${view.mode}`))
+        await expect(page.locator(view.selector).first()).toBeVisible({ timeout: 10000 })
+      }
+
+      const exportButton = page.locator('.result-data-toolbar').getByRole('button', { name: '导出', exact: true })
+      await expect(exportButton).toBeVisible({ timeout: 10000 })
+      await exportButton.click()
+      await expect(page.locator('.el-dropdown-menu:visible .el-dropdown-menu__item').first()).toBeVisible({ timeout: 10000 })
+      expect(await page.locator('.el-dropdown-menu:visible .el-dropdown-menu__item').count()).toBeGreaterThan(3)
+      await page.keyboard.press('Escape')
+    } finally {
+      await runCleanupStack(cleanupActions, 'pagination test')
     }
-
-    await page.locator('.result-data-toolbar .el-dropdown .wb-mini-btn.c-green').first().click()
-    await expect(page.locator('.el-dropdown-menu:visible .el-dropdown-menu__item').first()).toBeVisible({ timeout: 10000 })
-    expect(await page.locator('.el-dropdown-menu:visible .el-dropdown-menu__item').count()).toBeGreaterThan(3)
-    await page.keyboard.press('Escape')
   })
 
   test('数据编辑入口和结果 AI 问数抽屉可打开', async ({ page }) => {
@@ -377,34 +646,132 @@ test.describe('工作台 - 真实 MySQL 主流程', () => {
     await expect(page.locator('.result-ai-drawer')).toBeHidden({ timeout: 10000 })
   })
 
-  test('对象树、快捷键、批量结果和执行历史入口可用', async ({ page }) => {
+  test('对象树、快捷键、批量结果和执行历史入口可用', async ({ page, request }) => {
+    const originalShortcuts = await apiGetJsonSetting(request, 'shortcuts')
+    const runCurrentBinding: TestKeyBinding = {
+      ctrlKey: true,
+      altKey: true,
+      shiftKey: true,
+      key: 'Enter',
+    }
+    const appliedShortcuts = { ...originalShortcuts }
+    for (const [id, binding] of Object.entries(appliedShortcuts)) {
+      if (id !== 'sql.runCurrent' && isSameKeyBinding(binding, runCurrentBinding)) {
+        delete appliedShortcuts[id]
+      }
+    }
+    appliedShortcuts['sql.runCurrent'] = runCurrentBinding
+    const cleanupActions: CleanupAction[] = [{
+      label: 'restore shortcut settings after shortcut test',
+      run: async () => {
+        await apiSetJsonSetting(request, 'shortcuts', originalShortcuts)
+        expect(await apiGetJsonSetting(request, 'shortcuts')).toEqual(originalShortcuts)
+      },
+    }]
+
+    try {
+      await apiSetJsonSetting(request, 'shortcuts', appliedShortcuts)
+      expect(await apiGetJsonSetting(request, 'shortcuts')).toEqual(appliedShortcuts)
+      await page.addInitScript((shortcuts) => {
+        localStorage.setItem('shortcuts.overrides', JSON.stringify(shortcuts))
+      }, appliedShortcuts)
+      const settingsLoadPromise = page.waitForResponse((res) => {
+        const url = new URL(res.url())
+        return res.request().method() === 'GET'
+          && url.pathname === '/api/settings'
+          && url.searchParams.get('key') === 'shortcuts'
+      }, { timeout: 30000 })
+
+      await openLocalWorkbench(page)
+
+      const settingsResponse = await settingsLoadPromise
+      expect(settingsResponse.status()).toBe(200)
+      const settingsEnvelope = await settingsResponse.json() as { code?: number; data?: unknown }
+      expect(settingsEnvelope.code).toBe(200)
+      expect(parseJsonSetting(settingsEnvelope.data, 'shortcuts page load')).toEqual(appliedShortcuts)
+
+      await expect(page.locator('.left-panel')).toBeVisible()
+      const connectionNode = page.locator('.left-panel .el-tree-node').filter({ hasText: LOCAL_CONNECTION_NAME }).first()
+      await expect(connectionNode).toBeVisible({ timeout: 15000 })
+      await connectionNode.locator('> .el-tree-node__content').click({ button: 'right' })
+      await expect(page.locator('.wb-context-menu:visible').first()).toBeVisible({ timeout: 10000 })
+      await page.keyboard.press('Escape')
+
+      const historyMarker = `${OBJECT_PREFIX}_history`
+      const shortcutSql = `SELECT '${historyMarker}' AS history_marker, id, username FROM \`${sharedFixtureTableName}\` ORDER BY id LIMIT 3`
+      await setEditorSql(page, shortcutSql)
+      await focusSqlMonaco(page)
+      const shortcutResponsePromise = page.waitForResponse((res) => {
+        if (res.request().method() !== 'POST' || new URL(res.url()).pathname !== '/api/sql/execute/select') return false
+        try {
+          const payload = JSON.parse(res.request().postData() || '{}')
+          return payload.sql === shortcutSql && payload.sql.includes(historyMarker)
+        } catch {
+          return false
+        }
+      }, { timeout: 30000 })
+      await page.keyboard.press(toPlaywrightShortcut(runCurrentBinding))
+      const shortcutResponse = await shortcutResponsePromise
+      expect(shortcutResponse.status()).toBe(200)
+      const shortcutPayload = JSON.parse(shortcutResponse.request().postData() || '{}')
+      expect(shortcutPayload).toMatchObject({ dataSourceId: LOCAL_CONNECTION_ID, databaseName: LOCAL_DATABASE })
+      expect(shortcutPayload.sql).toBe(shortcutSql)
+      const shortcutResult = await shortcutResponse.json()
+      expect(shortcutResult.code).toBe(200)
+      expect(shortcutResult.data?.success).toBe(true)
+
+      const batch = await runAllSql(page, 'SELECT 1 AS one_value; SELECT 2 AS two_value;')
+      expect(batch.batchItems?.length).toBeGreaterThanOrEqual(2)
+      await expect(page.locator('.result-set-tab').first()).toBeVisible({ timeout: 15000 })
+
+      const [historyResponse] = await Promise.all([
+        page.waitForResponse((res) => res.url().includes('/api/sql/history/search') && res.request().method() === 'GET', { timeout: 30000 }),
+        page.locator('.menu-btn').filter({ hasText: '执行历史' }).click(),
+      ])
+      expect(historyResponse.status()).toBe(200)
+      const historyResult = await historyResponse.json()
+      expect(historyResult.code).toBe(200)
+
+      const historyDialog = page.locator('.sql-history-dialog')
+      await expect(historyDialog).toBeVisible({ timeout: 15000 })
+      const ownedHistoryRow = historyDialog.locator('.el-table__row').filter({ hasText: historyMarker }).first()
+      await expect(ownedHistoryRow).toBeVisible({ timeout: 15000 })
+      await expect(ownedHistoryRow).toContainText(LOCAL_CONNECTION_NAME)
+      await page.locator('.sql-history-actions .dialog-header-btn').last().click()
+      await expect(historyDialog).toBeHidden({ timeout: 10000 })
+    } finally {
+      await runCleanupStack(cleanupActions, 'shortcut test')
+    }
+  })
+
+  test('连接断开后可按需恢复并继续执行 SQL', async ({ page }) => {
     await openLocalWorkbench(page)
 
-    await expect(page.locator('.left-panel')).toBeVisible()
-    const mysqlNode = page.locator('.left-panel .el-tree-node').filter({ hasText: 'MySQL' }).first()
-    await expect(mysqlNode).toBeVisible({ timeout: 15000 })
-    await mysqlNode.click({ button: 'right' })
-    await expect(page.locator('.wb-context-menu:visible, .el-dropdown-menu:visible, .context-menu:visible').first()).toBeVisible({ timeout: 10000 })
-    await page.keyboard.press('Escape')
+    const connectionNode = page.locator('.left-panel .el-tree-node').filter({ hasText: LOCAL_CONNECTION_NAME }).first()
+    await expect(connectionNode).toBeVisible({ timeout: 15000 })
+    const expandIcon = connectionNode.locator('> .el-tree-node__content .el-tree-node__expand-icon').first()
+    const statusDot = connectionNode.locator('> .el-tree-node__content .conn-dot').first()
+    if (!(await expandIcon.getAttribute('class'))?.includes('expanded')) {
+      await expandIcon.click()
+    }
+    await expect(statusDot).toHaveClass(/is-online/, { timeout: 30000 })
 
-    await setEditorSql(page, `SELECT id, username FROM \`${sharedFixtureTableName}\` ORDER BY id LIMIT 3`)
-    const [shortcutResponse] = await Promise.all([
-      page.waitForResponse((res) => res.url().includes('/api/sql/execute') && res.request().method() === 'POST', { timeout: 30000 }),
-      page.keyboard.press('Control+Enter'),
-    ])
-    expect(shortcutResponse.status()).toBe(200)
-    const shortcutResult = await shortcutResponse.json()
-    expect(shortcutResult.data?.success).toBe(true)
+    await connectionNode.locator('> .el-tree-node__content').click({ button: 'right' })
+    const disconnectItem = page.locator('.wb-context-menu:visible .ctx-item').filter({ hasText: '断开连接' }).first()
+    await expect(disconnectItem).toBeVisible({ timeout: 10000 })
+    await disconnectItem.click()
+    await expect(page.locator('.el-message').filter({ hasText: '已断开连接' })).toBeVisible({ timeout: 10000 })
+    await expect.poll(async () => (await expandIcon.getAttribute('class')) || '').not.toContain('expanded')
+    await expect.poll(async () => (await statusDot.getAttribute('class')) || '').not.toContain('is-online')
 
-    const batch = await runAllSql(page, 'SELECT 1 AS one_value; SELECT 2 AS two_value;')
-    expect(batch.batchItems?.length).toBeGreaterThanOrEqual(2)
-    await expect(page.locator('.result-set-tab').first()).toBeVisible({ timeout: 15000 })
-
-    await page.locator('.menu-btn').filter({ hasText: '执行历史' }).click()
-    await expect(page.locator('.sql-history-dialog')).toBeVisible({ timeout: 15000 })
-    await expect(page.locator('.sql-history-dialog .el-table__row').first()).toBeVisible({ timeout: 15000 })
-    await page.locator('.sql-history-actions .dialog-header-btn').last().click()
-    await expect(page.locator('.sql-history-dialog')).toBeHidden({ timeout: 10000 })
+    await expandIcon.click()
+    await expect(statusDot).toHaveClass(/is-online/, { timeout: 30000 })
+    const recovered = await runCurrentSql(
+      page,
+      `SELECT '${OBJECT_PREFIX}_recovered' AS recovery_marker, COUNT(*) AS total_count FROM \`${sharedFixtureTableName}\``,
+    )
+    expect(recovered.data[0].recovery_marker).toBe(`${OBJECT_PREFIX}_recovered`)
+    expect(Number(recovered.data[0].total_count)).toBe(125)
   })
 
   test('错误 SQL 执行失败并展示 AI 修复入口', async ({ page }) => {
@@ -477,34 +844,54 @@ test.describe('工作台 - 真实 MySQL 主流程', () => {
 
   test('临时表写入操作成功', async ({ page, request }) => {
     const { tableName, drop } = await createTempTable(request)
+    const cleanupActions: CleanupAction[] = [{ label: `drop ${tableName}`, run: drop }]
     try {
       await openLocalWorkbench(page)
 
       const insertJson = await runSqlAndReturnJson(page, `INSERT INTO \`${tableName}\` (name, age) VALUES ('alice', 30)`)
-      expect(insertJson.success).toBe(true)
+      expect(insertJson.code).toBe(200)
       expect(insertJson.data?.success).toBe(true)
 
       const updateJson = await runSqlAndReturnJson(page, `UPDATE \`${tableName}\` SET age=31 WHERE name='alice'`)
-      expect(updateJson.success).toBe(true)
+      expect(updateJson.code).toBe(200)
       expect(updateJson.data?.success).toBe(true)
 
       const deleteJson = await runSqlAndReturnJson(page, `DELETE FROM \`${tableName}\` WHERE name='alice'`)
-      expect(deleteJson.success).toBe(true)
+      expect(deleteJson.code).toBe(200)
       expect(deleteJson.data?.success).toBe(true)
 
       const selectResult = await runCurrentSql(page, `SELECT * FROM \`${tableName}\``)
       expect(selectResult.rowCount).toBe(1)
-      expect(selectResult.data[0].name).toBe('init')
+      expect(selectResult.data).toEqual([expect.objectContaining({ name: 'init', age: 20 })])
     } finally {
-      await drop()
+      await runCleanupStack(cleanupActions, `DML test ${tableName}`)
     }
   })
 
   test('危险 SQL 确认：取消不执行，确认后执行', async ({ page, request }) => {
     const { tableName, drop } = await createTempTable(request)
-    const originalSafety = await apiGetSqlSafety(request)
+    const cleanupActions: CleanupAction[] = [{ label: `drop ${tableName}`, run: drop }]
     try {
-      // 临时关闭后端 SQL 安全守卫，否则 TRUNCATE/DELETE 会被服务端拦截
+      const originalGlobalSettings = { ...await apiGetGlobalSettings(request) }
+      cleanupActions.push({
+        label: 'restore global settings after danger-confirm test',
+        run: async () => {
+          await apiSetGlobalSettings(request, originalGlobalSettings)
+          expect(await apiGetGlobalSettings(request)).toEqual(originalGlobalSettings)
+        },
+      })
+      await apiSetGlobalSettings(request, {
+        ...originalGlobalSettings,
+        dangerousSqlConfirm: 'always',
+      })
+      expect((await apiGetGlobalSettings(request)).dangerousSqlConfirm).toBe('always')
+
+      const originalSafety = await apiGetSqlSafety(request)
+      cleanupActions.push({
+        label: 'restore SQL safety after danger-confirm test',
+        run: () => apiUpdateSqlSafety(request, originalSafety),
+      })
+      // 临时关闭后端 SQL 安全守卫，否则 DELETE 会被服务端拦截。
       await apiUpdateSqlSafety(request, { guardEnabled: false, readOnlyDefault: false })
 
       await openLocalWorkbench(page)
@@ -512,29 +899,28 @@ test.describe('工作台 - 真实 MySQL 主流程', () => {
       const cancelJson = await runSqlWithOptionalDangerConfirm(page, `DELETE FROM \`${tableName}\``, false)
       expect(cancelJson.shown).toBe(true)
 
-      const countAfterCancel = await apiExecuteSql(request, {
-        dataSourceId: LOCAL_CONNECTION_ID,
-        databaseName: LOCAL_DATABASE,
-        sql: `SELECT COUNT(*) AS c FROM \`${tableName}\``,
-      })
-      expect(Number(countAfterCancel.data?.[0]?.c)).toBeGreaterThan(0)
+      const countAfterCancel = await executeSqlOrThrow(
+        request,
+        `SELECT COUNT(*) AS c FROM \`${tableName}\``,
+        `verify cancelled DELETE on ${tableName}`,
+      )
+      expect(Number(countAfterCancel.data?.[0]?.c)).toBe(1)
 
       // 关闭可能自动打开的 AI 修复弹窗，避免遮挡运行按钮
       await page.keyboard.press('Escape')
 
       const confirmJson = await runSqlWithOptionalDangerConfirm(page, `DELETE FROM \`${tableName}\``, true)
-      expect(confirmJson.success).toBe(true)
+      expect(confirmJson.code).toBe(200)
       expect(confirmJson.data?.success).toBe(true)
 
-      const countAfterConfirm = await apiExecuteSql(request, {
-        dataSourceId: LOCAL_CONNECTION_ID,
-        databaseName: LOCAL_DATABASE,
-        sql: `SELECT COUNT(*) AS c FROM \`${tableName}\``,
-      })
+      const countAfterConfirm = await executeSqlOrThrow(
+        request,
+        `SELECT COUNT(*) AS c FROM \`${tableName}\``,
+        `verify confirmed DELETE on ${tableName}`,
+      )
       expect(Number(countAfterConfirm.data?.[0]?.c)).toBe(0)
     } finally {
-      await apiUpdateSqlSafety(request, originalSafety)
-      await drop()
+      await runCleanupStack(cleanupActions, `danger-confirm test ${tableName}`)
     }
   })
 

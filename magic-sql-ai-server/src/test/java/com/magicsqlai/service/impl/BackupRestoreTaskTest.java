@@ -107,6 +107,29 @@ class BackupRestoreTaskTest {
     }
 
     @Test
+    void restoreFailureReportsDeepestJdbcCause() throws Exception {
+        Path script = tempDir.resolve("duplicate.sql");
+        Files.writeString(script, "CREATE TABLE demo(id INTEGER);\n", StandardCharsets.UTF_8);
+        when(backupRecordMapper.selectById(42L)).thenReturn(backupRecord(42L, script, 0));
+        when(dataSourceMapper.selectById(7L)).thenReturn(sqliteDataSource());
+        JdbcTemplate sqlite = sqliteJdbc(tempDir.resolve("restore-duplicate.db"));
+        sqlite.execute("CREATE TABLE demo(id INTEGER)");
+
+        BusinessException error;
+        try (MockedStatic<DynamicDataSource> dynamicDataSource = mockStatic(DynamicDataSource.class)) {
+            dynamicDataSource.when(() -> DynamicDataSource.getJdbcTemplate(
+                            any(DataSource.class), nullable(String.class)))
+                    .thenReturn(sqlite);
+            error = assertThrows(BusinessException.class,
+                    () -> invokeRestore(restoreTask("restore-duplicate"), restoreRequest(42L)));
+        }
+
+        assertTrue(error.getMessage().contains("第 1 条 SQL 执行失败"), error.getMessage());
+        assertTrue(error.getMessage().contains("table demo already exists"), error.getMessage());
+        assertTrue(error.getMessage().contains("SQL: CREATE TABLE demo"), error.getMessage());
+    }
+
+    @Test
     void restoreDetectsGzipByFileExtensionAndExecutesStatements() throws Exception {
         Path script = tempDir.resolve("compressed.sql.gz");
         try (GZIPOutputStream gzip = new GZIPOutputStream(Files.newOutputStream(script))) {

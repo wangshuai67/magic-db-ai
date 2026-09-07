@@ -30,7 +30,7 @@ describe('configureNativeDiagnostics', () => {
       getVersion: () => '2026.7.2801',
     }
 
-    const result = configureNativeDiagnostics({ app, crashReporter: { start }, logDir: dir })
+    const result = configureNativeDiagnostics({ app, crashReporter: { start }, logDir: dir, platform: 'linux' })
 
     expect(readFileSync(join(dir, 'chromium.log.1'), 'utf8')).toBe('previous native failure')
     expect(appendSwitch).toHaveBeenCalledWith('enable-logging', 'file')
@@ -43,6 +43,31 @@ describe('configureNativeDiagnostics', () => {
       globalExtra: expect.objectContaining({ appVersion: '2026.7.2801' }),
     }))
     expect(result.chromiumLoggingEnabled).toBe(true)
+    expect(result.crashReporterStarted).toBe(true)
+  })
+
+  it('keeps Windows crash evidence without enabling Chromium handle logging', () => {
+    const dir = tempDir()
+    const appendSwitch = vi.fn()
+    const setPath = vi.fn()
+    const start = vi.fn()
+    const app = {
+      commandLine: { appendSwitch },
+      setPath,
+      getVersion: () => '2026.8.2101',
+    }
+
+    const result = configureNativeDiagnostics({
+      app,
+      crashReporter: { start },
+      logDir: dir,
+      platform: 'win32',
+    })
+
+    expect(appendSwitch).not.toHaveBeenCalled()
+    expect(result.chromiumLoggingEnabled).toBe(false)
+    expect(setPath).toHaveBeenCalledWith('crashDumps', join(dir, 'crash-dumps'))
+    expect(start).toHaveBeenCalledOnce()
     expect(result.crashReporterStarted).toBe(true)
   })
 })

@@ -63,7 +63,18 @@ export function batchItemToWorkbenchResult(
       maxRows: item.maxRows,
       kind: 'grid',
       viewType: 'data',
-      columns: (item.columns || []).map(c => ({ prop: String(c), label: String(c), minWidth: 120 })),
+      columns: (item.columns || []).map(c => {
+        const key = String(c)
+        const type = item.columnTypes?.[key]
+        return {
+          prop: key,
+          label: key,
+          minWidth: 120,
+          dataType: type?.typeName,
+          jdbcType: type?.jdbcType,
+          typeName: type?.typeName
+        }
+      }),
       rows: data,
       totalRows: rowCount,
       paginationSql: sql,

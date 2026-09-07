@@ -13,5 +13,6 @@ public interface DataGeneratorService {
     List<DataGeneratorTaskVO> listTasks();
     DataGeneratorTaskVO getTask(String taskId);
     DataGeneratorTaskVO cancelTask(String taskId);
+    void deleteTask(String taskId);
     List<DataGeneratorDTO.ColumnRule> inferRules(Long dataSourceId, String databaseName, String schemaName, String tableName) throws SQLException;
 }

@@ -11,8 +11,10 @@ public class DataSyncProfileVO {
     private String name;
     private Long sourceDatasourceId;
     private String sourceDatabase;
+    private String sourceSchemaName;
     private Long targetDatasourceId;
     private String targetDatabase;
+    private String targetSchemaName;
     private List<String> tableNames;
     private String options;
     private LocalDateTime createTime;

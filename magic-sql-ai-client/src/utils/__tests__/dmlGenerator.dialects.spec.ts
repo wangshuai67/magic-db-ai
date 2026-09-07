@@ -16,6 +16,7 @@ import {
   generateInsertSql,
   generateUpdateSql,
   generateUpdateSqlForRow,
+  clearPrimaryKeyValues,
   generateDeleteSql,
   generateUpdateSqlsFromChanges,
   generateVirtualPk,
@@ -259,9 +260,17 @@ describe('generateInsertSql — 方言矩阵', () => {
       expect(sql).toMatch(/VALUES \(42, -7, 1\.5\)/)
     })
 
-    it('布尔值转为 1 / 0', () => {
-      const sql = generateInsertSql('t', { yes: true, no: false }, 'MySQL')
-      expect(sql).toMatch(/VALUES \(1, 0\)/)
+    it('PostgreSQL 布尔值在 INSERT/UPDATE/DELETE 中使用 TRUE/FALSE，MySQL 保持 1/0', () => {
+      expect(generateInsertSql('t', { yes: true, no: false }, 'PostgreSQL'))
+        .toMatch(/VALUES \(TRUE, FALSE\)/)
+      expect(generateInsertSql('t', { yes: true, no: false }, 'MySQL'))
+        .toMatch(/VALUES \(1, 0\)/)
+
+      const row = { id: true, active: false }
+      expect(generateUpdateSql('t', row, [{ row, colKey: 'active', oldValue: true, newValue: false }], ['id'], 'PostgreSQL'))
+        .toContain('SET "active" = FALSE WHERE "id" = TRUE')
+      expect(generateDeleteSql('t', row, ['id'], 'PostgreSQL'))
+        .toContain('WHERE "id" = TRUE')
     })
 
     it('非纯数字的类数字串仍加引号', () => {
@@ -315,6 +324,32 @@ describe('generateUpdateSql — 主键路径', () => {
       { row: r, colKey: 'b', oldValue: 'o', newValue: 'y' },
     ], ['id'], 'MySQL')
     expect(sql).toMatch(/SET `a` = 'x', `b` = 'y'/)
+  })
+
+  it('UPDATE 与整行 UPDATE 同样拒绝缺失主键，并支持唯一的大小写匹配', () => {
+    const row = { id: 7, name: 'new' }
+    const changes = [{ row, colKey: 'name', oldValue: 'old', newValue: 'new' }]
+    expect(generateUpdateSql('t', row, changes, ['ID'], 'MySQL'))
+      .toContain('WHERE `ID` = 7')
+    expect(generateUpdateSqlForRow('t', row, ['ID'], 'MySQL'))
+      .toBe("UPDATE `t` SET `name` = 'new' WHERE `ID` = 7;")
+    expect(() => generateUpdateSql('t', row, changes, ['id', 'tenant_id'], 'MySQL'))
+      .toThrow('结果行缺少可唯一匹配的主键列：tenant_id')
+    expect(() => generateUpdateSqlForRow('t', row, ['id', 'tenant_id'], 'MySQL'))
+      .toThrow('结果行缺少可唯一匹配的主键列：tenant_id')
+    expect(() => generateUpdateSql('t', { ...row, id: undefined }, changes, ['id'], 'MySQL'))
+      .toThrow('结果行缺少可唯一匹配的主键列：id')
+  })
+})
+
+describe('clearPrimaryKeyValues — 克隆行主键清理', () => {
+  it('按大小写不敏感列名清空主键且保留非主键值', () => {
+    const row = { id: 7, Tenant_ID: 9, name: 'Alice' }
+    expect(clearPrimaryKeyValues(row, ['ID', 'tenant_id'])).toEqual({
+      id: null,
+      Tenant_ID: null,
+      name: 'Alice',
+    })
   })
 })
 
@@ -443,6 +478,17 @@ describe('generateDeleteSql — 方言矩阵', () => {
     const sql = generateDeleteSql('t', { a: null, b: 1 }, [], 'MySQL')
     expect(sql).toContain('`a` IS NULL')
     expect(sql).not.toContain('= NULL')
+  })
+
+  it('主键大小写唯一匹配，缺列或大小写歧义时拒绝生成 DML', () => {
+    expect(generateDeleteSql('t', { id: 7 }, ['ID'], 'MySQL'))
+      .toContain('WHERE `ID` = 7')
+    expect(() => generateDeleteSql('t', { id: 7 }, ['id', 'tenant_id'], 'MySQL'))
+      .toThrow('结果行缺少可唯一匹配的主键列：tenant_id')
+    expect(() => generateDeleteSql('t', { ID: 7, Id: 8 }, ['id'], 'MySQL'))
+      .toThrow('结果行缺少可唯一匹配的主键列：id')
+    expect(() => generateDeleteSql('t', { id: undefined }, ['id'], 'MySQL'))
+      .toThrow('结果行缺少可唯一匹配的主键列：id')
   })
 })
 

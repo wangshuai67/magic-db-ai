@@ -196,7 +196,10 @@ const canEstimate = computed(() => Boolean(form.dataSourceId && !selectedDbTypeU
 const syncTaskRunning = computed(() => form.exportMode === 'SYNC' && Boolean(task.value && !['SUCCESS', 'FAILED'].includes(task.value.status)))
 const canStart = computed(() => canEstimate.value && !creating.value && !syncTaskRunning.value)
 
-watch(() => props.initialDataSourceId, () => applyPropsContext())
+watch(
+  () => [props.initialDataSourceId, props.initialDatabase, props.initialSchemaName, props.initialSql, props.initialTableName] as const,
+  () => applyPropsContext()
+)
 watch(() => route.query.exportContext, () => applyRouteContext())
 
 onMounted(async () => {

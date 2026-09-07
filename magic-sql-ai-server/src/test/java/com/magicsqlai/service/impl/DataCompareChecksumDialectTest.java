@@ -37,10 +37,14 @@ class DataCompareChecksumDialectTest {
     private static final List<String> ALL_COLS = List.of("id", "name");
 
     private String checksumSql(String dbType) throws Exception {
+        return checksumSql(dbType, null);
+    }
+
+    private String checksumSql(String dbType, String schemaName) throws Exception {
         Method m = DataCompareServiceImpl.class.getDeclaredMethod(
-                "buildChecksumSql", String.class, String.class, List.class, List.class);
+                "buildChecksumSql", String.class, String.class, String.class, List.class, List.class);
         m.setAccessible(true);
-        return (String) m.invoke(service, dbType, "orders", KEYS, ALL_COLS);
+        return (String) m.invoke(service, dbType, schemaName, "orders", KEYS, ALL_COLS);
     }
 
     private String md5Expr(String dbType) throws Exception {
@@ -69,6 +73,12 @@ class DataCompareChecksumDialectTest {
         // PG 的 CONCAT_WS 对非文本类型不会隐式转换，少了 ::text 会直接报错
         assertTrue(sql.contains("COALESCE(\"id\"::text, '')"), sql);
         assertTrue(sql.contains("COALESCE(\"name\"::text, '')"), sql);
+    }
+
+    @Test
+    void postgres_qualifiesChecksumTableWithExplicitSchema() throws Exception {
+        String sql = checksumSql("PostgreSQL", "source_schema");
+        assertTrue(sql.contains(" FROM \"source_schema\".\"orders\" ORDER BY \"id\""), sql);
     }
 
     @Test

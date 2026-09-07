@@ -18,8 +18,10 @@ public class DataSyncProfile {
     private String name;
     private Long sourceDatasourceId;
     private String sourceDatabase;
+    private String sourceSchemaName;
     private Long targetDatasourceId;
     private String targetDatabase;
+    private String targetSchemaName;
     private String tableNames;
     private String options;
 

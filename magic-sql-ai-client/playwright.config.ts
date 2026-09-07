@@ -13,8 +13,22 @@ const reuseExistingServer = process.env.TEST_REUSE_EXISTING_SERVER == null
  * Magic-DB-AI E2E 测试配置
  * 覆盖前端所有功能，支持多数据库集成测试
  */
+const explicitlyEnabledRealSpecs = /^(1|true|yes|on)$/i.test(
+  process.env.INCLUDE_DEEP_REAL_SPECS?.trim() || '',
+)
+
 export default defineConfig({
   testDir: './e2e/tests',
+  testIgnore: explicitlyEnabledRealSpecs
+    ? undefined
+    : [
+        '**/51-test-server-object-tree-real.spec.ts',
+        '**/52-mysql-object-lifecycle-real.spec.ts',
+        '**/53-mysql-data-tools-real.spec.ts',
+        '**/54-mysql-ops-real.spec.ts',
+        '**/mysql-ai-real.spec.ts',
+        '**/mysql-mcp-real.spec.ts',
+      ],
   globalSetup: './e2e/global-setup',
   globalTeardown: './e2e/global-teardown',
   fullyParallel: false, // 数据库测试需要串行避免冲突

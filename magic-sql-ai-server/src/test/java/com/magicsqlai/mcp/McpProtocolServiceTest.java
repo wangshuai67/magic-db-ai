@@ -10,6 +10,7 @@ import com.magicsqlai.service.MetadataService;
 import com.magicsqlai.service.SqlExecutorService;
 import com.magicsqlai.service.SqlSafetyGuardService;
 import com.magicsqlai.dto.SqlExecuteDTO;
+import com.magicsqlai.vo.DataSourceVO;
 import com.magicsqlai.vo.SqlSafetyCheckVO;
 import org.junit.jupiter.api.Test;
 
@@ -333,6 +334,62 @@ class McpProtocolServiceTest {
         assertThat(structuredContent.path("result").isArray()).isTrue();
         assertThat(structuredContent.path("result")).isEmpty();
         assertThat(objectMapper.readTree(result.path("content").get(0).path("text").asText()).isArray()).isTrue();
+    }
+
+    @Test
+    void datasourceListExposesOnlyPublicFieldsWithoutNestedCredentialData() throws Exception {
+        DataSourceVO dataSource = new DataSourceVO();
+        dataSource.setId(7L);
+        dataSource.setName("Production reporting");
+        dataSource.setDbType("MYSQL");
+        dataSource.setDatabaseName("reporting");
+        dataSource.setEnvironment("PROD");
+        dataSource.setFolderPath("Production/MySQL");
+        dataSource.setHost("private-host");
+        dataSource.setPort(3306);
+        dataSource.setUsername("credential-user");
+        dataSource.setUrl("jdbc:mysql://private-host:3306/reporting?user=credential-user");
+        dataSource.setDriverClass("com.mysql.cj.jdbc.Driver");
+        dataSource.setDriverKey("mysql-private-driver");
+        dataSource.setProperties("{\"auth\":{\"token\":\"nested-token\",\"password\":\"credential-password\","
+                + "\"sshPrivateKey\":\"ssh-private-key\",\"httpProxyPassword\":\"proxy-password\"}}");
+        dataSource.setSshEnabled(1);
+        dataSource.setSshHost("ssh-private-host");
+        dataSource.setSshPort(22);
+        dataSource.setSshUsername("ssh-user");
+        dataSource.setSshProfileId(8L);
+        dataSource.setHttpProxyEnabled(1);
+        dataSource.setHttpProxyHost("proxy-private-host");
+        dataSource.setHttpProxyPort(8080);
+        dataSource.setHttpProxyUsername("proxy-user");
+        dataSource.setHttpProxyType("HTTP");
+        when(dataSourceService.listAll()).thenReturn(List.of(dataSource));
+
+        JsonNode response = protocolService().handle(objectMapper.readTree("""
+                {
+                  "jsonrpc":"2.0",
+                  "id":6,
+                  "method":"tools/call",
+                  "params":{"name":"datasource.list","arguments":{}}
+                }
+                """));
+
+        JsonNode result = response.path("result");
+        JsonNode publicDataSources = result.path("structuredContent").path("result");
+        assertThat(publicDataSources).hasSize(1);
+        JsonNode publicDataSource = publicDataSources.get(0);
+        assertThat(publicDataSource.fieldNames()).toIterable().containsExactlyInAnyOrder(
+                "id", "name", "dbType", "databaseName", "environment", "folderPath");
+        assertThat(publicDataSource.path("id").asLong()).isEqualTo(7L);
+        assertThat(publicDataSource.path("name").asText()).isEqualTo("Production reporting");
+        publicDataSource.forEach(value -> assertThat(value.isContainerNode()).isFalse());
+
+        JsonNode textDataSources = objectMapper.readTree(result.path("content").get(0).path("text").asText());
+        assertThat(textDataSources.toString()).isEqualTo(publicDataSources.toString());
+        assertThat(result.toString())
+                .doesNotContain("private-host", "credential-user", "credential-password",
+                        "com.mysql.cj.jdbc.Driver", "mysql-private-driver", "nested-token",
+                        "ssh-user", "ssh-private-key", "proxy-user", "proxy-password");
     }
 
     // === 三层错误模型 ===

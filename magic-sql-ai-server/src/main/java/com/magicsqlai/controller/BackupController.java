@@ -107,6 +107,13 @@ public class BackupController {
     public Result<BackupTaskVO> cancelTask(@PathVariable String taskId) {
         return Result.success(backupService.cancelTask(taskId));
     }
+
+    @DeleteMapping("/tasks/{taskId}")
+    public Result<Void> deleteTask(@PathVariable String taskId) {
+        backupService.deleteTask(taskId);
+        return Result.success();
+    }
+
     /**
      * 下载备份文件。
      *

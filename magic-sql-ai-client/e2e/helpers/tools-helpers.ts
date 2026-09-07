@@ -2,14 +2,37 @@
  * 工具中心测试辅助函数
  */
 
+import * as fs from 'node:fs/promises'
+import * as path from 'node:path'
 import { Page, APIRequestContext, expect, type Route } from '@playwright/test'
-import { apiCreateDataSource, apiDeleteDataSource } from './api-helpers'
+import {
+  apiCreateDataSource,
+  apiDeleteDataSource,
+  apiEvictMetadataCache,
+  apiExecuteSelect,
+  apiExecuteSql,
+  apiGetDataSourceList,
+  apiGetTables,
+  apiGetToolRecords,
+} from './api-helpers'
 import { ensureAuthenticated } from './ui-helpers'
-import { getActiveDatabases } from '../config/databases'
+import {
+  findWritableTestServerEntry,
+  loadTestServerInventory,
+} from './test-server-inventory'
 
-function toolTestName(suffix: string) {
-  const unique = `${Date.now().toString().slice(-6)}${Math.random().toString(36).slice(2, 5)}`
-  return `E2E-${unique}-${suffix}`
+const API_BASE_URL = process.env.TEST_BASE_URL || 'http://localhost:18080'
+
+export function createToolRunId(): string {
+  return `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`
+}
+
+function normalizeToolNamePart(value: string): string {
+  return value.toLowerCase().replace(/[^a-z0-9_]+/g, '_').replace(/^_+|_+$/g, '')
+}
+
+function toolTestName(suffix: string, runId: string) {
+  return `mdb_e2e_${normalizeToolNamePart(runId)}_${normalizeToolNamePart(suffix)}`
 }
 
 export async function openToolsPage(page: Page) {
@@ -46,24 +69,38 @@ export async function openToolCard(page: Page, name: string) {
 }
 
 /**
- * 为工具测试建一个临时数据源。
- * dbType 省略时沿用历史行为（优先 MySQL），传入时用于把同一套用例跑到其他方言上；
- * 指定的类型在 databases.ts 里被 skip 或缺配置时抛错，由调用方决定是 skip 还是 fail。
+ * 仅从严格清单里复制明确授权的连接参数，为工具测试创建临时数据源。
+ * 若指定 targetDataSourceId，还必须与同一条清单身份完全一致。
  */
-export async function prepareToolDataSource(request: APIRequestContext, suffix: string, dbType?: string) {
-  const dbs = getActiveDatabases()
-  const db = dbType
-    ? dbs.find((d) => d.dbType === dbType)
-    : dbs.find((d) => d.dbType === 'MySQL') || dbs[0]
-  if (!db) {
-    throw new Error(
-      dbType
-        ? `数据库类型 ${dbType} 无可用配置（未配置或被 skip）`
-        : 'No active database config available',
-    )
+export async function prepareToolDataSource(
+  request: APIRequestContext,
+  suffix: string,
+  dbType?: string,
+  expectedDatabaseName?: string,
+  targetDataSourceId?: number,
+) {
+  if (!/^(1|true|yes|on)$/i.test(process.env.ENABLE_REAL_DB_TESTS?.trim() || '')) {
+    throw new Error('真实 DB 写入需显式设置 ENABLE_REAL_DB_TESTS=1/true/yes/on')
   }
-
-  const name = toolTestName(suffix)
+  const inventory = await loadTestServerInventory()
+  let target: Awaited<ReturnType<typeof apiGetDataSourceList>>[number] | undefined
+  if (targetDataSourceId !== undefined) {
+    target = (await apiGetDataSourceList(request)).find(candidate => candidate.id === targetDataSourceId)
+    if (!target) throw new Error(`目标数据源不存在：id=${targetDataSourceId}`)
+  }
+  const db = findWritableTestServerEntry(inventory, {
+    dbType,
+    databaseName: expectedDatabaseName,
+    dataSource: target,
+    includeName: target !== undefined,
+  })
+  if (!db) {
+    throw new Error(target
+      ? `目标数据源未匹配严格清单中的完整可写身份：id=${targetDataSourceId}`
+      : '严格清单中没有唯一的可写目标')
+  }
+  const runId = createToolRunId()
+  const name = toolTestName(suffix, runId)
   const dsId = await apiCreateDataSource(request, {
     name,
     dbType: db.dbType,
@@ -76,7 +113,7 @@ export async function prepareToolDataSource(request: APIRequestContext, suffix: 
     driverClass: db.driverClass,
     properties: db.properties,
   })
-  return { dsId, name, db }
+  return { dsId, name, db, runId }
 }
 
 export async function selectToolConnection(page: Page, connName: string, dbName: string) {
@@ -106,11 +143,41 @@ export async function closeAllDialogs(page: Page) {
   await page.waitForTimeout(300)
 }
 
-export async function cleanupDataSource(request: APIRequestContext, dsId: number) {
-  try {
-    await apiDeleteDataSource(request, dsId)
-  } catch {
-    // ignore
+export interface ToolCleanupAction {
+  label: string
+  run: () => Promise<void>
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+export async function runToolCleanupLifo(
+  actions: readonly ToolCleanupAction[],
+  primaryError?: unknown,
+): Promise<void> {
+  const failures: string[] = []
+  for (const action of [...actions].reverse()) {
+    try {
+      await action.run()
+    } catch (error) {
+      failures.push(`${action.label}: ${errorMessage(error)}`)
+    }
+  }
+  if (primaryError !== undefined && failures.length) {
+    throw new Error(`测试失败：${errorMessage(primaryError)}；清理也失败：${failures.join('；')}`)
+  }
+  if (primaryError !== undefined) throw primaryError
+  if (failures.length) throw new Error(`工具真实测试清理失败：${failures.join('；')}`)
+}
+
+export async function cleanupDataSource(request: APIRequestContext, dsId: number, name?: string) {
+  await apiDeleteDataSource(request, dsId)
+  const remaining = (await apiGetDataSourceList(request)).filter(
+    (candidate) => candidate.id === dsId || (name !== undefined && candidate.name === name),
+  )
+  if (remaining.length) {
+    throw new Error(`临时数据源仍残留：id=${dsId}${name ? `，name=${name}` : ''}`)
   }
 }
 
@@ -217,14 +284,199 @@ export async function createTempTable(
   request: APIRequestContext,
   dsId: number,
   dbName: string,
-  sql: string
+  sql: string,
+  runId = createToolRunId(),
+  suffix = 'table',
 ): Promise<string> {
-  const tableName = `e2e_tmp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
+  const tableName = toolTestName(suffix, runId).slice(0, 64)
   const fullSql = sql.replace(/__TABLE_NAME__/g, tableName)
-  const { apiExecuteSql } = await import('./api-helpers')
   const result = await apiExecuteSql(request, { dataSourceId: dsId, databaseName: dbName, sql: fullSql })
   if (!result?.success) {
     throw new Error(`创建临时测试表失败（${dbName}.${tableName}）：${result?.message || '未知数据库错误'}`)
   }
   return tableName
+}
+
+function sqlLiteral(value: string): string {
+  return `'${value.replace(/'/g, "''")}'`
+}
+
+function resultCount(row: Record<string, unknown> | undefined): number {
+  if (!row) return Number.NaN
+  const value = Object.entries(row).find(([key]) => key.toLowerCase() === 'total')?.[1]
+  return Number(value)
+}
+
+export async function cleanupMySqlTempTableAndAssertNoResidue(
+  request: APIRequestContext,
+  dsId: number,
+  dbName: string,
+  tableName: string,
+): Promise<void> {
+  const failures: string[] = []
+  try {
+    const dropResult = await apiExecuteSql(request, {
+      dataSourceId: dsId,
+      databaseName: dbName,
+      sql: `DROP TABLE IF EXISTS \`${tableName.replace(/`/g, '``')}\``,
+    })
+    if (!dropResult.success) throw new Error(dropResult.message || 'DROP TABLE 返回 success=false')
+  } catch (error) {
+    failures.push(`删除 ${dbName}.${tableName}: ${errorMessage(error)}`)
+  }
+
+  try {
+    const catalog = await apiExecuteSelect(request, {
+      dataSourceId: dsId,
+      databaseName: dbName,
+      sql: `SELECT COUNT(*) AS total FROM information_schema.tables WHERE table_schema = ${sqlLiteral(dbName)} AND table_name = ${sqlLiteral(tableName)}`,
+    })
+    if (!catalog.success) throw new Error(catalog.message || 'catalog 查询返回 success=false')
+    const total = resultCount(catalog.data[0])
+    if (total !== 0) throw new Error(`catalog 仍有 ${total} 条记录`)
+  } catch (error) {
+    failures.push(`核验 catalog ${dbName}.${tableName}: ${errorMessage(error)}`)
+  }
+
+  try {
+    await apiEvictMetadataCache(request, dsId)
+    const tables = await apiGetTables(request, dsId, dbName)
+    if (tables.includes(tableName)) throw new Error('metadata API 仍返回该表')
+  } catch (error) {
+    failures.push(`核验 metadata ${dbName}.${tableName}: ${errorMessage(error)}`)
+  }
+
+  if (failures.length) throw new Error(failures.join('；'))
+}
+
+async function readStrictApiData<T>(
+  response: Awaited<ReturnType<APIRequestContext['get']>>,
+  operation: string,
+): Promise<T> {
+  const text = await response.text()
+  let envelope: { code?: number; message?: string; data?: T }
+  try {
+    envelope = JSON.parse(text) as { code?: number; message?: string; data?: T }
+  } catch {
+    throw new Error(`${operation}失败：HTTP ${response.status()}，响应不是 JSON`)
+  }
+  if (!response.ok() || envelope.code !== 200) {
+    throw new Error(`${operation}失败：HTTP ${response.status()}，code=${envelope.code}，message=${envelope.message || '无'}`)
+  }
+  return envelope.data as T
+}
+
+export async function cleanupToolRecordsAndAssertNoResidue(
+  request: APIRequestContext,
+  dsId: number,
+  toolTypes: readonly string[],
+): Promise<void> {
+  const failures: string[] = []
+  let records = (await apiGetToolRecords(request, { dataSourceId: dsId, page: 1, pageSize: 100 })).records
+    .filter((record) => toolTypes.includes(record.toolType))
+  for (const record of [...records].reverse()) {
+    try {
+      const response = await request.delete(`${API_BASE_URL}/api/tool-records/${record.id}`)
+      await readStrictApiData<unknown>(response, `删除工具记录 ${record.id}`)
+    } catch (error) {
+      failures.push(errorMessage(error))
+    }
+  }
+  try {
+    records = (await apiGetToolRecords(request, { dataSourceId: dsId, page: 1, pageSize: 100 })).records
+      .filter((record) => toolTypes.includes(record.toolType))
+    if (records.length) throw new Error(`仍残留记录 id=${records.map((record) => record.id).join(',')}`)
+  } catch (error) {
+    failures.push(`工具记录零残留核验失败：${errorMessage(error)}`)
+  }
+  if (failures.length) throw new Error(failures.join('；'))
+}
+
+interface DataExportTaskRecord {
+  taskId: string
+  dataSourceId?: number
+  tableName?: string
+  sqlPreview?: string
+  fileName?: string
+}
+
+interface DataExportTaskPage {
+  records: DataExportTaskRecord[]
+  total: number
+}
+
+async function listMatchingExportTasks(
+  request: APIRequestContext,
+  dsId: number,
+  runPrefix: string,
+): Promise<DataExportTaskRecord[]> {
+  const query = new URLSearchParams({
+    dataSourceId: String(dsId),
+    keyword: runPrefix,
+    page: '1',
+    pageSize: '100',
+  })
+  const response = await request.get(`${API_BASE_URL}/api/data-export/tasks?${query.toString()}`)
+  const page = await readStrictApiData<DataExportTaskPage>(response, '查询导出任务')
+  return (page.records || []).filter((task) =>
+    [task.tableName, task.sqlPreview, task.fileName].some((value) => value?.includes(runPrefix)),
+  )
+}
+
+export async function cleanupDataExportTasksAndAssertNoResidue(
+  request: APIRequestContext,
+  dsId: number,
+  runPrefix: string,
+): Promise<void> {
+  const failures: string[] = []
+  const tasks = await listMatchingExportTasks(request, dsId, runPrefix)
+  for (const task of [...tasks].reverse()) {
+    try {
+      const response = await request.delete(`${API_BASE_URL}/api/data-export/tasks/${encodeURIComponent(task.taskId)}`)
+      await readStrictApiData<unknown>(response, `删除导出任务 ${task.taskId}`)
+    } catch (error) {
+      failures.push(errorMessage(error))
+    }
+  }
+  try {
+    const remaining = await listMatchingExportTasks(request, dsId, runPrefix)
+    if (remaining.length) throw new Error(`仍残留任务 id=${remaining.map((task) => task.taskId).join(',')}`)
+  } catch (error) {
+    failures.push(`导出任务零残留核验失败：${errorMessage(error)}`)
+  }
+  if (failures.length) throw new Error(failures.join('；'))
+}
+
+export async function removeDownloadedFileAndAssertNoResidue(filePath: string): Promise<void> {
+  try {
+    await fs.unlink(filePath)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+  }
+  try {
+    await fs.access(filePath)
+    throw new Error(`下载文件仍残留：${filePath}`)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+  }
+}
+
+export async function assertWorkspaceExportFilesAbsent(fileNamePrefix: string): Promise<void> {
+  const exportDirs = [
+    path.resolve(process.cwd(), 'data', 'exports'),
+    path.resolve(process.cwd(), '..', 'data', 'exports'),
+    path.resolve(process.cwd(), '..', 'magic-sql-ai-server', 'data', 'exports'),
+  ]
+  const residues: string[] = []
+  for (const directory of [...new Set(exportDirs)]) {
+    let names: string[]
+    try {
+      names = await fs.readdir(directory)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue
+      throw error
+    }
+    residues.push(...names.filter((name) => name.startsWith(fileNamePrefix)).map((name) => path.join(directory, name)))
+  }
+  if (residues.length) throw new Error(`服务端导出文件仍残留：${residues.join(', ')}`)
 }

@@ -37,6 +37,21 @@ import static org.mockito.Mockito.when;
 class DriverCatalogReconcilerTest {
 
     @Test
+    void reconciliationBackfillsLegacyQdrantPortAndCategory() {
+        DriverDescriptor builtin = descriptor(7L, "qdrant", false, false);
+        builtin.setCategory("sql");
+        Fixture fixture = fixture(builtin, List.of());
+
+        fixture.service().reconcileBuiltinDriver(qdrantDefaults());
+        fixture.service().reconcileBuiltinDriver(qdrantDefaults());
+
+        assertEquals(6333, builtin.getDefaultPort());
+        assertEquals("vector", builtin.getCategory());
+        verify(fixture.descriptorMapper(), times(1)).update(isNull(), any());
+        verify(fixture.descriptorMapper(), never()).updateById(any());
+    }
+
+    @Test
     void reconciliationPreservesCustomDescriptorAndFailsOnCatalogKeyConflict() {
         DriverDescriptor custom = descriptor(7L, "redshift", true, false);
         custom.setDriverClass("com.amazon.redshift.jdbc.Driver");
@@ -273,6 +288,35 @@ class DriverCatalogReconcilerTest {
     }
 
     @Test
+    void reconciliationRepairsLegacyQdrantDefaultsWithoutOverwritingConcurrentEdits() {
+        DriverDescriptor builtin = descriptor(7L, "qdrant", false, false);
+        builtin.setCategory("sql");
+        builtin.setDefaultPort(null);
+        DriverDTO defaults = qdrantDefaults();
+        Fixture fixture = fixture(builtin, List.of());
+        AtomicReference<Boolean> concurrentEdit = new AtomicReference<>(false);
+        doAnswer(invocation -> {
+            LambdaUpdateWrapper<DriverDescriptor> update = invocation.getArgument(1);
+            String setClause = sqlSet(update, DriverDescriptor.class);
+            if (setClause.contains("default_port") && setClause.contains("category")) {
+                builtin.setCategory("custom-category");
+                builtin.setDefaultPort(7443);
+                concurrentEdit.set(true);
+                return 0;
+            }
+            return 1;
+        }).when(fixture.descriptorMapper()).update(isNull(), any());
+
+        fixture.service().reconcileBuiltinDriver(defaults);
+
+        assertTrue(concurrentEdit.get());
+        assertEquals("custom-category", builtin.getCategory());
+        assertEquals(7443, builtin.getDefaultPort());
+        verify(fixture.descriptorMapper(), times(1)).update(isNull(), any());
+        verify(fixture.descriptorMapper(), never()).updateById(any());
+    }
+
+    @Test
     void reconciliationInsertsMissingDescriptorAndLibraryOnce() {
         Fixture fixture = fixture(null, List.of());
 
@@ -289,6 +333,18 @@ class DriverCatalogReconcilerTest {
         assertEquals("missing", library.getStatus());
         assertEquals("", library.getPath());
         assertEquals("[]", library.getFiles());
+    }
+
+    private DriverDTO qdrantDefaults() {
+        DriverDTO dto = new DriverDTO();
+        dto.setId("qdrant");
+        dto.setName("Qdrant");
+        dto.setCategory("vector");
+        dto.setDefaultPort(6333);
+        dto.setCustom(false);
+        dto.setDisabled(false);
+        dto.setLibraries(List.of());
+        return dto;
     }
 
     private DriverDTO redshiftDefaults() {

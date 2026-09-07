@@ -1,16 +1,17 @@
 package com.magicsqlai.controller;
 
 import com.magicsqlai.common.Result;
+import com.magicsqlai.dto.SchemaCompareDTO;
 import com.magicsqlai.entity.ToolUsageRecord;
 import com.magicsqlai.service.SchemaCompareService;
 import com.magicsqlai.service.ToolUsageRecordService;
 import com.magicsqlai.vo.SchemaCompareResultVO;
+import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.web.bind.annotation.*;
 
 import java.sql.SQLException;
-import java.util.Map;
 
 @Slf4j
 @RestController
@@ -22,12 +23,15 @@ public class SchemaCompareController {
     private final ToolUsageRecordService toolUsageRecordService;
 
     @PostMapping
-    public Result<SchemaCompareResultVO> compare(@RequestBody Map<String, Object> body) throws SQLException {
-        Long srcDsId = Long.valueOf(body.get("sourceDataSourceId").toString());
-        String srcDb = (String) body.get("sourceDatabaseName");
-        Long tgtDsId = Long.valueOf(body.get("targetDataSourceId").toString());
-        String tgtDb = (String) body.get("targetDatabaseName");
-        log.info("[schema-compare] compare sourceDs={} sourceDb={} targetDs={} targetDb={}", srcDsId, srcDb, tgtDsId, tgtDb);
+    public Result<SchemaCompareResultVO> compare(@Valid @RequestBody SchemaCompareDTO dto) throws SQLException {
+        Long srcDsId = dto.getSourceDataSourceId();
+        String srcDb = dto.getSourceDatabaseName();
+        String srcSchema = dto.getSourceSchemaName();
+        Long tgtDsId = dto.getTargetDataSourceId();
+        String tgtDb = dto.getTargetDatabaseName();
+        String tgtSchema = dto.getTargetSchemaName();
+        log.info("[schema-compare] compare sourceDs={} sourceDb={} sourceSchema={} targetDs={} targetDb={} targetSchema={}",
+                srcDsId, srcDb, srcSchema, tgtDsId, tgtDb, tgtSchema);
 
         long start = System.currentTimeMillis();
         ToolUsageRecord record = new ToolUsageRecord();
@@ -38,7 +42,8 @@ public class SchemaCompareController {
         record.setTargetDatabaseName(tgtDb);
         record.setParameters("{\"action\":\"compare\"}");
         try {
-            SchemaCompareResultVO result = schemaCompareService.compare(srcDsId, srcDb, tgtDsId, tgtDb);
+            SchemaCompareResultVO result = schemaCompareService.compare(
+                    srcDsId, srcDb, srcSchema, tgtDsId, tgtDb, tgtSchema);
             record.setStatus("success");
             int diffs = result.getTableDiffs() != null ? result.getTableDiffs().size() : 0;
             record.setResultSummary("{\"differences\":" + diffs + "}");

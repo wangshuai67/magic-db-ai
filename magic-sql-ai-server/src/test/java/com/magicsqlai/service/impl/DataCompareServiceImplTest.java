@@ -401,6 +401,86 @@ class DataCompareServiceImplTest {
         }
     }
 
+    @Test
+    void compareData_postgresUsesSourceAndTargetSchemasForCountChecksumAndFullRows() throws Exception {
+        stubDbTypes("POSTGRESQL", "POSTGRESQL");
+        stubMetaWithPk();
+        JdbcTemplate src = mock(JdbcTemplate.class);
+        JdbcTemplate tgt = mock(JdbcTemplate.class);
+        when(src.queryForObject("SELECT COUNT(*) FROM \"source_schema\".\"t\"", Long.class)).thenReturn(1L);
+        when(tgt.queryForObject("SELECT COUNT(*) FROM \"target_schema\".\"t\"", Long.class)).thenReturn(1L);
+        when(src.queryForList(anyString(), any(Object[].class))).thenAnswer(invocation -> {
+            Object[] args = invocation.getArguments();
+            if (args.length == 3 && ((Number) args[2]).longValue() == 0L) {
+                return List.of(mapOf("id", 1, "_chk", "source-checksum"));
+            }
+            if (args.length == 2) return List.of(mapOf("id", 1, "name", "source"));
+            return List.of();
+        });
+        when(tgt.queryForList(anyString(), any(Object[].class))).thenAnswer(invocation -> {
+            Object[] args = invocation.getArguments();
+            if (args.length == 3 && ((Number) args[2]).longValue() == 0L) {
+                return List.of(mapOf("id", 1, "_chk", "target-checksum"));
+            }
+            if (args.length == 2) return List.of(mapOf("id", 1, "name", "target"));
+            return List.of();
+        });
+
+        try (MockedStatic<DynamicDataSource> dds = mockStatic(DynamicDataSource.class);
+             MockedStatic<DbContextSwitcher> dcs = mockStatic(DbContextSwitcher.class)) {
+            dds.when(() -> DynamicDataSource.getJdbcTemplate(any(), eq("srcdb"))).thenReturn(src);
+            dds.when(() -> DynamicDataSource.getJdbcTemplate(any(), eq("tgtdb"))).thenReturn(tgt);
+            DataCompareDTO dto = compareDto("t");
+            dto.setSourceSchemaName("source_schema");
+            dto.setTargetSchemaName("target_schema");
+
+            DataCompareResultVO result = service.compareData(dto);
+
+            assertEquals(1, result.getSummary().getModifiedRows());
+            verify(src).queryForObject("SELECT COUNT(*) FROM \"source_schema\".\"t\"", Long.class);
+            verify(tgt).queryForObject("SELECT COUNT(*) FROM \"target_schema\".\"t\"", Long.class);
+            verify(src, atLeastOnce()).queryForList(argThat(sql -> sql.contains(
+                    "FROM \"source_schema\".\"t\" ORDER BY \"id\"")), any(Object[].class));
+            verify(tgt, atLeastOnce()).queryForList(argThat(sql -> sql.contains(
+                    "FROM \"target_schema\".\"t\" ORDER BY \"id\"")), any(Object[].class));
+            verify(src).queryForList(eq("SELECT * FROM \"source_schema\".\"t\" WHERE \"id\" = ?"), any(Object[].class));
+            verify(tgt).queryForList(eq("SELECT * FROM \"target_schema\".\"t\" WHERE \"id\" = ?"), any(Object[].class));
+        }
+    }
+
+    @Test
+    void compareRows_postgresUsesSourceAndTargetSchemasForSelectedRows() throws Exception {
+        stubDbTypes("POSTGRESQL", "POSTGRESQL");
+        stubMetaWithPk();
+        JdbcTemplate src = mock(JdbcTemplate.class);
+        JdbcTemplate tgt = mock(JdbcTemplate.class);
+        when(src.queryForList(anyString(), any(Object[].class))).thenReturn(List.of(mapOf("id", 1, "name", "source")));
+        when(tgt.queryForList(anyString(), any(Object[].class))).thenReturn(List.of(mapOf("id", 1, "name", "target")));
+
+        try (MockedStatic<DynamicDataSource> dds = mockStatic(DynamicDataSource.class);
+             MockedStatic<DbContextSwitcher> dcs = mockStatic(DbContextSwitcher.class)) {
+            dds.when(() -> DynamicDataSource.getJdbcTemplate(any(), eq("srcdb"))).thenReturn(src);
+            dds.when(() -> DynamicDataSource.getJdbcTemplate(any(), eq("tgtdb"))).thenReturn(tgt);
+            DataCompareRowsDTO dto = new DataCompareRowsDTO();
+            dto.setSourceDataSourceId(1L);
+            dto.setSourceDatabaseName("srcdb");
+            dto.setSourceSchemaName("source_schema");
+            dto.setTargetDataSourceId(2L);
+            dto.setTargetDatabaseName("tgtdb");
+            dto.setTargetSchemaName("target_schema");
+            dto.setTableName("t");
+            dto.setKeyColumns(List.of("id"));
+            dto.setCompareColumns(List.of("name"));
+            dto.setKeys(List.of(mapOf("id", 1)));
+
+            DataCompareResultVO result = service.compareRows(dto);
+
+            assertEquals(1, result.getSummary().getModifiedRows());
+            verify(src).queryForList(eq("SELECT \"id\", \"name\" FROM \"source_schema\".\"t\" WHERE \"id\" = ?"), any(Object[].class));
+            verify(tgt).queryForList(eq("SELECT \"id\", \"name\" FROM \"target_schema\".\"t\" WHERE \"id\" = ?"), any(Object[].class));
+        }
+    }
+
     // ── compareMultipleTables:委托 + 逐表异常隔离 ───────────────────────────
 
     @Test

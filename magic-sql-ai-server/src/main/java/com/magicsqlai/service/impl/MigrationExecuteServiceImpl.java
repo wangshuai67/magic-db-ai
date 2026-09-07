@@ -5,6 +5,7 @@ import com.magicsqlai.common.SqlRewriteRules;
 import com.magicsqlai.config.DynamicDataSource;
 import com.magicsqlai.dto.MigrationExecuteDTO;
 import com.magicsqlai.entity.DataSource;
+import com.magicsqlai.enums.DbTypeEnum;
 import com.magicsqlai.service.DataSourcePasswordCrypto;
 import com.magicsqlai.service.DataSourceService;
 import com.magicsqlai.service.MigrationExecuteService;
@@ -71,6 +72,17 @@ public class MigrationExecuteServiceImpl implements MigrationExecuteService {
 
         String sourceDbType = sourceDs.getDbType();
         String targetDbType = targetDs.getDbType();
+        try {
+            DbTypeEnum sourceType = DbTypeEnum.fromName(sourceDbType);
+            DbTypeEnum targetType = DbTypeEnum.fromName(targetDbType);
+            if (sourceType.getDriverFamily() == DbTypeEnum.DriverFamily.MYSQL
+                    && targetType.getDriverFamily() == DbTypeEnum.DriverFamily.MYSQL) {
+                sourceDbType = DbTypeEnum.MYSQL.name();
+                targetDbType = DbTypeEnum.MYSQL.name();
+            }
+        } catch (IllegalArgumentException ignored) {
+            // 未知类型保持原值，继续沿用现有通用/异构迁移逻辑。
+        }
 
         List<String> logs = new ArrayList<>();
         List<String> successTables = new ArrayList<>();
@@ -147,8 +159,8 @@ public class MigrationExecuteServiceImpl implements MigrationExecuteService {
                                 ? dto.getResumeFromOffset() : 0L;
 
                         long migratedRows = migrateTableData(sourceJdbc, targetJdbc, sourceDbType, targetDbType,
-                                tableName, batchSize, startOffset, dto.getConflictStrategy(),
-                                currentTableMigratedRows, logs);
+                                dto.getSourceSchema(), dto.getTargetSchema(), tableName,
+                                batchSize, startOffset, dto.getConflictStrategy(), currentTableMigratedRows, logs);
 
                         currentTableTotalRows = migratedRows;
                         logs.add(String.format("✓ 表 %s 数据迁移成功: %d 行", tableName, migratedRows));
@@ -176,7 +188,8 @@ public class MigrationExecuteServiceImpl implements MigrationExecuteService {
                 for (String tableName : dto.getTables()) {
                     try {
                         migrateForeignKeys(sourceJdbc, targetJdbc, sourceDbType, targetDbType,
-                                dto.getSourceDatabase(), dto.getTargetDatabase(), tableName, logs);
+                                dto.getSourceDatabase(), dto.getTargetDatabase(),
+                                dto.getSourceSchema(), dto.getTargetSchema(), tableName, logs);
                         logs.add(String.format("✓ 表 %s 外键迁移成功", tableName));
                     } catch (Exception e) {
                         logs.add(String.format("✗ 表 %s 外键迁移失败: %s", tableName, e.getMessage()));
@@ -240,9 +253,11 @@ public class MigrationExecuteServiceImpl implements MigrationExecuteService {
 
         // 3. 手动处理规则引擎未覆盖的场景
         targetDdl = postProcessDdl(targetDdl, sourceDbType, targetDbType, targetVersion);
+        targetDdl = qualifyCreateTableDdl(targetDdl, targetDbType, targetSchema, tableName);
 
         // 4. 目标库执行 DDL（先 DROP IF EXISTS）
-        String dropSql = String.format("DROP TABLE IF EXISTS %s", quoteIdentifier(tableName, targetDbType));
+        String dropSql = String.format("DROP TABLE IF EXISTS %s",
+                qualifyTableName(tableName, targetSchema, targetDbType));
         try {
             targetJdbc.execute(dropSql);
         } catch (Exception e) {
@@ -258,10 +273,11 @@ public class MigrationExecuteServiceImpl implements MigrationExecuteService {
      */
     private long migrateTableData(JdbcTemplate sourceJdbc, JdbcTemplate targetJdbc,
                                   String sourceDbType, String targetDbType,
+                                  String sourceSchema, String targetSchema,
                                   String tableName, int batchSize, long startOffset,
                                   String conflictStrategy, AtomicLong progress, List<String> logs) {
         // 1. 读取源表列定义
-        String selectSql = buildColumnMetadataSelect(sourceDbType, tableName);
+        String selectSql = buildColumnMetadataSelect(sourceDbType, sourceSchema, tableName);
         List<String> columns = new ArrayList<>();
         sourceJdbc.query(selectSql, rs -> {
             ResultSetMetaData meta = rs.getMetaData();
@@ -280,14 +296,16 @@ public class MigrationExecuteServiceImpl implements MigrationExecuteService {
         long totalMigrated = 0L;
 
         while (true) {
-            String batchSelectSql = buildPaginatedSelect(sourceDbType, tableName, columns, offset, batchSize);
+            String batchSelectSql = buildPaginatedSelect(
+                    sourceDbType, sourceSchema, tableName, columns, offset, batchSize);
             List<Map<String, Object>> rows = sourceJdbc.queryForList(batchSelectSql);
 
             if (rows.isEmpty()) break;
 
             // 3. 批量 INSERT
             for (Map<String, Object> row : rows) {
-                String insertSql = buildInsertSql(targetDbType, tableName, columns, row, conflictStrategy);
+                String insertSql = buildInsertSql(
+                        targetDbType, targetSchema, tableName, columns, row, conflictStrategy);
                 try {
                     int affectedRows = targetJdbc.update(insertSql);
                     if (affectedRows > 0) {
@@ -321,6 +339,7 @@ public class MigrationExecuteServiceImpl implements MigrationExecuteService {
     private void migrateForeignKeys(JdbcTemplate sourceJdbc, JdbcTemplate targetJdbc,
                                     String sourceDbType, String targetDbType,
                                     String sourceDatabase, String targetDatabase,
+                                    String sourceSchema, String targetSchema,
                                     String tableName, List<String> logs) {
         String normalizedDbType = sourceDbType.toUpperCase();
 
@@ -374,14 +393,16 @@ public class MigrationExecuteServiceImpl implements MigrationExecuteService {
                              "FROM information_schema.table_constraints tc " +
                              "JOIN information_schema.key_column_usage kcu " +
                              "  ON tc.constraint_name = kcu.constraint_name " +
+                             " AND tc.constraint_schema = kcu.constraint_schema " +
                              "JOIN information_schema.constraint_column_usage ccu " +
                              "  ON tc.constraint_name = ccu.constraint_name " +
+                             " AND tc.constraint_schema = ccu.constraint_schema " +
                              "WHERE tc.constraint_type = 'FOREIGN KEY' " +
                              "  AND tc.table_name = ? " +
                              "  AND tc.table_schema = ?";
 
-                String schema = sourceDatabase != null ? sourceDatabase : "public";
-                List<Map<String, Object>> rows = sourceJdbc.queryForList(sql, tableName, schema);
+                List<Map<String, Object>> rows = sourceJdbc.queryForList(
+                        sql, tableName, effectiveSchema(sourceSchema, sourceDbType));
                 for (Map<String, Object> row : rows) {
                     foreignKeys.add(ForeignKeyInfo.builder()
                         .constraintName(row.get("constraint_name").toString())
@@ -427,10 +448,10 @@ public class MigrationExecuteServiceImpl implements MigrationExecuteService {
             for (ForeignKeyInfo fk : foreignKeys) {
                 String alterSql = String.format(
                     "ALTER TABLE %s ADD CONSTRAINT %s FOREIGN KEY (%s) REFERENCES %s(%s)",
-                    quoteIdentifier(tableName, targetDbType),
+                    qualifyTableName(tableName, targetSchema, targetDbType),
                     quoteIdentifier(fk.constraintName, targetDbType),
                     quoteIdentifier(fk.columnName, targetDbType),
-                    quoteIdentifier(fk.referencedTable, targetDbType),
+                    qualifyTableName(fk.referencedTable, targetSchema, targetDbType),
                     quoteIdentifier(fk.referencedColumn, targetDbType)
                 );
 
@@ -670,43 +691,44 @@ public class MigrationExecuteServiceImpl implements MigrationExecuteService {
         return ddl;
     }
 
-    private String buildColumnMetadataSelect(String dbType, String tableName) {
-        String quotedTable = quoteIdentifier(tableName, dbType);
+    private String buildColumnMetadataSelect(String dbType, String schema, String tableName) {
+        String qualifiedTable = qualifyTableName(tableName, schema, dbType);
         if (dbType.equalsIgnoreCase("SQLSERVER")) {
-            return String.format("SELECT TOP 1 * FROM %s", quotedTable);
+            return String.format("SELECT TOP 1 * FROM %s", qualifiedTable);
         }
         if (dbType.equalsIgnoreCase("MYSQL") || dbType.equalsIgnoreCase("MARIADB")
-                || dbType.equalsIgnoreCase("POSTGRESQL") || dbType.equalsIgnoreCase("KINGBASE_ES")
-                || dbType.equalsIgnoreCase("OPENGAUSS") || dbType.equalsIgnoreCase("SQLITE")
+                || isPostgresFamily(dbType) || dbType.equalsIgnoreCase("SQLITE")
                 || dbType.equalsIgnoreCase("CLICKHOUSE") || dbType.toUpperCase().startsWith("OCEANBASE")) {
-            return String.format("SELECT * FROM %s LIMIT 1", quotedTable);
+            return String.format("SELECT * FROM %s LIMIT 1", qualifiedTable);
         }
-        return String.format("SELECT * FROM %s FETCH FIRST 1 ROWS ONLY", quotedTable);
+        return String.format("SELECT * FROM %s FETCH FIRST 1 ROWS ONLY", qualifiedTable);
     }
 
-    private String buildPaginatedSelect(String dbType, String tableName, List<String> columns, long offset, int limit) {
+    private String buildPaginatedSelect(String dbType, String schema, String tableName,
+                                        List<String> columns, long offset, int limit) {
         String columnList = String.join(", ", columns.stream()
                 .map(c -> quoteIdentifier(c, dbType)).toArray(String[]::new));
+        String qualifiedTable = qualifyTableName(tableName, schema, dbType);
 
         if (dbType.equalsIgnoreCase("MYSQL") || dbType.equalsIgnoreCase("MARIADB")
                 || dbType.equalsIgnoreCase("SQLITE") || dbType.equalsIgnoreCase("CLICKHOUSE")
                 || dbType.toUpperCase().startsWith("OCEANBASE")) {
             return String.format("SELECT %s FROM %s LIMIT %d OFFSET %d",
-                    columnList, quoteIdentifier(tableName, dbType), limit, offset);
-        } else if (dbType.equalsIgnoreCase("POSTGRESQL") || dbType.equalsIgnoreCase("KINGBASE_ES")
-                || dbType.equalsIgnoreCase("OPENGAUSS")) {
+                    columnList, qualifiedTable, limit, offset);
+        } else if (isPostgresFamily(dbType)) {
             return String.format("SELECT %s FROM %s LIMIT %d OFFSET %d",
-                    columnList, quoteIdentifier(tableName, dbType), limit, offset);
+                    columnList, qualifiedTable, limit, offset);
         } else if (dbType.equalsIgnoreCase("SQLSERVER")) {
             return String.format("SELECT %s FROM %s ORDER BY (SELECT NULL) OFFSET %d ROWS FETCH NEXT %d ROWS ONLY",
-                    columnList, quoteIdentifier(tableName, dbType), offset, limit);
+                    columnList, qualifiedTable, offset, limit);
         } else {
             return String.format("SELECT %s FROM %s OFFSET %d ROWS FETCH NEXT %d ROWS ONLY",
-                    columnList, quoteIdentifier(tableName, dbType), offset, limit);
+                    columnList, qualifiedTable, offset, limit);
         }
     }
 
-    private String buildInsertSql(String dbType, String tableName, List<String> columns, Map<String, Object> row,
+    private String buildInsertSql(String dbType, String schema, String tableName,
+                                  List<String> columns, Map<String, Object> row,
                                   String conflictStrategy) {
         String columnList = String.join(", ", columns.stream()
                 .map(c -> quoteIdentifier(c, dbType)).toArray(String[]::new));
@@ -725,14 +747,53 @@ public class MigrationExecuteServiceImpl implements MigrationExecuteService {
         String valueList = String.join(", ", values);
 
         return String.format("INSERT INTO %s (%s) VALUES (%s)",
-                quoteIdentifier(tableName, dbType), columnList, valueList);
+                qualifyTableName(tableName, schema, dbType), columnList, valueList);
+    }
+
+    private String qualifyCreateTableDdl(String ddl, String dbType, String schema, String tableName) {
+        if (!isPostgresFamily(dbType)) {
+            return ddl;
+        }
+        int createTableIndex = ddl.toUpperCase(Locale.ROOT).indexOf("CREATE TABLE");
+        if (createTableIndex < 0) {
+            return ddl;
+        }
+        int tableNameStart = createTableIndex + "CREATE TABLE".length();
+        int columnListStart = ddl.indexOf('(', tableNameStart);
+        if (columnListStart < 0) {
+            return ddl;
+        }
+        return ddl.substring(0, tableNameStart) + " "
+                + qualifyTableName(tableName, schema, dbType)
+                + " " + ddl.substring(columnListStart);
+    }
+
+    private String qualifyTableName(String tableName, String schema, String dbType) {
+        if (!isPostgresFamily(dbType)) {
+            return quoteIdentifier(tableName, dbType);
+        }
+        return quoteIdentifier(effectiveSchema(schema, dbType), dbType)
+                + "." + quoteIdentifier(tableName, dbType);
+    }
+
+    private String effectiveSchema(String schema, String dbType) {
+        if (isPostgresFamily(dbType) && (schema == null || schema.isBlank())) {
+            return "public";
+        }
+        return schema;
+    }
+
+    private boolean isPostgresFamily(String dbType) {
+        return dbType.equalsIgnoreCase("POSTGRESQL")
+                || dbType.equalsIgnoreCase("KINGBASE_ES")
+                || dbType.equalsIgnoreCase("OPENGAUSS");
     }
 
     private String quoteIdentifier(String id, String dbType) {
         if (dbType.equalsIgnoreCase("MYSQL") || dbType.equalsIgnoreCase("MARIADB")) {
-            return "`" + id + "`";
+            return "`" + id.replace("`", "``") + "`";
         } else {
-            return "\"" + id + "\"";
+            return "\"" + id.replace("\"", "\"\"") + "\"";
         }
     }
 }

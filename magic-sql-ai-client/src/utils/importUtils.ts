@@ -6,6 +6,7 @@
 import Papa from 'papaparse'
 import { q as ddlQ } from './ddlGenerator'
 import { splitSqlScriptTexts } from './workbench/sqlScriptSplitter'
+import { postgresBooleanLiteral } from './sqlBooleanDialect'
 
 export type ImportCell = string | number | boolean | null
 export type ImportFileType = 'csv' | 'json' | 'sql'
@@ -91,17 +92,22 @@ function isBooleanColumnType(targetType?: string): boolean {
   return /^\s*(?:BOOLEAN|BOOL|BIT)(?:\s*\([^)]*\))?\s*$/i.test(targetType || '')
 }
 
-function sqlVal(value: ImportCell, targetType?: string): string {
+function sqlVal(value: ImportCell, targetType?: string, dbType?: string): string {
   if (value === null || value === undefined) return 'NULL'
   if (typeof value === 'number') {
     if (!Number.isFinite(value)) return 'NULL'
     return String(value)
   }
-  if (typeof value === 'boolean') return value ? '1' : '0'
+  if (typeof value === 'boolean') {
+    return (isBooleanColumnType(targetType) ? postgresBooleanLiteral(value, dbType) : undefined)
+      ?? (value ? '1' : '0')
+  }
   if (isBooleanColumnType(targetType)) {
     const normalized = value.trim().toLowerCase()
-    if (normalized === 'true') return '1'
-    if (normalized === 'false') return '0'
+    if (normalized === 'true' || normalized === 'false') {
+      const bool = normalized === 'true'
+      return postgresBooleanLiteral(bool, dbType) ?? (bool ? '1' : '0')
+    }
   }
   return `'${value.replace(/'/g, "''")}'`
 }
@@ -426,7 +432,7 @@ export function generateImportSql(
     const valuesList = batch.map(row => {
       const values = activeMappings.map(mapping => {
         const raw = mapping.sourceIndex < row.length ? row[mapping.sourceIndex] : null
-        return sqlVal(raw, options.columnTypes?.[mapping.targetColumn])
+        return sqlVal(raw, options.columnTypes?.[mapping.targetColumn], dbType)
       })
       return `(${values.join(', ')})`
     })

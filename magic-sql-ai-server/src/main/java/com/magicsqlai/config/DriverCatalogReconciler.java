@@ -24,6 +24,7 @@ public class DriverCatalogReconciler {
     public void initialize() {
         long startedAt = System.nanoTime();
         driverCenterService.reconcileCatalog();
+        dataSourceMapper.migrateLegacyMongoDbNativeDataSources();
         dataSourceMapper.migrateLegacyGbase8sDriverClass();
         dataSourceMapper.migrateLegacyBigQueryDriverClass();
         dataSourceMapper.migrateLegacyBigQueryUrl();

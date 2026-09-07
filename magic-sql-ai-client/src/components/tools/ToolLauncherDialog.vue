@@ -319,6 +319,7 @@
         :initial-data-source-id="activeCtx?.connectionId"
         :initial-database="activeCtx?.database"
         :initial-schema-name="activeCtx?.schemaName"
+        :initial-table-name="activeCtx?.tableName"
         @open-tasks="switchToolHost('bigDataExport', 'exportTasks')"
       />
     </ToolHostDialog>

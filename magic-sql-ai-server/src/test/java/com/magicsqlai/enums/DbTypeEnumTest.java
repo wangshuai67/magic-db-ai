@@ -260,6 +260,7 @@ class DbTypeEnumTest {
     @Test
     void shouldClassifyRuntimeTransportExplicitly() {
         List<DbTypeEnum> nativeTypes = List.of(
+                DbTypeEnum.MONGODB,
                 DbTypeEnum.MONGODB_NATIVE,
                 DbTypeEnum.REDIS,
                 DbTypeEnum.KAFKA,
@@ -281,16 +282,27 @@ class DbTypeEnumTest {
             assertEquals(dbType.isNative(), dbType.isNoSql(), dbType.name());
         }
 
-        assertFalse(DbTypeEnum.MONGODB.isNative(), "MongoDB JDBC must keep JDBC routing");
+        assertTrue(DbTypeEnum.MONGODB.isNative(), "historical MongoDB alias must stay on Native routing");
+        assertEquals("", DbTypeEnum.MONGODB.getDriverClass());
+        assertEquals("", DbTypeEnum.MONGODB.getUrlTemplate());
+        assertTrue(DbTypeEnum.MONGODB_NATIVE.isNative());
+        assertEquals("MongoDB", DbTypeEnum.MONGODB_NATIVE.getDisplayName());
         assertFalse(DbTypeEnum.NEO4J.isNative(), "Neo4j uses JDBC transport");
         assertFalse(DbTypeEnum.CASSANDRA.isNative(), "Cassandra uses JDBC transport");
-        assertTrue(DbTypeEnum.MONGODB_NATIVE.isNative());
         assertTrue(DbTypeEnum.REDIS.isNative());
         assertTrue(DbTypeEnum.KAFKA.isNative());
     }
 
     @Test
+    void shouldCanonicalizeEveryMongoAliasToNative() {
+        for (String alias : List.of("MONGODB", "mongodb", "MongoDB", "MONGODB_NATIVE", "MongoDB Native", "MongoDB-Native", "MongoDBNative")) {
+            assertEquals(DbTypeEnum.MONGODB_NATIVE, DbTypeEnum.fromName(alias), alias);
+        }
+    }
+
+    @Test
     void shouldBuildOnlyJdbcUrls() {
+        assertEquals("", DbTypeEnum.MONGODB.buildUrl("host", 27017, "db"));
         assertEquals("", DbTypeEnum.MONGODB_NATIVE.buildUrl("host", 27017, "db"));
         assertEquals("", DbTypeEnum.REDIS.buildUrl("host", 6379, null));
         assertEquals("", DbTypeEnum.KAFKA.buildUrl("host", 9092, null));
@@ -306,6 +318,24 @@ class DbTypeEnumTest {
                 DbTypeEnum.NEO4J.buildUrl("host", 7687, "neo4j"));
         assertEquals("jdbc:cassandra://host:9042/keyspace",
                 DbTypeEnum.CASSANDRA.buildUrl("host", 9042, "keyspace"));
+    }
+
+    @Test
+    void shouldAppendCassandraLocalDatacenterForCassandraFamily() {
+        String properties = "{\"localDatacenter\":\"datacenter1\"}";
+
+        assertEquals(
+                "jdbc:cassandra://host:9042/keyspace?localdatacenter=datacenter1",
+                DbTypeEnum.CASSANDRA.buildUrl("host", 9042, "keyspace", properties)
+        );
+        assertEquals(
+                "jdbc:cassandra://host:19043/system?localdatacenter=datacenter1",
+                DbTypeEnum.SCYLLADB.buildUrl("host", 19043, "system", properties)
+        );
+        assertEquals(
+                "jdbc:cassandra://host:9042/keyspace",
+                DbTypeEnum.CASSANDRA.buildUrl("host", 9042, "keyspace", "{\"schema\":\"ignored\"}")
+        );
     }
 
     @Test
@@ -327,9 +357,12 @@ class DbTypeEnumTest {
     }
 
     @Test
-    void getSupportedTypesCoversEveryEnumValue() {
+    void getSupportedTypesExposesOnlyCanonicalMongoTransport() {
         List<DbTypeEnum> types = DbTypeEnum.getSupportedTypes();
-        assertEquals(DbTypeEnum.values().length, types.size());
+        assertEquals(99, DbTypeEnum.values().length);
+        assertEquals(98, types.size());
+        assertFalse(types.contains(DbTypeEnum.MONGODB));
+        assertTrue(types.contains(DbTypeEnum.MONGODB_NATIVE));
     }
 
     @Test
@@ -340,6 +373,8 @@ class DbTypeEnumTest {
         assertTrue(types.contains(DbTypeEnum.GREENPLUM));
         assertTrue(types.contains(DbTypeEnum.DUCKDB));
         assertTrue(types.contains(DbTypeEnum.CLICKHOUSE));
+        assertFalse(types.contains(DbTypeEnum.MONGODB));
+        assertTrue(types.contains(DbTypeEnum.MONGODB_NATIVE));
         assertTrue(types.contains(DbTypeEnum.NEO4J));
         assertTrue(types.contains(DbTypeEnum.ORIENTDB));
     }

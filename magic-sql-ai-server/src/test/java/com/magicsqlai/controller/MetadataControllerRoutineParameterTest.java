@@ -71,6 +71,9 @@ class MetadataControllerRoutineParameterTest {
     @MockBean
     private DynamicDataSource dynamicDataSource;
 
+    @MockBean
+    private com.magicsqlai.service.CassandraSystemSchemaMetadataRouteService cassandraMetadataRouteService;
+
     @Test
     @DisplayName("返回参数清单，含 mode / ordinal / defaultKnowledge")
     void getRoutineParameters_shouldReturnParameters() throws Exception {
@@ -131,6 +134,29 @@ class MetadataControllerRoutineParameterTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data[0].mode").value("INOUT"))
                 .andExpect(jsonPath("$.data[0].defaultKnowledge").value("UNKNOWN"));
+    }
+
+    @Test
+    @DisplayName("PostgreSQL 对象类型与 identity signature 下传给 Service")
+    void getRoutineParameters_shouldPassPostgresIdentity() throws Exception {
+        when(routineParameterMetadataService.getRoutineParameters(
+                eq(12L), eq("application"), eq("audit"), eq("sync_orders"), eq(null), eq(null), eq(null),
+                eq("function"), eq("integer, text")))
+                .thenReturn(List.of());
+
+        mockMvc.perform(get("/api/metadata/routine-parameters")
+                        .param("dataSourceId", "12")
+                        .param("databaseName", "application")
+                        .param("schemaName", "audit")
+                        .param("routineName", "sync_orders")
+                        .param("objectKind", "function")
+                        .param("argSignature", "integer, text"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(0));
+
+        verify(routineParameterMetadataService).getRoutineParameters(
+                12L, "application", "audit", "sync_orders", null, null, null,
+                "function", "integer, text");
     }
 
     @Test

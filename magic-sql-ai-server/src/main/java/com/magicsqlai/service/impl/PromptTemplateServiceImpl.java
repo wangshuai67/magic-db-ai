@@ -425,7 +425,12 @@ public class PromptTemplateServiceImpl implements PromptTemplateService {
     }
 
     private boolean isMongo(String dbType) {
-        return "MONGODB_NATIVE".equalsIgnoreCase(dbType) || "MongoDB Native".equals(dbType);
+        try {
+            return com.magicsqlai.enums.DbTypeEnum.fromName(dbType)
+                    == com.magicsqlai.enums.DbTypeEnum.MONGODB_NATIVE;
+        } catch (IllegalArgumentException ignored) {
+            return false;
+        }
     }
 
     private boolean isRedis(String dbType) {

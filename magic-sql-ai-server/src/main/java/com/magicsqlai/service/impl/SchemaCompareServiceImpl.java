@@ -26,24 +26,34 @@ public class SchemaCompareServiceImpl implements SchemaCompareService {
     private final DataSourceMapper dataSourceMapper;
 
     @Override
-    public SchemaCompareResultVO compare(Long srcDsId, String srcDb,
-                                         Long tgtDsId, String tgtDb) throws SQLException {
-        List<String> srcTables = metadataService.getTables(srcDsId, srcDb, null);
-        List<String> tgtTables = metadataService.getTables(tgtDsId, tgtDb, null);
+    public SchemaCompareResultVO compare(Long srcDsId, String srcDb, String srcSchema,
+                                         Long tgtDsId, String tgtDb, String tgtSchema) throws SQLException {
+        DataSource srcDs = dataSourceMapper.selectById(srcDsId);
+        DataSource tgtDs = dataSourceMapper.selectById(tgtDsId);
+        String srcDbType = srcDs != null ? srcDs.getDbType() : "MYSQL";
+        String dbType = tgtDs != null ? tgtDs.getDbType() : "MYSQL";
+        requirePostgresSchema(srcSchema, srcDbType, "source");
+        requirePostgresSchema(tgtSchema, dbType, "target");
 
+        List<String> srcTables = metadataService.getTables(srcDsId, srcDb, srcSchema);
+        List<String> tgtTables = metadataService.getTables(tgtDsId, tgtDb, tgtSchema);
         Set<String> srcSet = new LinkedHashSet<>(srcTables);
         Set<String> tgtSet = new LinkedHashSet<>(tgtTables);
 
-        DataSource tgtDs = dataSourceMapper.selectById(tgtDsId);
-        String dbType = tgtDs != null ? tgtDs.getDbType() : "MYSQL";
-
         List<TableDiff> diffs = new ArrayList<>();
         StringBuilder syncSql = new StringBuilder();
+        List<String> deferredDropTables = new ArrayList<>();
+        List<String> deferredForeignKeys = new ArrayList<>();
 
         for (String table : srcSet) {
             if (!tgtSet.contains(table)) {
-                TableVO detail = metadataService.getTableDetail(srcDsId, srcDb, null, table);
-                String createSql = generateCreateTableSql(detail, dbType);
+                TableVO detail = metadataService.getTableDetail(srcDsId, srcDb, srcSchema, table);
+                List<String> tableStatements = new ArrayList<>();
+                String createSql = generateCreateTableSql(detail, tgtSchema, dbType);
+                tableStatements.add(createSql);
+                appendPostgresCreateIndexes(detail, tgtSchema, table, dbType, tableStatements);
+                appendPostgresForeignKeys(detail, tgtSchema, table, dbType, deferredForeignKeys);
+
                 TableDiff diff = new TableDiff();
                 diff.setTableName(table);
                 diff.setType(DiffType.ADDED);
@@ -55,9 +65,11 @@ public class SchemaCompareServiceImpl implements SchemaCompareService {
                     return cd;
                 }).collect(Collectors.toList()));
                 diff.setIndexDiffs(Collections.emptyList());
-                diff.setAlterSql(createSql);
+                List<String> displayStatements = new ArrayList<>(tableStatements);
+                appendPostgresForeignKeys(detail, tgtSchema, table, dbType, displayStatements);
+                diff.setAlterSql(String.join("\n", displayStatements));
                 diffs.add(diff);
-                syncSql.append(createSql).append("\n");
+                tableStatements.forEach(statement -> syncSql.append(statement).append("\n"));
             }
         }
 
@@ -68,23 +80,29 @@ public class SchemaCompareServiceImpl implements SchemaCompareService {
                 diff.setType(DiffType.REMOVED);
                 diff.setColumnDiffs(Collections.emptyList());
                 diff.setIndexDiffs(Collections.emptyList());
-                String dropSql = "DROP TABLE " + q(table, dbType) + ";";
+                String dropSql = "DROP TABLE " + qualifiedTargetObject(tgtSchema, table, dbType) + ";";
                 diff.setAlterSql(dropSql);
                 diffs.add(diff);
-                syncSql.append(dropSql).append("\n");
+                if (isPGFamily(dbType)) {
+                    deferredDropTables.add(dropSql);
+                } else {
+                    syncSql.append(dropSql).append("\n");
+                }
             }
         }
 
         for (String table : srcSet) {
             if (!tgtSet.contains(table)) continue;
-            TableVO srcDetail = metadataService.getTableDetail(srcDsId, srcDb, null, table);
-            TableVO tgtDetail = metadataService.getTableDetail(tgtDsId, tgtDb, null, table);
-            TableDiff diff = compareTables(table, srcDetail, tgtDetail, dbType);
+            TableVO srcDetail = metadataService.getTableDetail(srcDsId, srcDb, srcSchema, table);
+            TableVO tgtDetail = metadataService.getTableDetail(tgtDsId, tgtDb, tgtSchema, table);
+            TableDiff diff = compareTables(table, srcDetail, tgtDetail, tgtSchema, dbType);
             diffs.add(diff);
             if (diff.getAlterSql() != null && !diff.getAlterSql().isBlank()) {
                 syncSql.append(diff.getAlterSql()).append("\n");
             }
         }
+        deferredDropTables.forEach(statement -> syncSql.append(statement).append("\n"));
+        deferredForeignKeys.forEach(statement -> syncSql.append(statement).append("\n"));
 
         SchemaCompareResultVO result = new SchemaCompareResultVO();
         result.setTableDiffs(diffs);
@@ -93,6 +111,11 @@ public class SchemaCompareServiceImpl implements SchemaCompareService {
     }
 
     private TableDiff compareTables(String tableName, TableVO src, TableVO tgt, String dbType) {
+        return compareTables(tableName, src, tgt, null, dbType);
+    }
+
+    private TableDiff compareTables(String tableName, TableVO src, TableVO tgt,
+                                    String targetSchema, String dbType) {
         List<SyncCompareResultVO.ColumnDiff> engineColDiffs =
                 StructureCompareEngine.diffColumns(src.getColumns(), tgt.getColumns());
         List<SyncCompareResultVO.IndexDiff> engineIdxDiffs =
@@ -100,6 +123,7 @@ public class SchemaCompareServiceImpl implements SchemaCompareService {
 
         List<ColumnDiff> colDiffs = new ArrayList<>();
         List<String> alterStmts = new ArrayList<>();
+        String targetTable = qualifiedTargetObject(targetSchema, tableName, dbType);
 
         for (SyncCompareResultVO.ColumnDiff ec : engineColDiffs) {
             ColumnDiff cd = new ColumnDiff();
@@ -109,24 +133,24 @@ public class SchemaCompareServiceImpl implements SchemaCompareService {
             switch (ec.getDiffType()) {
                 case "ADD" -> {
                     cd.setType(DiffType.ADDED);
-                    alterStmts.add("ALTER TABLE " + q(tableName, dbType) + " ADD COLUMN " +
+                    alterStmts.add("ALTER TABLE " + targetTable + " ADD COLUMN " +
                             q(ec.getColumnName(), dbType) + " " + ec.getSourceType() + ";");
                 }
                 case "DROP" -> {
                     cd.setType(DiffType.REMOVED);
-                    alterStmts.add("ALTER TABLE " + q(tableName, dbType) + " DROP COLUMN " +
+                    alterStmts.add("ALTER TABLE " + targetTable + " DROP COLUMN " +
                             q(ec.getColumnName(), dbType) + ";");
                 }
                 case "MODIFY" -> {
                     cd.setType(DiffType.MODIFIED);
                     if (isMySQLFamily(dbType)) {
-                        alterStmts.add("ALTER TABLE " + q(tableName, dbType) + " MODIFY COLUMN " +
+                        alterStmts.add("ALTER TABLE " + targetTable + " MODIFY COLUMN " +
                                 q(ec.getColumnName(), dbType) + " " + ec.getSourceType() + ";");
                     } else if (isPGFamily(dbType)) {
-                        alterStmts.add("ALTER TABLE " + q(tableName, dbType) + " ALTER COLUMN " +
+                        alterStmts.add("ALTER TABLE " + targetTable + " ALTER COLUMN " +
                                 q(ec.getColumnName(), dbType) + " TYPE " + ec.getSourceType() + ";");
                     } else {
-                        alterStmts.add("ALTER TABLE " + q(tableName, dbType) + " ALTER COLUMN " +
+                        alterStmts.add("ALTER TABLE " + targetTable + " ALTER COLUMN " +
                                 q(ec.getColumnName(), dbType) + " " + ec.getSourceType() + ";");
                     }
                 }
@@ -146,10 +170,11 @@ public class SchemaCompareServiceImpl implements SchemaCompareService {
             });
             return id;
         }).collect(Collectors.toList());
+        appendPostgresIndexDiffs(engineIdxDiffs, src, tgt, targetSchema, tableName, dbType, alterStmts);
 
         // 外键差异:旧实现只比列/索引,FK 不同的表会被误报 UNCHANGED、同步 SQL 漏掉 FK。
         // 这里按规范化签名比对 FK 集合,生成标准 ADD/DROP CONSTRAINT 语句。
-        boolean fkChanged = appendForeignKeyDiffs(tableName, src, tgt, dbType, alterStmts);
+        boolean fkChanged = appendForeignKeyDiffs(tableName, src, tgt, targetSchema, dbType, alterStmts);
 
         TableDiff diff = new TableDiff();
         diff.setTableName(tableName);
@@ -166,12 +191,13 @@ public class SchemaCompareServiceImpl implements SchemaCompareService {
      * 返回是否存在外键差异(用于把表标记为 MODIFIED,不再误报 UNCHANGED)。
      */
     private boolean appendForeignKeyDiffs(String tableName, TableVO src, TableVO tgt,
-                                          String dbType, List<String> alterStmts) {
+                                          String targetSchema, String dbType, List<String> alterStmts) {
         Map<String, TableVO.ForeignKeyVO> srcFks = indexForeignKeys(src.getForeignKeys());
         Map<String, TableVO.ForeignKeyVO> tgtFks = indexForeignKeys(tgt.getForeignKeys());
         if (srcFks.isEmpty() && tgtFks.isEmpty()) return false;
 
         boolean changed = false;
+        String targetTable = qualifiedTargetObject(targetSchema, tableName, dbType);
         // 源有、目标无 → ADD
         for (Map.Entry<String, TableVO.ForeignKeyVO> e : srcFks.entrySet()) {
             if (!tgtFks.containsKey(e.getKey())) {
@@ -180,9 +206,9 @@ public class SchemaCompareServiceImpl implements SchemaCompareService {
                 String constraint = (fk.getConstraintName() != null && !fk.getConstraintName().isBlank())
                         ? "CONSTRAINT " + q(fk.getConstraintName(), dbType) + " "
                         : "";
-                alterStmts.add("ALTER TABLE " + q(tableName, dbType) + " ADD " + constraint
+                alterStmts.add("ALTER TABLE " + targetTable + " ADD " + constraint
                         + "FOREIGN KEY (" + q(fk.getColumnName(), dbType) + ") REFERENCES "
-                        + q(fk.getReferencedTableName(), dbType) + " ("
+                        + qualifiedTargetObject(targetSchema, fk.getReferencedTableName(), dbType) + " ("
                         + q(fk.getReferencedColumnName(), dbType) + ");");
             }
         }
@@ -193,7 +219,7 @@ public class SchemaCompareServiceImpl implements SchemaCompareService {
                 TableVO.ForeignKeyVO fk = e.getValue();
                 if (fk.getConstraintName() != null && !fk.getConstraintName().isBlank()) {
                     String kw = isMySQLFamily(dbType) ? "DROP FOREIGN KEY " : "DROP CONSTRAINT ";
-                    alterStmts.add("ALTER TABLE " + q(tableName, dbType) + " " + kw
+                    alterStmts.add("ALTER TABLE " + targetTable + " " + kw
                             + q(fk.getConstraintName(), dbType) + ";");
                 }
             }
@@ -216,8 +242,14 @@ public class SchemaCompareServiceImpl implements SchemaCompareService {
     }
 
     private String generateCreateTableSql(TableVO table, String dbType) {
+        return generateCreateTableSql(table, null, dbType);
+    }
+
+    private String generateCreateTableSql(TableVO table, String targetSchema, String dbType) {
         StringBuilder sb = new StringBuilder();
-        sb.append("CREATE TABLE ").append(q(table.getTableName(), dbType)).append(" (\n");
+        sb.append("CREATE TABLE ")
+                .append(qualifiedTargetObject(targetSchema, table.getTableName(), dbType))
+                .append(" (\n");
         List<String> lines = new ArrayList<>();
         List<String> pkCols = new ArrayList<>();
         for (TableVO.ColumnVO col : table.getColumns()) {
@@ -235,5 +267,103 @@ public class SchemaCompareServiceImpl implements SchemaCompareService {
         sb.append(String.join(",\n", lines));
         sb.append("\n);");
         return sb.toString();
+    }
+
+    private void appendPostgresIndexDiffs(List<SyncCompareResultVO.IndexDiff> diffs,
+                                          TableVO src, TableVO tgt, String targetSchema,
+                                          String tableName, String dbType, List<String> statements) {
+        if (!isPGFamily(dbType)) return;
+        Map<String, TableVO.IndexVO> srcIndexes = indexesByName(src.getIndices());
+        Map<String, TableVO.IndexVO> tgtIndexes = indexesByName(tgt.getIndices());
+        for (SyncCompareResultVO.IndexDiff diff : diffs) {
+            String indexName = diff.getIndexName();
+            TableVO.IndexVO srcIndex = srcIndexes.get(indexName);
+            TableVO.IndexVO tgtIndex = tgtIndexes.get(indexName);
+            switch (diff.getDiffType()) {
+                case "ADD" -> {
+                    if (!isPrimaryIndex(srcIndex)) {
+                        statements.add(createPostgresIndexSql(srcIndex, targetSchema, tableName, dbType));
+                    }
+                }
+                case "DROP" -> {
+                    if (!isPrimaryIndex(tgtIndex)) {
+                        statements.add("DROP INDEX "
+                                + qualifiedTargetObject(targetSchema, indexName, dbType) + ";");
+                    }
+                }
+                case "MODIFY" -> {
+                    if (!isPrimaryIndex(srcIndex) && !isPrimaryIndex(tgtIndex)) {
+                        statements.add("DROP INDEX "
+                                + qualifiedTargetObject(targetSchema, indexName, dbType) + ";");
+                        statements.add(createPostgresIndexSql(srcIndex, targetSchema, tableName, dbType));
+                    }
+                }
+                default -> { }
+            }
+        }
+    }
+
+    private void appendPostgresCreateIndexes(TableVO table, String targetSchema, String tableName,
+                                             String dbType, List<String> statements) {
+        if (!isPGFamily(dbType) || table.getIndices() == null) return;
+        for (TableVO.IndexVO index : table.getIndices()) {
+            if (!isPrimaryIndex(index)) {
+                statements.add(createPostgresIndexSql(index, targetSchema, tableName, dbType));
+            }
+        }
+    }
+
+    private void appendPostgresForeignKeys(TableVO table, String targetSchema, String tableName,
+                                           String dbType, List<String> statements) {
+        if (!isPGFamily(dbType) || table.getForeignKeys() == null) return;
+        String targetTable = qualifiedTargetObject(targetSchema, tableName, dbType);
+        for (TableVO.ForeignKeyVO fk : table.getForeignKeys()) {
+            if (fk.getColumnName() == null || fk.getReferencedTableName() == null
+                    || fk.getReferencedColumnName() == null) continue;
+            String constraint = fk.getConstraintName() != null && !fk.getConstraintName().isBlank()
+                    ? "CONSTRAINT " + q(fk.getConstraintName(), dbType) + " "
+                    : "";
+            statements.add("ALTER TABLE " + targetTable + " ADD " + constraint
+                    + "FOREIGN KEY (" + q(fk.getColumnName(), dbType) + ") REFERENCES "
+                    + qualifiedTargetObject(targetSchema, fk.getReferencedTableName(), dbType) + " ("
+                    + q(fk.getReferencedColumnName(), dbType) + ");");
+        }
+    }
+
+    private String createPostgresIndexSql(TableVO.IndexVO index, String targetSchema,
+                                          String tableName, String dbType) {
+        String unique = Boolean.TRUE.equals(index.getUnique()) ? "UNIQUE " : "";
+        String columns = index.getColumnNames().stream()
+                .map(column -> q(column, dbType))
+                .collect(Collectors.joining(", "));
+        return "CREATE " + unique + "INDEX " + q(index.getIndexName(), dbType)
+                + " ON " + qualifiedTargetObject(targetSchema, tableName, dbType)
+                + " (" + columns + ");";
+    }
+
+    private Map<String, TableVO.IndexVO> indexesByName(List<TableVO.IndexVO> indexes) {
+        if (indexes == null) return Map.of();
+        return indexes.stream()
+                .filter(index -> index.getIndexName() != null)
+                .collect(Collectors.toMap(TableVO.IndexVO::getIndexName, index -> index, (a, b) -> a));
+    }
+
+    private boolean isPrimaryIndex(TableVO.IndexVO index) {
+        return index == null || Boolean.TRUE.equals(index.getPrimaryKey())
+                || "PRIMARY".equalsIgnoreCase(index.getIndexName())
+                || index.getColumnNames() == null || index.getColumnNames().isEmpty();
+    }
+
+    private String qualifiedTargetObject(String targetSchema, String objectName, String dbType) {
+        if (!isPGFamily(dbType) || targetSchema == null || targetSchema.isBlank()) {
+            return q(objectName, dbType);
+        }
+        return q(targetSchema, dbType) + "." + q(objectName, dbType);
+    }
+
+    private void requirePostgresSchema(String schemaName, String dbType, String side) {
+        if (isPGFamily(dbType) && (schemaName == null || schemaName.isBlank())) {
+            throw new IllegalArgumentException(side + " schema is required for PostgreSQL schema compare");
+        }
     }
 }

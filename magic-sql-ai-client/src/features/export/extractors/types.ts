@@ -1,4 +1,4 @@
-﻿export type ExtractorRow = Readonly<Record<string, unknown>>
+export type ExtractorRow = Readonly<Record<string, unknown>>
 
 export interface ExtractorColumn {
   key: string
@@ -37,6 +37,7 @@ export interface DelimitedExtractorOptions extends ValueFormatOptions, ColumnSel
   quoteCharacter?: string
   escapeMode?: 'quote' | 'backslash'
   alwaysQuote?: boolean
+  preventFormulaInjection?: boolean
   prefix?: string
   suffix?: string
 }

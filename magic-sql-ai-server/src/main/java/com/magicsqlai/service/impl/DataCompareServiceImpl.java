@@ -128,9 +128,9 @@ public class DataCompareServiceImpl implements DataCompareService {
         JdbcTemplate sourceJdbc = getJdbcTemplate(dto.getSourceDataSourceId(), dto.getSourceDatabaseName(), dto.getSourceSchemaName());
         JdbcTemplate targetJdbc = getJdbcTemplate(dto.getTargetDataSourceId(), dto.getTargetDatabaseName(), dto.getTargetSchemaName());
         Map<String, Map<String, Object>> sourceRows = fetchRowsByKeys(sourceJdbc, sourceDbType,
-                dto.getTableName(), selectColumns, keyColumns, dto.getKeys());
+                dto.getSourceSchemaName(), dto.getTableName(), selectColumns, keyColumns, dto.getKeys());
         Map<String, Map<String, Object>> targetRows = fetchRowsByKeys(targetJdbc, targetDbType,
-                dto.getTableName(), selectColumns, keyColumns, dto.getKeys());
+                dto.getTargetSchemaName(), dto.getTableName(), selectColumns, keyColumns, dto.getKeys());
 
         List<RowDiff> diffs = new ArrayList<>();
         RowDiffSummary summary = new RowDiffSummary();
@@ -233,8 +233,8 @@ public class DataCompareServiceImpl implements DataCompareService {
             result.setHasPrimaryKey(false);
             result.setPrimaryKeyColumns(Collections.emptyList());
             result.setSourceColumns(sourceMeta.getColumns().stream().map(TableVO.ColumnVO::getColumnName).collect(Collectors.toList()));
-            result.setSourceRowCount(countRows(dto.getSourceDataSourceId(), dto.getSourceDatabaseName(), dto.getTableName(), sourceDbType));
-            result.setTargetRowCount(countRows(dto.getTargetDataSourceId(), dto.getTargetDatabaseName(), dto.getTableName(), targetDbType));
+            result.setSourceRowCount(countRows(dto.getSourceDataSourceId(), dto.getSourceDatabaseName(), dto.getSourceSchemaName(), dto.getTableName(), sourceDbType));
+            result.setTargetRowCount(countRows(dto.getTargetDataSourceId(), dto.getTargetDatabaseName(), dto.getTargetSchemaName(), dto.getTableName(), targetDbType));
             result.setSummary(new RowDiffSummary());
             result.setDiffs(Collections.emptyList());
             return result;
@@ -253,8 +253,8 @@ public class DataCompareServiceImpl implements DataCompareService {
         JdbcTemplate sourceJdbc = getJdbcTemplate(dto.getSourceDataSourceId(), dto.getSourceDatabaseName(), dto.getSourceSchemaName());
         JdbcTemplate targetJdbc = getJdbcTemplate(dto.getTargetDataSourceId(), dto.getTargetDatabaseName(), dto.getTargetSchemaName());
 
-        long sourceRowCount = countRows(dto.getSourceDataSourceId(), dto.getSourceDatabaseName(), dto.getTableName(), sourceDbType);
-        long targetRowCount = countRows(dto.getTargetDataSourceId(), dto.getTargetDatabaseName(), dto.getTableName(), targetDbType);
+        long sourceRowCount = countRows(dto.getSourceDataSourceId(), dto.getSourceDatabaseName(), dto.getSourceSchemaName(), dto.getTableName(), sourceDbType);
+        long targetRowCount = countRows(dto.getTargetDataSourceId(), dto.getTargetDatabaseName(), dto.getTargetSchemaName(), dto.getTableName(), targetDbType);
 
         int batchSize = dto.getBatchSize() != null && dto.getBatchSize() > 0 ? dto.getBatchSize() : DEFAULT_BATCH_SIZE;
         int maxRows = dto.getMaxRows() != null && dto.getMaxRows() > 0 ? dto.getMaxRows() : 0;
@@ -265,8 +265,8 @@ public class DataCompareServiceImpl implements DataCompareService {
         boolean truncated = false;
 
         // 构建校验和 SQL
-        String sourceChecksumSql = buildChecksumSql(sourceDbType, dto.getTableName(), keyColumns, allColumns);
-        String targetChecksumSql = buildChecksumSql(targetDbType, dto.getTableName(), keyColumns, allColumns);
+        String sourceChecksumSql = buildChecksumSql(sourceDbType, dto.getSourceSchemaName(), dto.getTableName(), keyColumns, allColumns);
+        String targetChecksumSql = buildChecksumSql(targetDbType, dto.getTargetSchemaName(), dto.getTableName(), keyColumns, allColumns);
 
         long sourceOffset = 0;
         long targetOffset = 0;
@@ -372,7 +372,7 @@ public class DataCompareServiceImpl implements DataCompareService {
                         SyncScriptResultVO.ScriptItem item = new SyncScriptResultVO.ScriptItem();
                         item.setType("DATA_INSERT");
                         item.setLabel("INSERT " + dto.getTableName() + " " + formatPkValues(diff.getPkValues()));
-                        item.setSql(buildInsertSql(targetDbType, dto.getTableName(), columns, diff.getSourceValues()));
+                        item.setSql(buildInsertSql(targetDbType, dto.getTargetSchemaName(), dto.getTableName(), columns, diff.getSourceValues()));
                         scripts.add(item);
                     }
                 }
@@ -381,7 +381,7 @@ public class DataCompareServiceImpl implements DataCompareService {
                         SyncScriptResultVO.ScriptItem item = new SyncScriptResultVO.ScriptItem();
                         item.setType("DATA_DELETE");
                         item.setLabel("DELETE " + dto.getTableName() + " " + formatPkValues(diff.getPkValues()));
-                        item.setSql(buildDeleteSql(targetDbType, dto.getTableName(), diff.getPkValues()));
+                        item.setSql(buildDeleteSql(targetDbType, dto.getTargetSchemaName(), dto.getTableName(), diff.getPkValues()));
                         scripts.add(item);
                     }
                 }
@@ -400,7 +400,7 @@ public class DataCompareServiceImpl implements DataCompareService {
                             SyncScriptResultVO.ScriptItem item = new SyncScriptResultVO.ScriptItem();
                             item.setType("DATA_UPDATE");
                             item.setLabel("UPDATE " + dto.getTableName() + " " + formatPkValues(diff.getPkValues()));
-                            item.setSql(buildUpdateSql(targetDbType, dto.getTableName(), setVals, diff.getPkValues()));
+                            item.setSql(buildUpdateSql(targetDbType, dto.getTargetSchemaName(), dto.getTableName(), setVals, diff.getPkValues()));
                             scripts.add(item);
                         }
                     }
@@ -419,8 +419,8 @@ public class DataCompareServiceImpl implements DataCompareService {
 
     // ==================== Checksum SQL 构建 ====================
 
-    private String buildChecksumSql(String dbType, String tableName, List<String> keyColumns, List<String> allColumns) {
-        String qTable = q(tableName, dbType);
+    private String buildChecksumSql(String dbType, String schemaName, String tableName, List<String> keyColumns, List<String> allColumns) {
+        String qTable = qualifiedTable(dbType, schemaName, tableName);
 
         // 构建 MD5 表达式
         String md5Expr = buildMd5Expression(dbType, allColumns);
@@ -556,7 +556,7 @@ public class DataCompareServiceImpl implements DataCompareService {
                                    List<String> allColumns, String sourceDbType,
                                    DataCompareDTO dto, JdbcTemplate sourceJdbc) {
         Map<String, Object> pkValues = extractPkValues(pkColumns, checksumRow);
-        Map<String, Object> rowData = fetchFullRow(sourceJdbc, sourceDbType, dto.getTableName(), allColumns, pkColumns, pkValues);
+        Map<String, Object> rowData = fetchFullRow(sourceJdbc, sourceDbType, dto.getSourceSchemaName(), dto.getTableName(), allColumns, pkColumns, pkValues);
 
         RowDiff diff = new RowDiff();
         diff.setDiffType("ADDED");
@@ -570,7 +570,7 @@ public class DataCompareServiceImpl implements DataCompareService {
                                      List<String> allColumns, String targetDbType,
                                      DataCompareDTO dto, JdbcTemplate targetJdbc) {
         Map<String, Object> pkValues = extractPkValues(pkColumns, checksumRow);
-        Map<String, Object> rowData = fetchFullRow(targetJdbc, targetDbType, dto.getTableName(), allColumns, pkColumns, pkValues);
+        Map<String, Object> rowData = fetchFullRow(targetJdbc, targetDbType, dto.getTargetSchemaName(), dto.getTableName(), allColumns, pkColumns, pkValues);
 
         RowDiff diff = new RowDiff();
         diff.setDiffType("DELETED");
@@ -584,8 +584,8 @@ public class DataCompareServiceImpl implements DataCompareService {
                                       List<String> allColumns, String sourceDbType, String targetDbType,
                                       DataCompareDTO dto, JdbcTemplate sourceJdbc, JdbcTemplate targetJdbc) {
         Map<String, Object> pkValues = extractPkValues(pkColumns, checksumRow);
-        Map<String, Object> sourceValues = fetchFullRow(sourceJdbc, sourceDbType, dto.getTableName(), allColumns, pkColumns, pkValues);
-        Map<String, Object> targetValues = fetchFullRow(targetJdbc, targetDbType, dto.getTableName(), allColumns, pkColumns, pkValues);
+        Map<String, Object> sourceValues = fetchFullRow(sourceJdbc, sourceDbType, dto.getSourceSchemaName(), dto.getTableName(), allColumns, pkColumns, pkValues);
+        Map<String, Object> targetValues = fetchFullRow(targetJdbc, targetDbType, dto.getTargetSchemaName(), dto.getTableName(), allColumns, pkColumns, pkValues);
 
         // 找出差异列
         List<String> diffColumns = new ArrayList<>();
@@ -614,9 +614,9 @@ public class DataCompareServiceImpl implements DataCompareService {
         return pkValues;
     }
 
-    private Map<String, Object> fetchFullRow(JdbcTemplate jdbc, String dbType, String tableName,
+    private Map<String, Object> fetchFullRow(JdbcTemplate jdbc, String dbType, String schemaName, String tableName,
                                              List<String> columns, List<String> pkColumns, Map<String, Object> pkValues) {
-        String qTable = q(tableName, dbType);
+        String qTable = qualifiedTable(dbType, schemaName, tableName);
         String whereClause = pkColumns.stream()
                 .map(c -> q(c, dbType) + " = ?")
                 .collect(Collectors.joining(" AND "));
@@ -656,10 +656,10 @@ public class DataCompareServiceImpl implements DataCompareService {
         return resolved;
     }
 
-    private Map<String, Map<String, Object>> fetchRowsByKeys(JdbcTemplate jdbc, String dbType, String tableName,
+    private Map<String, Map<String, Object>> fetchRowsByKeys(JdbcTemplate jdbc, String dbType, String schemaName, String tableName,
                                                              List<String> selectColumns, List<String> keyColumns,
                                                              List<Map<String, Object>> keys) {
-        String qTable = q(tableName, dbType);
+        String qTable = qualifiedTable(dbType, schemaName, tableName);
         String selectCols = selectColumns.stream().map(c -> q(c, dbType)).collect(Collectors.joining(", "));
         String whereClause = keyColumns.stream()
                 .map(c -> q(c, dbType) + " = ?")
@@ -721,9 +721,9 @@ public class DataCompareServiceImpl implements DataCompareService {
         return value;
     }
 
-    private long countRows(Long dataSourceId, String databaseName, String tableName, String dbType) {
-        JdbcTemplate jdbc = getJdbcTemplate(dataSourceId, databaseName, null);
-        String qTable = q(tableName, dbType);
+    private long countRows(Long dataSourceId, String databaseName, String schemaName, String tableName, String dbType) {
+        JdbcTemplate jdbc = getJdbcTemplate(dataSourceId, databaseName, schemaName);
+        String qTable = qualifiedTable(dbType, schemaName, tableName);
         try {
             return Objects.requireNonNullElse(jdbc.queryForObject("SELECT COUNT(*) FROM " + qTable, Long.class), 0L);
         } catch (Exception e) {
@@ -733,8 +733,8 @@ public class DataCompareServiceImpl implements DataCompareService {
 
     // ==================== DML SQL 生成 ====================
 
-    private String buildInsertSql(String dbType, String tableName, List<String> columns, Map<String, Object> values) {
-        String qTable = q(tableName, dbType);
+    private String buildInsertSql(String dbType, String schemaName, String tableName, List<String> columns, Map<String, Object> values) {
+        String qTable = qualifiedTable(dbType, schemaName, tableName);
         // 只插入有值的列
         List<String> insertCols = new ArrayList<>();
         List<String> insertVals = new ArrayList<>();
@@ -748,16 +748,16 @@ public class DataCompareServiceImpl implements DataCompareService {
                 String.join(", ", insertVals) + ")";
     }
 
-    private String buildDeleteSql(String dbType, String tableName, Map<String, Object> pkValues) {
-        String qTable = q(tableName, dbType);
+    private String buildDeleteSql(String dbType, String schemaName, String tableName, Map<String, Object> pkValues) {
+        String qTable = qualifiedTable(dbType, schemaName, tableName);
         String where = pkValues.entrySet().stream()
                 .map(e -> q(e.getKey(), dbType) + " = " + formatSqlValue(e.getValue(), dbType))
                 .collect(Collectors.joining(" AND "));
         return "DELETE FROM " + qTable + " WHERE " + where;
     }
 
-    private String buildUpdateSql(String dbType, String tableName, Map<String, Object> setValues, Map<String, Object> pkValues) {
-        String qTable = q(tableName, dbType);
+    private String buildUpdateSql(String dbType, String schemaName, String tableName, Map<String, Object> setValues, Map<String, Object> pkValues) {
+        String qTable = qualifiedTable(dbType, schemaName, tableName);
         String setClause = setValues.entrySet().stream()
                 .map(e -> q(e.getKey(), dbType) + " = " + formatSqlValue(e.getValue(), dbType))
                 .collect(Collectors.joining(", "));
@@ -795,6 +795,13 @@ public class DataCompareServiceImpl implements DataCompareService {
     }
 
     // ==================== 辅助方法 ====================
+
+    private String qualifiedTable(String dbType, String schemaName, String tableName) {
+        if (isPGFamily(dbType) && schemaName != null && !schemaName.isBlank()) {
+            return q(schemaName, dbType) + "." + q(tableName, dbType);
+        }
+        return q(tableName, dbType);
+    }
 
     private boolean isBlobType(String dataType) {
         if (dataType == null) return false;

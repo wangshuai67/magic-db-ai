@@ -183,7 +183,7 @@ public class DataTransferServiceImpl implements DataTransferService {
                 metadataService.getTables(
                     dto.getTargetDataSourceId(),
                     dto.getTargetDatabaseName(),
-                    null
+                    dto.getTargetSchemaName()
                 )
             );
             for (TableTransferConfig cfg : tableConfigs) {
@@ -202,7 +202,7 @@ public class DataTransferServiceImpl implements DataTransferService {
                 TableVO sourceMeta = metadataService.getTableDetail(
                     dto.getSourceDataSourceId(),
                     dto.getSourceDatabaseName(),
-                    null,
+                    dto.getSourceSchemaName(),
                     srcTable
                 );
                 List<DataMigrationPrecheckVO.ColumnMappingPrecheck> mappings =
@@ -248,12 +248,12 @@ public class DataTransferServiceImpl implements DataTransferService {
             List<String> sourceTables = metadataService.getTables(
                 dto.getSourceDataSourceId(),
                 dto.getSourceDatabaseName(),
-                null
+                dto.getSourceSchemaName()
             );
             List<String> targetTables = metadataService.getTables(
                 dto.getTargetDataSourceId(),
                 dto.getTargetDatabaseName(),
-                null
+                dto.getTargetSchemaName()
             );
             Set<String> targetTableSet = new HashSet<>(targetTables);
 
@@ -276,7 +276,7 @@ public class DataTransferServiceImpl implements DataTransferService {
                 TableVO sourceMeta = metadataService.getTableDetail(
                     dto.getSourceDataSourceId(),
                     dto.getSourceDatabaseName(),
-                    null,
+                    dto.getSourceSchemaName(),
                     srcTable
                 );
                 for (TableVO.ColumnVO col : sourceMeta.getColumns()) {
@@ -365,13 +365,21 @@ public class DataTransferServiceImpl implements DataTransferService {
 
         String sourceDbType = resolveDbType(dto.getSourceDataSourceId());
         String targetDbType = resolveDbType(dto.getTargetDataSourceId());
+        String sourceSqlSchema = effectiveSqlSchema(
+            dto.getSourceSchemaName(), dto.getSourceDatabaseName(), sourceDbType
+        );
+        String targetSqlSchema = effectiveSqlSchema(
+            dto.getTargetSchemaName(), dto.getTargetDatabaseName(), targetDbType
+        );
         JdbcTemplate sourceJdbc = getJdbcTemplate(
             dto.getSourceDataSourceId(),
-            dto.getSourceDatabaseName()
+            dto.getSourceDatabaseName(),
+            dto.getSourceSchemaName()
         );
         JdbcTemplate targetJdbc = getJdbcTemplate(
             dto.getTargetDataSourceId(),
-            dto.getTargetDatabaseName()
+            dto.getTargetDatabaseName(),
+            dto.getTargetSchemaName()
         );
 
         for (int i = 0; i < dto.getTables().size(); i++) {
@@ -419,8 +427,8 @@ public class DataTransferServiceImpl implements DataTransferService {
                         normalizeBatchSize(dto.getBatchSize()),
                         progress,
                         taskId,
-                        dto.getSourceDatabaseName(),
-                        dto.getTargetDatabaseName()
+                        sourceSqlSchema,
+                        targetSqlSchema
                     );
                     totalRows += rows;
                 }
@@ -554,7 +562,7 @@ public class DataTransferServiceImpl implements DataTransferService {
             TableVO sourceMeta = metadataService.getTableDetail(
                 dto.getSourceDataSourceId(),
                 dto.getSourceDatabaseName(),
-                null,
+                effectiveSqlSchema(dto.getSourceSchemaName(), dto.getSourceDatabaseName(), sourceDbType),
                 cfg.getSourceTableName()
             );
             String tgtTable =
@@ -563,7 +571,11 @@ public class DataTransferServiceImpl implements DataTransferService {
                     : cfg.getSourceTableName();
             StringBuilder sb = new StringBuilder();
             sb.append("CREATE TABLE ")
-                .append(SqlDialectHelper.q(tgtTable, targetDbType))
+                .append(qualifyTableName(
+                    tgtTable,
+                    effectiveSqlSchema(dto.getTargetSchemaName(), dto.getTargetDatabaseName(), targetDbType),
+                    targetDbType
+                ))
                 .append(" (\n");
 
             List<String> colDefs = new ArrayList<>();
@@ -679,8 +691,8 @@ public class DataTransferServiceImpl implements DataTransferService {
         int batchSize,
         DataTransferProgressVO progress,
         String taskId,
-        String srcDatabase,
-        String tgtDatabase
+        String srcSchema,
+        String tgtSchema
     ) {
         // Resolve db types once to avoid repeated connection metadata lookups
         String srcDbType = resolveDbTypeFromJdbc(sourceJdbc);
@@ -698,9 +710,9 @@ public class DataTransferServiceImpl implements DataTransferService {
             }
         }
 
-        // Oracle 需要 schema.table 格式，否则即使切换了 current_schema 仍可能找不到表
-        String srcQualified = qualifyTableName(srcTable, srcDatabase, srcDbType);
-        String tgtQualified = qualifyTableName(tgtTable, tgtDatabase, tgtDbType);
+        // PostgreSQL/Oracle 使用显式 schema.table，不能依赖连接级上下文或 search_path。
+        String srcQualified = qualifyTableName(srcTable, srcSchema, srcDbType);
+        String tgtQualified = qualifyTableName(tgtTable, tgtSchema, tgtDbType);
 
         // Get total count
         Long total = sourceJdbc.queryForObject(
@@ -711,7 +723,7 @@ public class DataTransferServiceImpl implements DataTransferService {
 
         // 分页必须带稳定排序,否则 LIMIT/OFFSET 跨批可能重复/漏行。优先按主键排序;
         // 无主键时退回无序分页(记 warn),避免因排序 LOB 列等报错。
-        List<String> pkColumns = resolvePrimaryKeyColumns(sourceJdbc, srcTable);
+        List<String> pkColumns = resolvePrimaryKeyColumns(sourceJdbc, srcTable, srcSchema);
         String orderByClause = "";
         if (!pkColumns.isEmpty()) {
             orderByClause = " ORDER BY " + pkColumns.stream()
@@ -804,7 +816,7 @@ public class DataTransferServiceImpl implements DataTransferService {
             List<String> sourceTables = metadataService.getTables(
                 dto.getSourceDataSourceId(),
                 dto.getSourceDatabaseName(),
-                null
+                dto.getSourceSchemaName()
             );
             List<TableTransferConfig> configs = new ArrayList<>();
             for (String table : sourceTables) {
@@ -1093,11 +1105,12 @@ public class DataTransferServiceImpl implements DataTransferService {
      * 通过 JDBC 元数据取源表主键列(按 KEY_SEQ 排序)。取不到时返回空列表,
      * 调用方据此决定是否降级为无序分页。
      */
-    private List<String> resolvePrimaryKeyColumns(JdbcTemplate jdbc, String table) {
+    private List<String> resolvePrimaryKeyColumns(JdbcTemplate jdbc, String table, String schema) {
         try {
             List<String> pk = jdbc.execute((Connection conn) -> {
                 java.util.TreeMap<Short, String> bySeq = new java.util.TreeMap<>();
-                try (ResultSet rs = conn.getMetaData().getPrimaryKeys(conn.getCatalog(), conn.getSchema(), table)) {
+                String metadataSchema = schema != null && !schema.isBlank() ? schema : conn.getSchema();
+                try (ResultSet rs = conn.getMetaData().getPrimaryKeys(conn.getCatalog(), metadataSchema, table)) {
                     while (rs.next()) {
                         bySeq.put(rs.getShort("KEY_SEQ"), rs.getString("COLUMN_NAME"));
                     }
@@ -1112,12 +1125,8 @@ public class DataTransferServiceImpl implements DataTransferService {
     }
 
     private String resolveDbTypeFromJdbc(JdbcTemplate jdbc) {
-        try {
-            String url = jdbc
-                .getDataSource()
-                .getConnection()
-                .getMetaData()
-                .getURL();
+        try (Connection connection = jdbc.getDataSource().getConnection()) {
+            String url = connection.getMetaData().getURL();
             if (url == null) return "UNKNOWN";
             String lower = url.toLowerCase(Locale.ROOT);
             if (lower.contains("postgresql")) return "POSTGRESQL";
@@ -1148,7 +1157,8 @@ public class DataTransferServiceImpl implements DataTransferService {
 
     private JdbcTemplate getJdbcTemplate(
         Long dataSourceId,
-        String databaseName
+        String databaseName,
+        String schemaName
     ) {
         DataSource config = dataSourceMapper.selectById(dataSourceId);
         if (config == null) throw new BusinessException(
@@ -1166,7 +1176,7 @@ public class DataTransferServiceImpl implements DataTransferService {
                 jdbc,
                 config.getDbType(),
                 databaseName,
-                null
+                schemaName
             );
             return jdbc;
         } catch (Exception e) {
@@ -1335,21 +1345,26 @@ public class DataTransferServiceImpl implements DataTransferService {
         return !noSize.contains(upper);
     }
 
+    private String effectiveSqlSchema(String schemaName, String databaseName, String dbType) {
+        if (schemaName != null && !schemaName.isBlank()) return schemaName;
+        // Oracle historically used databaseName as the owner/schema input.
+        // Preserve that compatibility without ever treating a PostgreSQL database as a schema.
+        return SqlDialectHelper.isOracleFamily(dbType) ? databaseName : schemaName;
+    }
+
     /**
-     * 为 Oracle 等数据库生成 schema.table 格式的全限定表名。
-     * Oracle 即使执行了 ALTER SESSION SET CURRENT_SCHEMA，DbContextSwitcher 切换后仍可能找不到表，
-     * 必须显式用 schema.table 格式才能稳定访问。
+     * 为 PostgreSQL/Oracle 生成 schema.table 格式的全限定表名。
+     * 其他方言保留既有行为，由数据库上下文负责切库/切 schema。
      */
-    private String qualifyTableName(String tableName, String databaseOrSchema, String dbType) {
-        if (databaseOrSchema == null || databaseOrSchema.isBlank()) {
+    private String qualifyTableName(String tableName, String schemaName, String dbType) {
+        if (schemaName == null || schemaName.isBlank()) {
             return SqlDialectHelper.q(tableName, dbType);
         }
-        if ("ORACLE".equalsIgnoreCase(dbType)) {
-            // Oracle: schema.table，两部分都要引号
-            return SqlDialectHelper.q(databaseOrSchema, dbType) + "." +
+        if (SqlDialectHelper.isPGFamily(dbType) || SqlDialectHelper.isOracleFamily(dbType)) {
+            return SqlDialectHelper.q(schemaName, dbType) + "." +
                    SqlDialectHelper.q(tableName, dbType);
         }
-        // 其他数据库暂不强制 schema 前缀，DbContextSwitcher 切换后能正常访问
+        // 其他数据库暂不强制 schema 前缀，保持既有上下文切换行为
         return SqlDialectHelper.q(tableName, dbType);
     }
 

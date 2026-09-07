@@ -1,7 +1,9 @@
 import { expect, test, type APIRequestContext, type APIResponse, type Locator, type Page } from '../fixtures/authenticated.fixture'
-import { apiExecuteSelect } from '../helpers/api-helpers'
-import { cleanupDataSource, prepareToolDataSource } from '../helpers/tools-helpers'
-import { runCleanupActions } from '../helpers/cleanup-helpers'
+import { apiExecuteSelect, apiGetDatabases, apiTestConnection } from '../helpers/api-helpers'
+import { cleanupDataSource, prepareToolDataSource, runToolCleanupLifo } from '../helpers/tools-helpers'
+
+test.skip(!/^(1|true|yes|on)$/i.test(process.env.ENABLE_REAL_DB_TESTS?.trim() || ''), '真实 DB 测试需显式开启')
+test.use({ trace: 'off', screenshot: 'off', video: 'off' })
 
 const API_BASE_URL = `${process.env.TEST_BASE_URL || 'http://localhost:18080'}/api`
 
@@ -98,6 +100,76 @@ async function waitForProcessMarkerGone(
     timeout,
     message: `被 Kill 的查询 ${marker} 在真实进程列表里仍在运行`,
   }).toBe(false)
+}
+
+async function killOwnedMysqlProcess(
+  request: APIRequestContext,
+  dataSourceId: number,
+  processId: string | undefined,
+  marker: string,
+): Promise<void> {
+  const markerMatches = (await getProcessList(request, dataSourceId)).filter(item => (
+    String(item.info || '').includes(marker)
+  ))
+  if (markerMatches.length > 1) {
+    throw new Error(`唯一 marker ${marker} 匹配到 ${markerMatches.length} 个 MySQL 进程，拒绝清理`)
+  }
+  const ownedProcess = processId === undefined
+    ? markerMatches[0]
+    : markerMatches.find(item => String(item.id) === processId)
+  if (!ownedProcess) return
+
+  const ownedProcessId = String(ownedProcess.id)
+  const response = await request.post(`${API_BASE_URL}/monitoring/kill-process`, {
+    params: { dataSourceId, processId: ownedProcessId },
+    timeout: 30_000,
+  })
+  const body = await readEnvelope<boolean>(response)
+  if (body.code !== 200 || body.data !== true) {
+    throw new Error(`清理本轮 MySQL 进程 ${ownedProcessId} 失败: ${body.message}`)
+  }
+  await waitForProcessMarkerGone(request, dataSourceId, marker)
+}
+
+async function assertMysqlProcessMarkerAbsent(
+  request: APIRequestContext,
+  dataSourceId: number,
+  databaseName: string,
+  marker: string,
+): Promise<void> {
+  const splitAt = Math.floor(marker.length / 2)
+  const markerLeft = marker.slice(0, splitAt).replace(/'/g, "''")
+  const markerRight = marker.slice(splitAt).replace(/'/g, "''")
+  const result = await apiExecuteSelect(request, {
+    dataSourceId,
+    databaseName,
+    sql: `SELECT COUNT(*) AS marker_count FROM information_schema.PROCESSLIST WHERE ID <> CONNECTION_ID() AND INFO IS NOT NULL AND LOCATE(CONCAT('${markerLeft}', '${markerRight}'), INFO) > 0`,
+    maxRows: 10,
+  })
+  expect(result.success, result.message).toBe(true)
+  const count = result.data[0]?.marker_count ?? result.data[0]?.MARKER_COUNT
+  expect(Number(count), `information_schema.PROCESSLIST 仍残留本轮 marker ${marker}`).toBe(0)
+  const monitoringRows = (await getProcessList(request, dataSourceId)).filter(item => (
+    String(item.info || '').includes(marker)
+  ))
+  expect(monitoringRows, `监控 API 仍残留本轮 marker ${marker}`).toEqual([])
+}
+
+async function assertMysqlConnectionRecovered(
+  request: APIRequestContext,
+  dataSourceId: number,
+  databaseName: string,
+): Promise<void> {
+  expect(await apiTestConnection(request, dataSourceId), 'Kill 后数据源连接测试必须恢复').toBe(true)
+  const recovered = await apiExecuteSelect(request, {
+    dataSourceId,
+    databaseName,
+    sql: 'SELECT 1 AS connection_ok',
+    maxRows: 1,
+  })
+  expect(recovered.success, recovered.message).toBe(true)
+  expect(Number(recovered.data[0]?.connection_ok ?? recovered.data[0]?.CONNECTION_OK)).toBe(1)
+  expect(await apiGetDatabases(request, dataSourceId), 'Kill 后 metadata 必须恢复').toContain(databaseName)
 }
 
 async function findConnectionNode(page: Page, connectionName: string): Promise<Locator> {
@@ -232,7 +304,7 @@ type MonitorDialect = {
 
 const MONITOR_DIALECTS: MonitorDialect[] = [
   {
-    dbType: 'MySQL',
+    dbType: 'Percona Server for MySQL',
     connInfoLabel: 'MySQL',
     knownVariable: 'max_connections',
     longQuery: marker => `SELECT SLEEP(60) /* ${marker} */`,
@@ -414,20 +486,30 @@ test.describe('真实 DB - 服务器监控与 Kill 加固', () => {
           page.off('request', statusListener)
         }
       } finally {
-        await runCleanupActions([
+        await runToolCleanupLifo([
+          { label: `delete server monitor data source ${dsId}`, run: () => cleanupDataSource(request, dsId, name) },
           { label: 'close server monitor dialog', run: () => closeMonitorDialog(page) },
-          { label: `delete server monitor data source ${dsId}`, run: () => cleanupDataSource(request, dsId) },
-        ], 'server monitor polling test')
+        ])
       }
     })
   }
 
   // 这条用例深度依赖 MySQL 语义（SLEEP 的返回行、被中断时的
-  // "Query execution was interrupted" 文案），所以显式钉在 MySQL 上，
-  // 不能让 prepareToolDataSource 回退到别的方言去跑 SLEEP(60)。
-  test('[MySQL] 长查询被 UI Kill，已结束进程错误可见且 UI 自动恢复', async ({ page, request }) => {
+  // "Query execution was interrupted" 文案），所以显式钉在 MySQL/testdata 上。
+  // 进程 ID 结束后可能被复用，禁止再向已经结束的旧 ID 发送 Kill。
+  test('[MySQL] 长查询被 UI Kill，仅终止本轮进程且连接恢复', async ({ page, request }) => {
     test.setTimeout(150_000)
-    const { dsId, name, db } = await prepareToolDataSource(request, 'server-monitor-kill', 'MySQL')
+    const { dsId, name, db, runId } = await prepareToolDataSource(
+      request,
+      'server-monitor-kill',
+      'Percona Server for MySQL',
+      'magic_test',
+    )
+    const killMarker = `mdb_e2e_${runId}_server_monitor_kill`
+    expect(killMarker).toMatch(/^mdb_e2e_[a-z0-9_]+_server_monitor_kill$/)
+    let liveProcessId: string | undefined
+    let longQuery: ReturnType<typeof apiExecuteSelect> | undefined
+    let primaryError: unknown
 
     try {
       await page.setViewportSize({ width: 1600, height: 1100 })
@@ -441,17 +523,17 @@ test.describe('真实 DB - 服务器监控与 Kill 加固', () => {
       const dialog = monitorDialog(page)
       await expect(dialog).toBeVisible({ timeout: 20_000 })
 
-      const killMarker = `magic_e2e_kill_${Date.now()}`
-      const longQuery = apiExecuteSelect(request, {
+      longQuery = apiExecuteSelect(request, {
         dataSourceId: dsId,
         databaseName: db.databaseName,
         sql: `SELECT SLEEP(60) /* ${killMarker} */`,
         maxRows: 10,
       })
       const liveProcess = await waitForProcess(request, dsId, killMarker)
+      liveProcessId = String(liveProcess.id)
       const liveRow = await refreshProcessUntilVisible(dialog, killMarker)
       const liveUiProcessId = await readProcessIdFromRow(liveRow)
-      expect(liveUiProcessId).toBe(String(liveProcess.id))
+      expect(liveUiProcessId).toBe(liveProcessId)
 
       await liveRow.getByRole('button', { name: 'Kill' }).click()
       const confirm = page.locator('.el-popper:visible').filter({ hasText: '确认终止此数据库进程？' })
@@ -461,57 +543,33 @@ test.describe('真实 DB - 服务器监控与 Kill 加固', () => {
       ))
       await confirm.getByRole('button', { name: '确定' }).click()
       const killRequest = await killRequestPromise
-      expect(new URL(killRequest.url()).searchParams.get('processId')).toBe(liveUiProcessId)
-      await expect(page.locator('.el-message')).toContainText(`进程 ${liveUiProcessId} 已终止`)
+      expect(new URL(killRequest.url()).searchParams.get('processId')).toBe(liveProcessId)
+      await expect(page.locator('.el-message')).toContainText(`进程 ${liveProcessId} 已终止`)
 
       const interrupted = await longQuery
       expect(interrupted.success).toBe(false)
-      expect(interrupted.message).toMatch(/lost|interrupt|cancel|closed|response/i)
-      await waitForProcessGone(request, dsId, liveUiProcessId)
+      expect(interrupted.message).toMatch(/Query execution was interrupted|Communications link failure|\b08S01\b/i)
+      await waitForProcessGone(request, dsId, liveProcessId)
+      await waitForProcessMarkerGone(request, dsId, killMarker)
       await expect(dialog.locator('.el-table__row').filter({ hasText: killMarker })).toHaveCount(0, { timeout: 30_000 })
-
-      const staleMarker = `magic_e2e_stale_${Date.now()}`
-      const shortQuery = apiExecuteSelect(request, {
-        dataSourceId: dsId,
-        databaseName: db.databaseName,
-        sql: `SELECT SLEEP(3) /* ${staleMarker} */`,
-        maxRows: 10,
-      })
-      const staleProcess = await waitForProcess(request, dsId, staleMarker)
-      const staleRow = await refreshProcessUntilVisible(dialog, staleMarker)
-      const staleUiProcessId = await readProcessIdFromRow(staleRow)
-      expect(staleUiProcessId).toBe(String(staleProcess.id))
-      const completed = await shortQuery
-      expect(completed.success).toBe(true)
-      const cleanupKillResponse = await request.post(`${API_BASE_URL}/monitoring/kill-process`, {
-        params: { dataSourceId: dsId, processId: staleProcess.id },
-        timeout: 30_000,
-      })
-      const cleanupKill = await readEnvelope<boolean>(cleanupKillResponse)
-      if (cleanupKill.code === 200) {
-        expect(cleanupKill.data).toBe(true)
-      } else {
-        expect(cleanupKill.code).toBe(500)
-        expect(cleanupKill.message).toMatch(/Query execution was interrupted/i)
-      }
-      await waitForProcessGone(request, dsId, String(staleProcess.id))
-
-      await staleRow.getByRole('button', { name: 'Kill' }).click()
-      const staleConfirm = page.locator('.el-popper:visible').filter({ hasText: '确认终止此数据库进程？' })
-      const staleKillRequestPromise = page.waitForRequest(request => (
-        request.url().includes('/api/monitoring/kill-process') && request.method() === 'POST'
-      ))
-      await staleConfirm.getByRole('button', { name: '确定' }).click()
-      const staleKillRequest = await staleKillRequestPromise
-      expect(new URL(staleKillRequest.url()).searchParams.get('processId')).toBe(staleUiProcessId)
-      await expect(page.locator('.el-message--error')).toContainText(`进程 ${staleUiProcessId} 已结束或不存在`, { timeout: 30_000 })
-      await expect(dialog.locator('.el-table__row').filter({ hasText: staleMarker })).toHaveCount(0, { timeout: 30_000 })
+      await assertMysqlProcessMarkerAbsent(request, dsId, db.databaseName, killMarker)
+      await assertMysqlConnectionRecovered(request, dsId, db.databaseName)
       await expect(dialog.getByRole('button', { name: '刷新进程' })).toBeEnabled()
+    } catch (error) {
+      primaryError = error
     } finally {
-      await runCleanupActions([
+      await runToolCleanupLifo([
+        { label: `delete server monitor data source ${dsId}`, run: () => cleanupDataSource(request, dsId, name) },
         { label: 'close server monitor dialog', run: () => closeMonitorDialog(page) },
-        { label: `delete server monitor data source ${dsId}`, run: () => cleanupDataSource(request, dsId) },
-      ], 'server monitor kill test')
+        {
+          label: `kill owned MySQL process ${killMarker}`,
+          run: async () => {
+            await killOwnedMysqlProcess(request, dsId, liveProcessId, killMarker)
+            if (longQuery) await longQuery.catch(() => undefined)
+            await assertMysqlProcessMarkerAbsent(request, dsId, db.databaseName, killMarker)
+          },
+        },
+      ], primaryError)
     }
   })
 
@@ -519,7 +577,7 @@ test.describe('真实 DB - 服务器监控与 Kill 加固', () => {
   // "Query execution was interrupted" 文案），不适合直接套到其他方言。
   // 这里为非 MySQL 方言补一条只覆盖 Kill 主路径的用例：
   // 起长查询 → 在 UI 进程列表里找到 → Kill → 确认真的消失。
-  for (const dialect of MONITOR_DIALECTS.filter(d => d.dbType !== 'MySQL' && d.longQuery)) {
+  for (const dialect of MONITOR_DIALECTS.filter(d => d.dbType !== 'Percona Server for MySQL' && d.longQuery)) {
     test(`[${dialect.dbType}] 真实长查询能在 UI 进程列表里被 Kill 掉`, async ({ page, request }) => {
       test.setTimeout(180_000)
       let prepared: Awaited<ReturnType<typeof prepareToolDataSource>>
@@ -529,7 +587,7 @@ test.describe('真实 DB - 服务器监控与 Kill 加固', () => {
         test.skip(true, `${dialect.dbType} 无可用配置：${(error as Error).message}`)
         return
       }
-      const { dsId, name, db } = prepared
+      const { dsId, name, db, runId } = prepared
 
       try {
         await page.setViewportSize({ width: 1600, height: 1100 })
@@ -543,7 +601,7 @@ test.describe('真实 DB - 服务器监控与 Kill 加固', () => {
         const dialog = monitorDialog(page)
         await expect(dialog).toBeVisible({ timeout: 20_000 })
 
-        const killMarker = `magic_e2e_kill_${Date.now()}`
+        const killMarker = `mdb_e2e_${runId}_server_monitor_kill_${dialect.dbType.toLowerCase()}`
         // 故意不 await：这条查询要一直挂着，等 UI 把它 Kill 掉
         const longQuery = apiExecuteSelect(request, {
           dataSourceId: dsId,
@@ -589,10 +647,10 @@ test.describe('真实 DB - 服务器监控与 Kill 加固', () => {
         await expect(dialog.getByRole('button', { name: '刷新进程' })).toBeEnabled()
         await longQuery
       } finally {
-        await runCleanupActions([
+        await runToolCleanupLifo([
+          { label: `delete server monitor data source ${dsId}`, run: () => cleanupDataSource(request, dsId, name) },
           { label: 'close server monitor dialog', run: () => closeMonitorDialog(page) },
-          { label: `delete server monitor data source ${dsId}`, run: () => cleanupDataSource(request, dsId) },
-        ], `server monitor kill test (${dialect.dbType})`)
+        ])
       }
     })
   }

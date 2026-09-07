@@ -162,10 +162,10 @@ class P1DriverRegistryCurationTest {
             }
         }
 
-        assertEquals(16, registry.path("revision").asInt());
-        assertEquals(8, allowlist.path("revision").asInt());
-        assertEquals(36, registrySets.size());
-        assertEquals(36, approvedLocks.size());
+        assertEquals(17, registry.path("revision").asInt());
+        assertEquals(9, allowlist.path("revision").asInt());
+        assertEquals(35, registrySets.size());
+        assertEquals(35, approvedLocks.size());
         assertEquals(registrySets.keySet(), approvedLocks.keySet());
         assertEquals(registryDriverBySet, approvedDriverBySet);
         registrySets.forEach((id, set) -> {

@@ -144,29 +144,37 @@ public class SyncServiceImpl implements SyncService {
     @Override
     public SyncScriptResultVO generateSyncScripts(SyncScriptDTO dto) throws SQLException {
         String targetDbType = resolveDbType(dto.getTargetDataSourceId());
+        String targetSchemaName = dto.getTargetSchemaName();
+        if (isPGFamily(targetDbType) && (targetSchemaName == null || targetSchemaName.isBlank())) {
+            throw new BusinessException("PostgreSQL 数据同步生成脚本必须指定目标 schema");
+        }
         List<SyncScriptResultVO.ScriptItem> scripts = new ArrayList<>();
 
         // Get source and target table lists
         List<String> sourceTables = metadataService.getTables(dto.getSourceDataSourceId(), dto.getSourceDatabaseName(), dto.getSourceSchemaName());
-        List<String> targetTables = metadataService.getTables(dto.getTargetDataSourceId(), dto.getTargetDatabaseName(), dto.getTargetSchemaName());
+        List<String> targetTables = metadataService.getTables(dto.getTargetDataSourceId(), dto.getTargetDatabaseName(), targetSchemaName);
         Set<String> targetSet = new HashSet<>(targetTables);
+        Map<String, TableVO> addedTables = new LinkedHashMap<>();
 
         for (String tableName : dto.getTableNames()) {
             if (!targetSet.contains(tableName) && sourceTables.contains(tableName)) {
-                // ADD — generate CREATE TABLE
-                generateCreateTableScript(dto, targetDbType, tableName, scripts);
+                // ADD — generate CREATE TABLE and indexes first; defer FKs until all selected tables exist.
+                addedTables.put(tableName,
+                        generateCreateTableScript(dto, targetDbType, targetSchemaName, tableName, scripts));
             } else if (targetSet.contains(tableName) && !sourceTables.contains(tableName)) {
                 // DROP
                 SyncScriptResultVO.ScriptItem item = new SyncScriptResultVO.ScriptItem();
                 item.setType("DROP_TABLE");
                 item.setLabel("删除表: " + tableName);
-                item.setSql("DROP TABLE " + q(tableName, targetDbType) + ";\n");
+                item.setSql("DROP TABLE " + qualifiedTargetObject(tableName, targetSchemaName, targetDbType) + ";\n");
                 scripts.add(item);
             } else if (targetSet.contains(tableName) && sourceTables.contains(tableName)) {
                 // MODIFY — generate ALTER statements
-                generateAlterScripts(dto, targetDbType, tableName, scripts);
+                generateAlterScripts(dto, targetDbType, targetSchemaName, tableName, scripts);
             }
         }
+        addedTables.forEach((tableName, table) ->
+                appendPostgresForeignKeyScripts(table, targetSchemaName, tableName, targetDbType, scripts));
 
         SyncScriptResultVO result = new SyncScriptResultVO();
         result.setScripts(scripts);
@@ -231,32 +239,36 @@ public class SyncServiceImpl implements SyncService {
 
     // ==================== Private: Script Generation ====================
 
-    private void generateCreateTableScript(SyncScriptDTO dto, String dbType, String tableName,
-                                           List<SyncScriptResultVO.ScriptItem> scripts) throws SQLException {
+    private TableVO generateCreateTableScript(SyncScriptDTO dto, String dbType, String targetSchemaName,
+                                              String tableName, List<SyncScriptResultVO.ScriptItem> scripts) throws SQLException {
         TableVO table = metadataService.getTableDetail(
                 dto.getSourceDataSourceId(), dto.getSourceDatabaseName(), dto.getSourceSchemaName(), tableName);
         SyncScriptResultVO.ScriptItem item = new SyncScriptResultVO.ScriptItem();
         item.setType("CREATE_TABLE");
         item.setLabel("创建表: " + tableName);
-        item.setSql(buildCreateTableSql(table, tableName, dbType, false));
+        item.setSql(buildCreateTableSql(table, targetSchemaName, tableName, dbType, false));
         scripts.add(item);
-        appendNamedIndexScripts(table, tableName, dbType, scripts);
+        appendNamedIndexScripts(table, targetSchemaName, tableName, dbType, scripts);
+        return table;
     }
 
-    private void generateAlterScripts(SyncScriptDTO dto, String dbType, String tableName,
-                                      List<SyncScriptResultVO.ScriptItem> scripts) throws SQLException {
+    private void generateAlterScripts(SyncScriptDTO dto, String dbType, String targetSchemaName,
+                                      String tableName, List<SyncScriptResultVO.ScriptItem> scripts) throws SQLException {
         TableVO src = metadataService.getTableDetail(dto.getSourceDataSourceId(), dto.getSourceDatabaseName(), dto.getSourceSchemaName(), tableName);
-        TableVO tgt = metadataService.getTableDetail(dto.getTargetDataSourceId(), dto.getTargetDatabaseName(), dto.getTargetSchemaName(), tableName);
+        TableVO tgt = metadataService.getTableDetail(dto.getTargetDataSourceId(), dto.getTargetDatabaseName(), targetSchemaName, tableName);
 
         // Use engine to get structured diffs, then generate scripts from them
         List<SyncCompareResultVO.ColumnDiff> colDiffs = StructureCompareEngine.diffColumns(src.getColumns(), tgt.getColumns());
         boolean isMySQL = isMySQLFamily(dbType);
         boolean isPG = isPGFamily(dbType);
+        String targetTable = qualifiedTargetObject(tableName, targetSchemaName, dbType);
 
         if (isSQLite(dbType) && !colDiffs.isEmpty()) {
             generateSqliteRebuildScript(src, tgt, tableName, dbType, scripts);
             return;
         }
+
+        appendPostgresForeignKeyDiffScripts(src, tgt, targetSchemaName, tableName, dbType, scripts, true);
 
         // Build column maps for script generation (need full ColumnVO for type details)
         Map<String, TableVO.ColumnVO> srcCols = src.getColumns() == null ? Map.of() :
@@ -269,7 +281,7 @@ public class SyncServiceImpl implements SyncService {
                     TableVO.ColumnVO col = srcCols.get(name);
                     if (col == null) continue;
                     StringBuilder sb = new StringBuilder();
-                    sb.append("ALTER TABLE ").append(q(tableName, dbType)).append(" ADD COLUMN ");
+                    sb.append("ALTER TABLE ").append(targetTable).append(" ADD COLUMN ");
                     sb.append(q(name, dbType)).append(" ").append(SqlDialectHelper.colTypeSql(col, dbType));
                     sb.append(SqlDialectHelper.nullabilityAndDefaultSql(
                             dbType,
@@ -285,7 +297,7 @@ public class SyncServiceImpl implements SyncService {
                     scripts.add(item);
                 }
                 case "DROP" -> {
-                    String sql = "ALTER TABLE " + q(tableName, dbType) + " DROP COLUMN " + q(name, dbType) + ";\n";
+                    String sql = "ALTER TABLE " + targetTable + " DROP COLUMN " + q(name, dbType) + ";\n";
                     SyncScriptResultVO.ScriptItem item = new SyncScriptResultVO.ScriptItem();
                     item.setType("ALTER_DROP_COLUMN");
                     item.setLabel(tableName + " → 删除列: " + name);
@@ -297,7 +309,7 @@ public class SyncServiceImpl implements SyncService {
                     if (s == null) continue;
                     StringBuilder sb = new StringBuilder();
                     if (isMySQL) {
-                        sb.append("ALTER TABLE ").append(q(tableName, dbType)).append(" MODIFY COLUMN ");
+                        sb.append("ALTER TABLE ").append(targetTable).append(" MODIFY COLUMN ");
                         sb.append(q(name, dbType)).append(" ").append(SqlDialectHelper.colTypeSql(s, dbType));
                         if (!Boolean.TRUE.equals(s.getNullable())) sb.append(" NOT NULL");
                         if (s.getDefaultValue() != null && !s.getDefaultValue().isEmpty()) {
@@ -311,34 +323,34 @@ public class SyncServiceImpl implements SyncService {
                                 StructureCompareEngine.norm(cd.getSourceDefault()),
                                 StructureCompareEngine.norm(cd.getTargetDefault()));
                         if (typeDiff) {
-                            sb.append("ALTER TABLE ").append(q(tableName, dbType))
+                            sb.append("ALTER TABLE ").append(targetTable)
                                     .append(" ALTER COLUMN ").append(q(name, dbType))
                                     .append(" TYPE ").append(SqlDialectHelper.colTypeSql(s, dbType)).append(";\n");
                         }
                         if (nullDiff) {
                             if (Boolean.TRUE.equals(s.getNullable())) {
-                                sb.append("ALTER TABLE ").append(q(tableName, dbType))
+                                sb.append("ALTER TABLE ").append(targetTable)
                                         .append(" ALTER COLUMN ").append(q(name, dbType))
                                         .append(" DROP NOT NULL;\n");
                             } else {
-                                sb.append("ALTER TABLE ").append(q(tableName, dbType))
+                                sb.append("ALTER TABLE ").append(targetTable)
                                         .append(" ALTER COLUMN ").append(q(name, dbType))
                                         .append(" SET NOT NULL;\n");
                             }
                         }
                         if (defaultDiff) {
                             if (s.getDefaultValue() != null && !s.getDefaultValue().isEmpty()) {
-                                sb.append("ALTER TABLE ").append(q(tableName, dbType))
+                                sb.append("ALTER TABLE ").append(targetTable)
                                         .append(" ALTER COLUMN ").append(q(name, dbType))
                                         .append(" SET DEFAULT ").append(syncDefaultValueSql(s.getDefaultValue(), dbType)).append(";\n");
                             } else {
-                                sb.append("ALTER TABLE ").append(q(tableName, dbType))
+                                sb.append("ALTER TABLE ").append(targetTable)
                                         .append(" ALTER COLUMN ").append(q(name, dbType))
                                         .append(" DROP DEFAULT;\n");
                             }
                         }
                     } else {
-                        sb.append("ALTER TABLE ").append(q(tableName, dbType)).append(" ALTER COLUMN ");
+                        sb.append("ALTER TABLE ").append(targetTable).append(" ALTER COLUMN ");
                         sb.append(q(name, dbType)).append(" ").append(SqlDialectHelper.colTypeSql(s, dbType));
                         if (!Boolean.TRUE.equals(s.getNullable())) sb.append(" NOT NULL");
                         sb.append(";\n");
@@ -365,9 +377,9 @@ public class SyncServiceImpl implements SyncService {
             if (!srcIdx.containsKey(idxName)) {
                 String sql;
                 if (isMySQL) {
-                    sql = "DROP INDEX " + q(idxName, dbType) + " ON " + q(tableName, dbType) + ";\n";
+                    sql = "DROP INDEX " + q(idxName, dbType) + " ON " + targetTable + ";\n";
                 } else {
-                    sql = "DROP INDEX " + q(idxName, dbType) + ";\n";
+                    sql = "DROP INDEX " + qualifiedTargetObject(idxName, targetSchemaName, dbType) + ";\n";
                 }
                 SyncScriptResultVO.ScriptItem item = new SyncScriptResultVO.ScriptItem();
                 item.setType("DROP_INDEX");
@@ -383,9 +395,8 @@ public class SyncServiceImpl implements SyncService {
             String uniqueStr = Boolean.TRUE.equals(sIdx.getUnique()) ? "UNIQUE " : "";
             String colList = String.join(", ", sIdx.getColumnNames().stream().map(c -> q(c, dbType)).toList());
             String sql = "CREATE " + uniqueStr + "INDEX " + q(idxName, dbType)
-                    + " ON " + q(tableName, dbType) + " (" + colList + ");\n";
+                    + " ON " + targetTable + " (" + colList + ");\n";
 
-            String type = tgtIdx.containsKey(idxName) ? "DROP_INDEX" : "ADD_INDEX";
             // For modified indexes, drop old first then create new
             if (tgtIdx.containsKey(idxName)) {
                 TableVO.IndexVO tIdx = tgtIdx.get(idxName);
@@ -394,8 +405,8 @@ public class SyncServiceImpl implements SyncService {
                 }
                 // Drop old
                 String dropSql = isMySQL
-                        ? "DROP INDEX " + q(idxName, dbType) + " ON " + q(tableName, dbType) + ";\n"
-                        : "DROP INDEX " + q(idxName, dbType) + ";\n";
+                        ? "DROP INDEX " + q(idxName, dbType) + " ON " + targetTable + ";\n"
+                        : "DROP INDEX " + qualifiedTargetObject(idxName, targetSchemaName, dbType) + ";\n";
                 SyncScriptResultVO.ScriptItem dropItem = new SyncScriptResultVO.ScriptItem();
                 dropItem.setType("DROP_INDEX");
                 dropItem.setLabel(tableName + " → 删除旧索引: " + idxName);
@@ -409,6 +420,8 @@ public class SyncServiceImpl implements SyncService {
             item.setSql(sql);
             scripts.add(item);
         }
+
+        appendPostgresForeignKeyDiffScripts(src, tgt, targetSchemaName, tableName, dbType, scripts, false);
     }
 
     // ==================== Private: Helpers ====================
@@ -417,8 +430,8 @@ public class SyncServiceImpl implements SyncService {
         return "SQLITE".equalsIgnoreCase(dbType);
     }
 
-    private String buildCreateTableSql(TableVO table, String tableName, String dbType,
-                                       boolean includeSqliteConstraints) {
+    private String buildCreateTableSql(TableVO table, String targetSchemaName, String tableName,
+                                       String dbType, boolean includeSqliteConstraints) {
         List<TableVO.ColumnVO> columns = table.getColumns() == null ? List.of() : table.getColumns();
         if (columns.isEmpty()) {
             throw new BusinessException("Cannot build table without columns: " + tableName);
@@ -464,7 +477,7 @@ public class SyncServiceImpl implements SyncService {
             appendSqliteCheckConstraints(table, dbType, definitions);
         }
 
-        return "CREATE TABLE " + q(tableName, dbType) + " (\n  "
+        return "CREATE TABLE " + qualifiedTargetObject(tableName, targetSchemaName, dbType) + " (\n  "
                 + String.join(",\n  ", definitions) + "\n);\n";
     }
 
@@ -549,7 +562,7 @@ public class SyncServiceImpl implements SyncService {
         }
 
         List<String> statements = new ArrayList<>();
-        statements.add(buildCreateTableSql(source, temporaryTable, dbType, true));
+        statements.add(buildCreateTableSql(source, null, temporaryTable, dbType, true));
         if (!commonSourceColumns.isEmpty()) {
             statements.add("INSERT INTO " + q(temporaryTable, dbType) + " ("
                     + commonSourceColumns.stream().map(column -> q(column, dbType)).collect(Collectors.joining(", "))
@@ -559,7 +572,7 @@ public class SyncServiceImpl implements SyncService {
         }
         statements.add("DROP TABLE " + q(tableName, dbType) + ";\n");
         statements.add("ALTER TABLE " + q(temporaryTable, dbType) + " RENAME TO " + q(tableName, dbType) + ";\n");
-        appendNamedIndexSql(source, tableName, dbType, statements);
+        appendNamedIndexSql(source, null, tableName, dbType, statements);
 
         SyncScriptResultVO.ScriptItem item = new SyncScriptResultVO.ScriptItem();
         item.setType("SQLITE_REBUILD_TABLE");
@@ -568,10 +581,10 @@ public class SyncServiceImpl implements SyncService {
         scripts.add(item);
     }
 
-    private void appendNamedIndexScripts(TableVO table, String tableName, String dbType,
+    private void appendNamedIndexScripts(TableVO table, String targetSchemaName, String tableName, String dbType,
                                          List<SyncScriptResultVO.ScriptItem> scripts) {
         List<String> indexSql = new ArrayList<>();
-        appendNamedIndexSql(table, tableName, dbType, indexSql);
+        appendNamedIndexSql(table, targetSchemaName, tableName, dbType, indexSql);
         for (String sql : indexSql) {
             SyncScriptResultVO.ScriptItem item = new SyncScriptResultVO.ScriptItem();
             item.setType("CREATE_INDEX");
@@ -581,17 +594,118 @@ public class SyncServiceImpl implements SyncService {
         }
     }
 
-    private void appendNamedIndexSql(TableVO table, String tableName, String dbType, List<String> statements) {
+    private void appendNamedIndexSql(TableVO table, String targetSchemaName, String tableName,
+                                     String dbType, List<String> statements) {
         if (table.getIndices() == null) return;
         for (TableVO.IndexVO index : table.getIndices()) {
             if (isPrimaryIndex(index) || isSqliteAutoIndex(index) || index.getColumnNames() == null
                     || index.getColumnNames().isEmpty()) continue;
             String unique = Boolean.TRUE.equals(index.getUnique()) ? "UNIQUE " : "";
             statements.add("CREATE " + unique + "INDEX " + q(index.getIndexName(), dbType)
-                    + " ON " + q(tableName, dbType) + " ("
+                    + " ON " + qualifiedTargetObject(tableName, targetSchemaName, dbType) + " ("
                     + index.getColumnNames().stream().map(column -> q(column, dbType)).collect(Collectors.joining(", "))
                     + ");\n");
         }
+    }
+
+    private void appendPostgresForeignKeyScripts(TableVO table, String targetSchemaName, String tableName,
+                                                 String dbType, List<SyncScriptResultVO.ScriptItem> scripts) {
+        if (!isPGFamily(dbType)) return;
+        for (List<TableVO.ForeignKeyVO> rows : groupForeignKeys(table.getForeignKeys()).values()) {
+            addForeignKeyScript(rows, targetSchemaName, tableName, dbType, scripts);
+        }
+    }
+
+    private void appendPostgresForeignKeyDiffScripts(TableVO source, TableVO target, String targetSchemaName,
+                                                     String tableName, String dbType,
+                                                     List<SyncScriptResultVO.ScriptItem> scripts,
+                                                     boolean dropsOnly) {
+        if (!isPGFamily(dbType)) return;
+        Map<String, List<TableVO.ForeignKeyVO>> sourceGroups = groupForeignKeys(source.getForeignKeys());
+        Map<String, List<TableVO.ForeignKeyVO>> targetGroups = groupForeignKeys(target.getForeignKeys());
+
+        if (dropsOnly) {
+            for (Map.Entry<String, List<TableVO.ForeignKeyVO>> entry : targetGroups.entrySet()) {
+                List<TableVO.ForeignKeyVO> sourceRows = sourceGroups.get(entry.getKey());
+                if (sourceRows != null && foreignKeySignature(sourceRows).equals(foreignKeySignature(entry.getValue()))) {
+                    continue;
+                }
+                String constraintName = entry.getValue().get(0).getConstraintName();
+                if (constraintName == null || constraintName.isBlank()) continue;
+                SyncScriptResultVO.ScriptItem item = new SyncScriptResultVO.ScriptItem();
+                item.setType("DROP_FOREIGN_KEY");
+                item.setLabel(tableName + " → 删除外键: " + constraintName);
+                item.setSql("ALTER TABLE " + qualifiedTargetObject(tableName, targetSchemaName, dbType)
+                        + " DROP CONSTRAINT " + q(constraintName, dbType) + ";\n");
+                scripts.add(item);
+            }
+            return;
+        }
+
+        for (Map.Entry<String, List<TableVO.ForeignKeyVO>> entry : sourceGroups.entrySet()) {
+            List<TableVO.ForeignKeyVO> targetRows = targetGroups.get(entry.getKey());
+            if (targetRows != null && foreignKeySignature(targetRows).equals(foreignKeySignature(entry.getValue()))) {
+                continue;
+            }
+            addForeignKeyScript(entry.getValue(), targetSchemaName, tableName, dbType, scripts);
+        }
+    }
+
+    private void addForeignKeyScript(List<TableVO.ForeignKeyVO> rows, String targetSchemaName, String tableName,
+                                     String dbType, List<SyncScriptResultVO.ScriptItem> scripts) {
+        if (rows.isEmpty()) return;
+        TableVO.ForeignKeyVO first = rows.get(0);
+        StringBuilder sql = new StringBuilder("ALTER TABLE ")
+                .append(qualifiedTargetObject(tableName, targetSchemaName, dbType)).append(" ADD ");
+        if (first.getConstraintName() != null && !first.getConstraintName().isBlank()) {
+            sql.append("CONSTRAINT ").append(q(first.getConstraintName(), dbType)).append(" ");
+        }
+        sql.append("FOREIGN KEY (")
+                .append(rows.stream().map(row -> q(row.getColumnName(), dbType)).collect(Collectors.joining(", ")))
+                .append(") REFERENCES ")
+                .append(qualifiedTargetObject(first.getReferencedTableName(), targetSchemaName, dbType))
+                .append(" (")
+                .append(rows.stream().map(row -> q(row.getReferencedColumnName(), dbType)).collect(Collectors.joining(", ")))
+                .append(")");
+        if (first.getUpdateRule() != null) sql.append(" ON UPDATE ").append(fkRuleName(first.getUpdateRule()));
+        if (first.getDeleteRule() != null) sql.append(" ON DELETE ").append(fkRuleName(first.getDeleteRule()));
+        sql.append(";\n");
+
+        SyncScriptResultVO.ScriptItem item = new SyncScriptResultVO.ScriptItem();
+        item.setType("ADD_FOREIGN_KEY");
+        item.setLabel(tableName + " → 创建外键: " + Objects.toString(first.getConstraintName(), ""));
+        item.setSql(sql.toString());
+        scripts.add(item);
+    }
+
+    private Map<String, List<TableVO.ForeignKeyVO>> groupForeignKeys(List<TableVO.ForeignKeyVO> foreignKeys) {
+        Map<String, List<TableVO.ForeignKeyVO>> groups = new LinkedHashMap<>();
+        if (foreignKeys == null) return groups;
+        for (TableVO.ForeignKeyVO foreignKey : foreignKeys) {
+            String constraintName = foreignKey.getConstraintName();
+            String key = constraintName == null || constraintName.isBlank()
+                    ? "__unnamed__" + foreignKeySignature(List.of(foreignKey))
+                    : constraintName.toLowerCase(Locale.ROOT);
+            groups.computeIfAbsent(key, ignored -> new ArrayList<>()).add(foreignKey);
+        }
+        return groups;
+    }
+
+    private String foreignKeySignature(List<TableVO.ForeignKeyVO> rows) {
+        return rows.stream().map(foreignKey -> String.join("|",
+                        Objects.toString(foreignKey.getColumnName(), "").toLowerCase(Locale.ROOT),
+                        Objects.toString(foreignKey.getReferencedTableName(), "").toLowerCase(Locale.ROOT),
+                        Objects.toString(foreignKey.getReferencedColumnName(), "").toLowerCase(Locale.ROOT),
+                        Objects.toString(foreignKey.getUpdateRule(), ""),
+                        Objects.toString(foreignKey.getDeleteRule(), "")))
+                .collect(Collectors.joining(";"));
+    }
+
+    private String qualifiedTargetObject(String objectName, String targetSchemaName, String dbType) {
+        if (isPGFamily(dbType) && targetSchemaName != null && !targetSchemaName.isBlank()) {
+            return q(targetSchemaName, dbType) + "." + q(objectName, dbType);
+        }
+        return q(objectName, dbType);
     }
 
     private boolean isPrimaryIndex(TableVO.IndexVO index) {

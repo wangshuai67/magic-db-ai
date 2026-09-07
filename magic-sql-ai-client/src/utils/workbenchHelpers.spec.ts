@@ -148,11 +148,17 @@ describe('workbenchHelpers - 生成函数', () => {
     expect(result.readOnly).toBe(true)
   })
 
-  it('后端 manifest 未开放写基线的方言统一只读并禁用执行计划', () => {
+  it('静态回退分别遵守表编辑与 EXPLAIN 能力', () => {
     for (const dbType of ['Apache IoTDB', 'SelectDB', 'KWDB', 'Manticore Search', 'QuestDB', 'Trino', 'Apache Spark']) {
       expect(isWorkbenchResultReadOnlyDbType(dbType), dbType).toBe(true)
-      expect(isWorkbenchExecPlanUnsupportedDbType(dbType), dbType).toBe(true)
+      expect(isWorkbenchExecPlanUnsupportedDbType(dbType), dbType).toBe(false)
     }
+    expect(isWorkbenchResultReadOnlyDbType('Percona Server for MySQL')).toBe(false)
+    expect(isWorkbenchExecPlanUnsupportedDbType('Percona Server for MySQL')).toBe(false)
+    expect(isWorkbenchResultReadOnlyDbType('ScyllaDB')).toBe(false)
+    expect(isWorkbenchExecPlanUnsupportedDbType('ScyllaDB')).toBe(true)
+    expect(isWorkbenchResultReadOnlyDbType('unknown-engine')).toBe(true)
+    expect(isWorkbenchExecPlanUnsupportedDbType('unknown-engine')).toBe(true)
   })
 
   it('后端已开放基线的方言不会被工作台误判为只读', () => {
@@ -162,7 +168,7 @@ describe('workbenchHelpers - 生成函数', () => {
     }
   })
 
-  it('服务端能力快照覆盖静态矩阵，无快照时继续兼容旧版后端', () => {
+  it('服务端能力快照按功能覆盖静态矩阵，无快照时继续兼容旧版后端', () => {
     expect(isWorkbenchResultReadOnlyDbType('Cloudberry')).toBe(false)
     expect(isWorkbenchResultReadOnlyDbType('Cloudberry', {
       hasSnapshot: true,
@@ -176,6 +182,18 @@ describe('workbenchHelpers - 生成函数', () => {
       hasSnapshot: false,
       tableDataEditSupported: true,
     })).toBe(true)
+    expect(isWorkbenchExecPlanUnsupportedDbType('Apache Spark', {
+      hasSnapshot: true,
+      explainSupported: false,
+    })).toBe(true)
+    expect(isWorkbenchExecPlanUnsupportedDbType('ScyllaDB', {
+      hasSnapshot: true,
+      explainSupported: true,
+    })).toBe(false)
+    expect(isWorkbenchExecPlanUnsupportedDbType('Apache Spark', {
+      hasSnapshot: false,
+      explainSupported: false,
+    })).toBe(false)
   })
 
   it('sampleSqlValue - 生成样本数据', () => {

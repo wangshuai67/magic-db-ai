@@ -220,7 +220,7 @@ function rotateChromiumLog(logPath, { fsImpl = fs } = {}) {
   }
 }
 
-function configureNativeDiagnostics({ app, crashReporter, logDir, fsImpl = fs, log = () => {} } = {}) {
+function configureNativeDiagnostics({ app, crashReporter, logDir, fsImpl = fs, log = () => {}, platform = process.platform } = {}) {
   const chromiumLogPath = path.join(logDir, CHROMIUM_LOG_FILE)
   const crashDumpsPath = path.join(logDir, 'crash-dumps')
   const result = {
@@ -235,13 +235,19 @@ function configureNativeDiagnostics({ app, crashReporter, logDir, fsImpl = fs, l
   try { fsImpl.mkdirSync(logDir, { recursive: true }) } catch (error) { result.errors.push(serializeError(error)) }
   rotateChromiumLog(chromiumLogPath, { fsImpl })
 
-  try {
-    app.commandLine.appendSwitch('enable-logging', 'file')
-    app.commandLine.appendSwitch('log-file', chromiumLogPath)
-    app.commandLine.appendSwitch('log-level', '0')
-    result.chromiumLoggingEnabled = true
-  } catch (error) {
-    result.errors.push(serializeError(error))
+  // Chromium on Windows passes its log handle to child processes as
+  // `--enable-logging=handle --log-file=<number>`. Electron 30 can reopen that
+  // number as a relative path, leaving an empty numeric file in the app cwd.
+  // Main/backend logs, Crashpad and WER evidence remain available on Windows.
+  if (platform !== 'win32') {
+    try {
+      app.commandLine.appendSwitch('enable-logging', 'file')
+      app.commandLine.appendSwitch('log-file', chromiumLogPath)
+      app.commandLine.appendSwitch('log-level', '0')
+      result.chromiumLoggingEnabled = true
+    } catch (error) {
+      result.errors.push(serializeError(error))
+    }
   }
 
   try {

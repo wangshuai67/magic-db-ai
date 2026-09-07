@@ -68,6 +68,9 @@ class MetadataControllerObjectTest {
     @MockBean
     private DynamicDataSource dynamicDataSource;
 
+    @MockBean
+    private com.magicsqlai.service.CassandraSystemSchemaMetadataRouteService cassandraMetadataRouteService;
+
     @Test
     @DisplayName("/objects 返回强类型对象，含 schema/valid/时间/注释")
     void getObjects_shouldReturnStronglyTypedObjects() throws Exception {

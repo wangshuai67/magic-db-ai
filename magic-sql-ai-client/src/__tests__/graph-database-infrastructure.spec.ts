@@ -67,20 +67,45 @@ describe('graph database frontend infrastructure', () => {
     },
   )
 
-  it.each(GRAPH_DATABASES)(
-    'keeps backend catalog hierarchy but exposes no SQL object or DDL capability for $enumName',
-    ({ enumName, displayName }) => {
-      for (const dbType of [enumName, displayName]) {
-        expect(getSchemaStrategy(dbType)).toBe('CATALOG_ONLY')
-        expect(needsDatabaseSelector(dbType)).toBe(true)
-        expect(needsSchemaSelector(dbType)).toBe(false)
+  it('keeps Neo4j catalog-only with no SQL object capability', () => {
+    for (const dbType of ['NEO4J', 'Neo4j']) {
+      expect(getSchemaStrategy(dbType)).toBe('CATALOG_ONLY')
+      expect(needsDatabaseSelector(dbType)).toBe(true)
+      expect(needsSchemaSelector(dbType)).toBe(false)
 
-        const capabilities = getDbObjectCapabilities(dbType)
-        expect(Object.values(capabilities.folders).every(supported => !supported)).toBe(true)
-        for (const actions of Object.values(capabilities.actions)) {
-          expect(Object.values(actions).some(supported => supported === true)).toBe(false)
-        }
+      const capabilities = getDbObjectCapabilities(dbType)
+      expect(Object.values(capabilities.folders).every(supported => !supported)).toBe(true)
+      for (const actions of Object.values(capabilities.actions)) {
+        expect(Object.values(actions).some(supported => supported === true)).toBe(false)
       }
-    },
-  )
+    }
+  })
+
+  it('exposes OrientDB catalog tables with read-only table actions', () => {
+    for (const dbType of ['ORIENTDB', 'OrientDB']) {
+      expect(getSchemaStrategy(dbType)).toBe('CATALOG_ONLY')
+      expect(needsDatabaseSelector(dbType)).toBe(true)
+      expect(needsSchemaSelector(dbType)).toBe(false)
+
+      const capabilities = getDbObjectCapabilities(dbType)
+      expect(capabilities.folders).toMatchObject({
+        tables: true,
+        views: false,
+        functions: false,
+        procedures: false,
+        packages: false,
+        triggers: false,
+      })
+      expect(capabilities.actions.table).toMatchObject({
+        openData: true,
+        openSql: true,
+        generateSelect: true,
+      })
+      expect(capabilities.actions.table.create).toBeFalsy()
+      expect(capabilities.actions.table.generateInsert).toBeFalsy()
+      expect(capabilities.actions.table.generateUpdate).toBeFalsy()
+      expect(capabilities.actions.table.rename).toBeFalsy()
+      expect(capabilities.actions.table.drop).toBeFalsy()
+    }
+  })
 })

@@ -151,6 +151,25 @@
       :class="{ 'no-header': visibleTabCount <= 1 }"
       @update:model-value="(v: unknown) => emit('update:modelValue', String(v))"
     >
+      <el-tab-pane v-if="showTableListTab" label="对象" name="tables">
+        <div class="table-list-pane">
+          <div class="table-list-summary">
+            <strong>{{ resultState.breadcrumb || '对象浏览' }}</strong>
+            <span>{{ resultState.subtitle || `共 ${tableRows.length.toLocaleString('zh-CN')} 个对象` }}</span>
+          </div>
+          <DataGrid
+            v-if="tableRows.length"
+            class="workbench-table"
+            :rows="tableRows"
+            :columns="gridColumns"
+            height="100%"
+            :persistence-key="`${persistenceKey}:objects`"
+            row-selection="none"
+          />
+          <el-empty v-else :description="resultState.subtitle || '暂无对象'" />
+        </div>
+      </el-tab-pane>
+
       <el-tab-pane v-if="showDataTab" :label="dataTabLabel" name="data">
         <div class="result-data-wrap" :class="{ 'without-toolbar': !showDataToolbar }">
           <div v-if="showDataToolbar" class="result-data-toolbar">
@@ -490,6 +509,7 @@
               :sort="sort"
               :persistence-key="persistenceKey"
               :editable="editMode && canUseRelationalRowActions"
+              :db-type="dbType"
               :show-floating-filters="showFloatingFilters"
               :show-comment-headers="showCommentHeaders"
               :row-selection="dataGridRowSelection"
@@ -1013,7 +1033,7 @@
         </div>
       </el-tab-pane>
 
-      <el-tab-pane v-if="consoleRecords.length > 0 || consoleLoading" label="控制台" name="console">
+      <el-tab-pane label="控制台" name="console">
         <div class="msg-wrap">
           <div class="msg-toolbar">
             <el-input
@@ -1293,7 +1313,9 @@ import { useUiStore } from '../../stores/ui'
 import type { RunningLogItem } from '../../stores/workbench'
 import { searchSqlHistory, type SqlHistoryItem, type TotalState } from '../../api/sql'
 import { formatTotalLabel, isTotalKnown, paginationTotal, type TotalLabelState } from '../../utils/workbench/resultTotal'
+import { resolveResultEditCapability } from '../../utils/workbench/resultEditability'
 import { createResultAiRequestRegistry } from '../../utils/resultAiRequest'
+import { postgresBooleanLiteral } from '../../utils/sqlBooleanDialect'
 import {
   createDataExportTask,
   downloadDataExportFile,
@@ -1346,7 +1368,7 @@ interface WorkbenchBrowserResult {
   paginationSql?: string
   tableName?: string
   primaryKeyColumns?: string[]
-  columnMeta?: Record<string, { nullable?: boolean; maxLength?: number; dataType?: string; comment?: string }>
+  columnMeta?: Record<string, { nullable?: boolean; maxLength?: number; dataType?: string; comment?: string; autoIncrement?: boolean }>
   readOnly?: boolean
   committing?: boolean
   sqlType?: string
@@ -1621,13 +1643,14 @@ const dataKind = computed<WorkbenchResultDataKind>(() => {
   return 'relational'
 })
 const isNoSqlDataResult = computed(() => props.resultState.viewType === 'data' && dataKind.value !== 'relational')
-const editCapability = computed(() => {
-  if (props.resultState.viewType !== 'data') return { editable: false, reason: '当前结果不是数据网格' }
-  if (dataKind.value !== 'relational') return { editable: false, reason: 'NoSQL 结果暂不支持表格编辑' }
-  if (isReadOnlyResultContext.value) return { editable: false, reason: '当前数据库结果仅支持只读浏览' }
-  if (!props.resultState.tableName) return { editable: false, reason: '仅支持简单单表 SELECT 的结果编辑' }
-  return { editable: true, reason: '' }
-})
+const editCapability = computed(() => resolveResultEditCapability({
+  viewType: props.resultState.viewType,
+  dataKind: dataKind.value,
+  readOnly: isReadOnlyResultContext.value,
+  tableName: props.resultState.tableName,
+  primaryKeyColumns: props.resultState.primaryKeyColumns,
+  resultColumns: props.resultState.columns.map(column => column.prop)
+}))
 const dataTabLabel = computed(() => {
   if (dataKind.value === 'redis') return '键值'
   if (dataKind.value === 'mongo') return '文档'
@@ -2053,38 +2076,40 @@ const totalChangeCount = computed(() => editCount.value + insertedRows.value.len
 const showStructureTab = computed(() => props.showDataTab && (props.resultState.viewType === 'meta' || props.modelValue === 'structure'))
 const showDbObjectTab = computed(() => props.resultState.viewType === 'dbObject')
 const visibleTabCount = computed(() => {
-  let count = 0
+  let count = 1 // 控制台入口始终可见，历史在切换后懒加载
+  if (props.showTableListTab) count++
   if (props.showDataTab) count++
   if (showStructureTab.value) count++
   if (showDbObjectTab.value) count++
-  if (consoleRecords.value.length > 0 || consoleLoading.value) count++
   return count
 })
 const tabsKey = computed(() => {
   return [
+    props.showTableListTab ? 't' : '',
     props.showDataTab ? 'd' : '',
     showStructureTab.value ? 's' : '',
     showDbObjectTab.value ? 'ddl' : '',
-    consoleRecords.value.length > 0 || consoleLoading.value ? 'c' : '',
+    'c',
   ].join('-')
 })
 
 // 当当前激活的 tab 被隐藏时，自动切换到第一个可见的 tab
 function firstVisibleTab(): string {
+  if (props.showTableListTab) return 'tables'
   if (props.showDataTab) return 'data'
   if (showStructureTab.value) return 'structure'
   if (showDbObjectTab.value) return 'ddl'
-  if (consoleRecords.value.length > 0 || consoleLoading.value) return 'console'
-  return 'data'
+  return 'console'
 }
 watch(visibleTabCount, () => {
   const current = props.modelValue
   const visible =
+    (current === 'tables' && props.showTableListTab) ||
     (current === 'data' && props.showDataTab) ||
     (current === 'structure' && showStructureTab.value) ||
     (current === 'ddl' && showDbObjectTab.value) ||
-    (current === 'console' && (consoleRecords.value.length > 0 || consoleLoading.value))
-  if (!visible && visibleTabCount.value > 0) {
+    current === 'console'
+  if (!visible) {
     emit('update:modelValue', firstVisibleTab())
   }
 }, { flush: 'post' })
@@ -3533,45 +3558,62 @@ const deletedList = computed(() => {
   })
 })
 
-const previewSql = computed(() => {
-  if (!props.resultState.tableName) return ''
-  const tableName = props.resultState.tableName
-  const pkCols = props.resultState.primaryKeyColumns || []
-  const dbType = props.dbType || 'MYSQL'
-  const sqls: string[] = []
+const previewSqlResult = computed(() => {
+  try {
+    if (!editCapability.value.editable || !props.resultState.tableName) return { sql: '', error: '' }
+    const tableName = props.resultState.tableName
+    const pkCols = props.resultState.primaryKeyColumns || []
+    const dbType = props.dbType || 'MYSQL'
+    const schemaName = props.schemaName || undefined
+    const sqls: string[] = []
 
-  // INSERTs
-  for (const row of insertedRows.value) {
-    const sql = generateInsertSql(tableName, row, dbType)
-    if (sql) sqls.push(sql)
+    // INSERTs
+    for (const row of insertedRows.value) {
+      const sql = generateInsertSql(tableName, row, dbType, schemaName)
+      if (sql) sqls.push(sql)
+    }
+
+    // UPDATEs
+    if (editKeyMap.size) {
+      const insertedSet = new Set(insertedRows.value)
+      const deletedSet = new Set(deletedRows.value)
+      const changes: CellChange[] = Array.from(editKeyMap.values())
+        .filter(v => !insertedSet.has(v.row) && !deletedSet.has(v.row))
+        .map(v => ({
+          row: v.row,
+          colKey: v.colKey,
+          oldValue: v.oldValue,
+          newValue: v.newValue
+        }))
+      sqls.push(...generateUpdateSqlsFromChanges(tableName, changes, pkCols, dbType, schemaName))
+    }
+
+    // DELETEs
+    for (const row of deletedRows.value) {
+      if (row.__rowStatus === 'inserted') continue
+      const sql = generateDeleteSql(tableName, row, pkCols, dbType, schemaName)
+      if (sql) sqls.push(sql)
+    }
+
+    return { sql: sqls.join('\n'), error: '' }
+  } catch (error: unknown) {
+    return {
+      sql: '',
+      error: error instanceof Error ? error.message : '无法生成安全的行级 SQL'
+    }
   }
-
-  // UPDATEs
-  if (editKeyMap.size) {
-    const insertedSet = new Set(insertedRows.value)
-    const deletedSet = new Set(deletedRows.value)
-    const changes: CellChange[] = Array.from(editKeyMap.values())
-      .filter(v => !insertedSet.has(v.row) && !deletedSet.has(v.row))
-      .map(v => ({
-        row: v.row,
-        colKey: v.colKey,
-        oldValue: v.oldValue,
-        newValue: v.newValue
-      }))
-    sqls.push(...generateUpdateSqlsFromChanges(tableName, changes, pkCols, dbType))
-  }
-
-  // DELETEs
-  for (const row of deletedRows.value) {
-    if (row.__rowStatus === 'inserted') continue
-    const sql = generateDeleteSql(tableName, row, pkCols, dbType)
-    if (sql) sqls.push(sql)
-  }
-
-  return sqls.join('\n')
 })
+const previewSql = computed(() => previewSqlResult.value.sql)
 
 function openChanges() {
+  if (!editCapability.value.editable) {
+    ElMessage.info(editCapability.value.reason || '当前结果不可编辑')
+    return
+  }
+  if (previewSqlResult.value.error) {
+    ElMessage.error(previewSqlResult.value.error)
+    return
+  }
   changesOpen.value = true
 }
 
@@ -3609,6 +3651,10 @@ function clearEditState() {
 function commitChanges() {
   if (!editCapability.value.editable) {
     ElMessage.info(editCapability.value.reason || '当前结果不可编辑')
+    return
+  }
+  if (previewSqlResult.value.error) {
+    ElMessage.error(previewSqlResult.value.error)
     return
   }
   const insertedSet = new Set(insertedRows.value)
@@ -3678,7 +3724,7 @@ async function exportXlsx(kind: ExportKind) {
 function escapeSqlValue(v: unknown): string {
   if (v === null || typeof v === 'undefined') return 'NULL'
   if (typeof v === 'number') return Number.isFinite(v) ? String(v) : 'NULL'
-  if (typeof v === 'boolean') return v ? '1' : '0'
+  if (typeof v === 'boolean') return postgresBooleanLiteral(v, props.dbType) ?? (v ? '1' : '0')
   const s = String(v)
   // 纯数字字符串不加引号，避免数字列类型不匹配
   if (/^-?\d+(\.\d+)?$/.test(s)) return s
@@ -4073,6 +4119,24 @@ defineExpose({
 }
 .result-data-wrap.without-toolbar {
   grid-template-rows: minmax(0, 1fr) auto;
+}
+.table-list-pane {
+  height: 100%;
+  min-height: 0;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+}
+.table-list-summary {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 12px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  border-bottom: 1px solid var(--border-color);
+}
+.table-list-summary strong {
+  color: var(--text-primary);
 }
 .result-empty-hint {
   padding: 12px;

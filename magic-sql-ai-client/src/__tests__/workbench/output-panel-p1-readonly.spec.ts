@@ -11,16 +11,23 @@ describe('P1 方言结果网格只读防线', () => {
     expect(outputPanel).toContain("import { useDatabaseCapabilitiesStore } from '../../stores/databaseCapabilities'")
     expect(outputPanel).toContain('const isReadOnlyResultContext = computed(() => Boolean(')
     expect(outputPanel).toContain("tableDataEditSupported: databaseCapabilities.supports(props.dbType, 'tableDataEdit')")
-    expect(outputPanel).toContain('if (isReadOnlyResultContext.value) return { editable: false')
+    expect(outputPanel).toContain("import { resolveResultEditCapability } from '../../utils/workbench/resultEditability'")
+    expect(outputPanel).toContain('readOnly: isReadOnlyResultContext.value')
+    expect(outputPanel).toContain("if (!editCapability.value.editable || !props.resultState.tableName) return { sql: '', error: '' }")
+    expect(outputPanel).toContain('error: error instanceof Error ? error.message')
     expect(outputPanel).toContain('@click="onInsertRow"')
     expect(outputPanel).not.toContain('@click="emit(\'insert-row\')"')
   })
 
   it('导入、提交、删除和程序化新增入口均有 editCapability 防御式校验', () => {
-    for (const functionName of ['onInsertRow', 'confirmImport', 'onImportFileChange', 'commitChanges', 'onDeleteSelected']) {
+    for (const functionName of ['onInsertRow', 'confirmImport', 'onImportFileChange', 'openChanges', 'commitChanges', 'onDeleteSelected']) {
       expect(outputPanel, functionName).toMatch(
         new RegExp(`function ${functionName}\\([^)]*\\)[^{]*\\{[\\s\\S]{0,260}if \\(!editCapability\\.value\\.editable\\)`)
       )
+    }
+    for (const functionName of ['openChanges', 'commitChanges']) {
+      const start = outputPanel.indexOf(`function ${functionName}`)
+      expect(outputPanel.slice(start, start + 420), functionName).toContain('previewSqlResult.value.error')
     }
   })
 
@@ -58,19 +65,22 @@ describe('P1 方言结果网格只读防线', () => {
     }
   })
 
-  it('主工作台读取冻结结果上下文，所有父级写 handler 再做一次保护', () => {
+  it('主工作台读取冻结结果上下文，行写入与 DDL 使用各自完整门禁', () => {
     expect(workbench).toContain(':read-only="isCurrentResultReadOnly"')
     expect(workbench).toContain('const currentResultContext = computed(() => getWorkbenchResultContext(resultState.value')
     expect(workbench).toContain('currentResultContext.value.readOnly || isResultDbTypeReadOnly(currentResultContext.value.dbType)')
     expect(workbench).toContain("tableDataEditSupported: databaseCapabilities.supports(dbType, 'tableDataEdit')")
     for (const functionName of [
-      'onDeleteResultRows', 'onInsertResultRow', 'onCommitChanges', 'onDuplicateResultRows',
-      'onImportResult', 'onSaveTableStructure', 'onApplyDbObjectDdl',
+      'onDeleteResultRows', 'onInsertResultRow', 'onCommitChanges', 'onDuplicateResultRows', 'onImportResult',
     ]) {
+      const start = workbench.indexOf(`function ${functionName}`)
+      expect(start, functionName).toBeGreaterThanOrEqual(0)
+      expect(workbench.slice(start, start + 340), functionName).toContain('ensureCurrentResultRowsEditable()')
+    }
+    for (const functionName of ['onSaveTableStructure', 'onApplyDbObjectDdl']) {
       const start = workbench.indexOf(`function ${functionName}`)
       expect(start, functionName).toBeGreaterThanOrEqual(0)
       expect(workbench.slice(start, start + 340), functionName).toContain('ensureCurrentResultWritable()')
     }
-    expect(workbench.match(/ensureCurrentResultWritable\(\)/g)?.length).toBeGreaterThanOrEqual(8)
   })
 })

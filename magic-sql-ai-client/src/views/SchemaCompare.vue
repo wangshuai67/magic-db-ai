@@ -8,8 +8,18 @@
         <el-select v-model="srcDsId" :placeholder="translateOr('miscViews.selectDataSource', '选择数据源')" @change="onSrcDsChange">
           <el-option v-for="ds in dataSources" :key="ds.id" :label="ds.name" :value="ds.id" />
         </el-select>
-        <el-select v-model="srcDb" :placeholder="translateOr('miscViews.selectDatabase', '选择数据库')" :loading="srcDbLoading">
+        <el-select v-model="srcDb" :placeholder="translateOr('miscViews.selectDatabase', '选择数据库')" :loading="srcDbLoading" @change="onSrcDbChange">
           <el-option v-for="db in srcDatabases" :key="db" :label="db" :value="db" />
+        </el-select>
+        <el-select
+          v-if="sourceSchemaRequired"
+          v-model="srcSchema"
+          data-testid="schema-compare-source-schema"
+          :placeholder="translateOr('miscViews.selectSourceSchema', '选择源 Schema')"
+          :loading="srcSchemaLoading"
+          :disabled="!srcDb"
+        >
+          <el-option v-for="schema in srcSchemas" :key="schema" :label="schema" :value="schema" />
         </el-select>
       </section>
 
@@ -22,8 +32,18 @@
         <el-select v-model="tgtDsId" :placeholder="translateOr('miscViews.selectDataSource', '选择数据源')" @change="onTgtDsChange">
           <el-option v-for="ds in dataSources" :key="ds.id" :label="ds.name" :value="ds.id" />
         </el-select>
-        <el-select v-model="tgtDb" :placeholder="translateOr('miscViews.selectDatabase', '选择数据库')" :loading="tgtDbLoading">
+        <el-select v-model="tgtDb" :placeholder="translateOr('miscViews.selectDatabase', '选择数据库')" :loading="tgtDbLoading" @change="onTgtDbChange">
           <el-option v-for="db in tgtDatabases" :key="db" :label="db" :value="db" />
+        </el-select>
+        <el-select
+          v-if="targetSchemaRequired"
+          v-model="tgtSchema"
+          data-testid="schema-compare-target-schema"
+          :placeholder="translateOr('miscViews.selectTargetSchema', '选择目标 Schema')"
+          :loading="tgtSchemaLoading"
+          :disabled="!tgtDb"
+        >
+          <el-option v-for="schema in tgtSchemas" :key="schema" :label="schema" :value="schema" />
         </el-select>
       </section>
     </div>
@@ -107,8 +127,9 @@ import { computed, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Right } from '@element-plus/icons-vue'
 import { useDataSourceStore } from '../stores/datasource'
-import { getDatabases, compareSchema, type SchemaCompareResult } from '../api/metadata'
+import { getDatabases, getSchemas, compareSchema, type SchemaCompareResult } from '../api/metadata'
 import { isRelationalToolUnsupportedDbType, relationalToolUnsupportedMessage } from '../utils/dbTypeGuards'
+import { needsSchemaSelector } from '../utils/dbSchemaStrategy'
 import { saveText } from '../utils/fileDownload'
 import { translateOr, translateOrWith } from '../utils/i18nText'
 import ToolUsageRecordList from '../components/tools/ToolUsageRecordList.vue'
@@ -120,13 +141,21 @@ const dsStore = useDataSourceStore()
 
 const srcDsId = ref<number | null>(null)
 const srcDb = ref('')
+const srcSchema = ref('')
 const tgtDsId = ref<number | null>(null)
 const tgtDb = ref('')
+const tgtSchema = ref('')
 
 const srcDatabases = ref<string[]>([])
+const srcSchemas = ref<string[]>([])
 const tgtDatabases = ref<string[]>([])
+const tgtSchemas = ref<string[]>([])
 const srcDbLoading = ref(false)
+const srcSchemaLoading = ref(false)
 const tgtDbLoading = ref(false)
+const tgtSchemaLoading = ref(false)
+let srcSchemaLoadGeneration = 0
+let tgtSchemaLoadGeneration = 0
 
 const comparing = ref(false)
 const result = ref<SchemaCompareResult | null>(null)
@@ -135,8 +164,12 @@ const expandedTables = ref<string[]>([])
 const dataSources = computed(() => dsStore.dataSources)
 const sourceDbType = computed(() => dataSources.value.find(d => d.id === srcDsId.value)?.dbType || '')
 const targetDbType = computed(() => dataSources.value.find(d => d.id === tgtDsId.value)?.dbType || '')
+const sourceSchemaRequired = computed(() => needsSchemaSelector(sourceDbType.value))
+const targetSchemaRequired = computed(() => needsSchemaSelector(targetDbType.value))
 const canCompare = computed(() =>
   srcDsId.value && srcDb.value && tgtDsId.value && tgtDb.value &&
+  (!sourceSchemaRequired.value || srcSchema.value) &&
+  (!targetSchemaRequired.value || tgtSchema.value) &&
   !isRelationalToolUnsupportedDbType(sourceDbType.value) &&
   !isRelationalToolUnsupportedDbType(targetDbType.value)
 )
@@ -155,8 +188,11 @@ const stats = computed(() => {
 onMounted(() => { dsStore.fetchDataSources() })
 
 async function onSrcDsChange(id: number) {
+  srcSchemaLoadGeneration += 1
   srcDb.value = ''
+  srcSchema.value = ''
   srcDatabases.value = []
+  srcSchemas.value = []
   const ds = dataSources.value.find(d => d.id === id)
   if (isRelationalToolUnsupportedDbType(ds?.dbType)) {
     ElMessage.warning(relationalToolUnsupportedMessage(ds?.dbType))
@@ -170,9 +206,27 @@ async function onSrcDsChange(id: number) {
   srcDbLoading.value = false
 }
 
+async function onSrcDbChange(databaseName: string) {
+  const generation = ++srcSchemaLoadGeneration
+  srcSchema.value = ''
+  srcSchemas.value = []
+  if (!srcDsId.value || !databaseName || !sourceSchemaRequired.value) return
+  srcSchemaLoading.value = true
+  try {
+    const res = await getSchemas(srcDsId.value, databaseName)
+    if (generation !== srcSchemaLoadGeneration) return
+    srcSchemas.value = Array.isArray(res) ? res.filter(Boolean) : []
+    if (srcSchemas.value.length === 1) srcSchema.value = srcSchemas.value[0]
+  } catch { /* ignore */ }
+  if (generation === srcSchemaLoadGeneration) srcSchemaLoading.value = false
+}
+
 async function onTgtDsChange(id: number) {
+  tgtSchemaLoadGeneration += 1
   tgtDb.value = ''
+  tgtSchema.value = ''
   tgtDatabases.value = []
+  tgtSchemas.value = []
   const ds = dataSources.value.find(d => d.id === id)
   if (isRelationalToolUnsupportedDbType(ds?.dbType)) {
     ElMessage.warning(relationalToolUnsupportedMessage(ds?.dbType))
@@ -184,6 +238,21 @@ async function onTgtDsChange(id: number) {
     tgtDatabases.value = Array.isArray(res) ? res : []
   } catch { /* ignore */ }
   tgtDbLoading.value = false
+}
+
+async function onTgtDbChange(databaseName: string) {
+  const generation = ++tgtSchemaLoadGeneration
+  tgtSchema.value = ''
+  tgtSchemas.value = []
+  if (!tgtDsId.value || !databaseName || !targetSchemaRequired.value) return
+  tgtSchemaLoading.value = true
+  try {
+    const res = await getSchemas(tgtDsId.value, databaseName)
+    if (generation !== tgtSchemaLoadGeneration) return
+    tgtSchemas.value = Array.isArray(res) ? res.filter(Boolean) : []
+    if (tgtSchemas.value.length === 1) tgtSchema.value = tgtSchemas.value[0]
+  } catch { /* ignore */ }
+  if (generation === tgtSchemaLoadGeneration) tgtSchemaLoading.value = false
 }
 
 async function runCompare() {
@@ -203,8 +272,10 @@ async function runCompare() {
     const res = await compareSchema({
       sourceDataSourceId: srcDsId.value!,
       sourceDatabaseName: srcDb.value,
+      sourceSchemaName: srcSchema.value || undefined,
       targetDataSourceId: tgtDsId.value!,
       targetDatabaseName: tgtDb.value,
+      targetSchemaName: tgtSchema.value || undefined,
     })
     result.value = res ?? null
     const modifiedTables = (result.value?.tableDiffs ?? []).filter(d => d.type === 'MODIFIED').map(d => d.tableName)

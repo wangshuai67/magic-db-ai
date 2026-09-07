@@ -19,6 +19,8 @@ export default {
     targetDataSource: 'Target Data Source',
     selectTargetDataSource: 'Select a target data source',
     targetDatabase: 'Target Database',
+    targetSchema: 'Target Schema',
+    selectTargetSchema: 'Select a target schema',
     selectTargetDatabase: 'Select a target database',
     relationalToolUnsupportedTarget: 'The target type does not support relational tools',
     modeBoth: 'Structure + Data',

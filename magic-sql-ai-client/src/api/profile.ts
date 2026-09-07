@@ -7,8 +7,10 @@ export interface DataSyncProfileVO {
   name: string
   sourceDatasourceId: number
   sourceDatabase: string
+  sourceSchemaName?: string
   targetDatasourceId: number
   targetDatabase: string
+  targetSchemaName?: string
   tableNames: string[]
   options: string
   createTime: string
@@ -46,8 +48,10 @@ export interface DataTransferProfileVO {
   name: string
   sourceDatasourceId: number
   sourceDatabase: string
+  sourceSchemaName?: string
   targetDatasourceId: number
   targetDatabase: string
+  targetSchemaName?: string
   tables: string
   transferStructure: boolean
   transferData: boolean

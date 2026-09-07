@@ -7,7 +7,9 @@ import jakarta.validation.constraints.NotNull;
 import lombok.Data;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 工作台数据库级结果查询请求。
@@ -30,6 +32,9 @@ public class ResultQueryDTO {
     /** 初始结果集返回的列名白名单；筛选/排序只能引用其中的列。 */
     @NotEmpty(message = "结果列不能为空")
     private List<String> columns = new ArrayList<>();
+
+    /** 初始结果集列的 JDBC 类型；旧客户端不传时保持空映射并走兼容绑定。 */
+    private Map<String, ColumnTypeDTO> columnTypes = new LinkedHashMap<>();
 
     @Valid
     private List<ResultFilterRuleDTO> filters = new ArrayList<>();

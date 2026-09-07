@@ -408,40 +408,41 @@ When reporting a bug, please include: database type and version, operating syste
 
 ### Running the tests
 
-Unit tests ship with the repository and need no database:
+Install the root Python test dependency, frontend dependencies, and Playwright Chromium first:
 
 ```powershell
-cd magic-sql-ai-server; mvn test          # backend unit tests
-cd magic-sql-ai-client; npx vitest run    # frontend unit tests
-cd magic-sql-ai-client; npx vue-tsc --noEmit
+python -m pip install -r requirements-test.txt
+cd magic-sql-ai-client
+npm ci
+npx playwright install chromium
+cd ..
 ```
 
-The layers that need a real database (Python API regression, cross-database
-cases) run against the bundled `docker-compose.test.yml` — six containers
-(MySQL / PostgreSQL / ClickHouse / MariaDB / SQL Server / Oracle) bound to
-`127.0.0.1` only, with publicly known throwaway credentials that must never be
-used for anything real:
+The default unified gate runs backend Maven, frontend typecheck/Vitest, Python API
+regression when its environment is available, and hermetic Chromium UI tests.
+Hermetic tests mock every backend API and require no real backend, database, or
+local authentication, so they are the PR/CI gate. Missing Node, `node_modules`,
+the E2E suite, or Chromium is a failure rather than a false green.
+
+```powershell
+.\scripts\test-all.ps1 -E2EMode Hermetic  # default
+.\scripts\test-all.ps1 -E2EMode Real -E2EProject chromium
+.\scripts\test-all.ps1 -E2EMode Skip      # only an explicit Skip is SKIPPED
+```
 
 ```bash
-docker compose -f docker-compose.test.yml up -d
-python -m tests.run_all --env local
+./scripts/test-all.sh --e2e-mode hermetic
+./scripts/test-all.sh --e2e-mode real --e2e-project chromium
+./scripts/test-all.sh --e2e-mode skip
 ```
 
-All three layers at once:
-
-```powershell
-.\scripts\test-all.ps1                 # database-dependent layers skip explicitly when no containers are up
-.\scripts\test-all.ps1 -TestEnv local
-```
-
-Ports, the `config/python-local.env` defaults, and how to point the suites at
-your own databases are documented in
-**[`docs/本地测试环境搭建.md`](docs/本地测试环境搭建.md)**.
-
-The end-to-end suite (`magic-sql-ai-client/e2e/`) is bound to an internal
-environment and is not published, so E2E results are not expected on a pull
-request. State what you verified by hand instead — which database type and
-version, and which flows you walked through.
+Run the UI gate by itself with `cd magic-sql-ai-client && npm run test:e2e:ci`.
+Real E2E uses a real backend, databases, and local authentication; the visual
+suite uses platform-specific screenshot baselines and runs with
+`npm run test:e2e:visual`, outside the default PR gate. For local throwaway
+databases, start `docker compose -f docker-compose.test.yml up -d`, then pass
+`-TestEnv local` or `--env local` to the unified entry point. See
+**[`docs/本地测试环境搭建.md`](docs/本地测试环境搭建.md)** for details.
 
 Third-party dependency notices are in **[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)**.
 

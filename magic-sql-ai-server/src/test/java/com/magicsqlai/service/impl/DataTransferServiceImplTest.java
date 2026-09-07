@@ -542,6 +542,89 @@ class DataTransferServiceImplTest {
         }
     }
 
+    @Test
+    void metadataLookups_useIndependentSourceAndTargetSchemas() throws Exception {
+        stubDbTypes("POSTGRESQL", "POSTGRESQL");
+        DataTransferDTO dto = dtoWithTable("users");
+        dto.setSourceSchemaName("source_schema");
+        dto.setTargetSchemaName("target_schema");
+        when(metadataService.getTables(2L, "tgtdb", "target_schema")).thenReturn(List.of("users"));
+        TableVO meta = new TableVO();
+        meta.setColumns(List.of(col("id", "INT")));
+        when(metadataService.getTableDetail(1L, "srcdb", "source_schema", "users")).thenReturn(meta);
+
+        service.precheckMigration(dto);
+        verify(metadataService).getTables(2L, "tgtdb", "target_schema");
+        verify(metadataService).getTableDetail(1L, "srcdb", "source_schema", "users");
+
+        reset(metadataService);
+        when(metadataService.getTables(1L, "srcdb", "source_schema")).thenReturn(List.of("users"));
+        when(metadataService.getTables(2L, "tgtdb", "target_schema")).thenReturn(List.of("users"));
+        when(metadataService.getTableDetail(1L, "srcdb", "source_schema", "users")).thenReturn(meta);
+        service.previewTransfer(dto);
+        verify(metadataService).getTables(1L, "srcdb", "source_schema");
+        verify(metadataService).getTables(2L, "tgtdb", "target_schema");
+        verify(metadataService).getTableDetail(1L, "srcdb", "source_schema", "users");
+    }
+
+    @Test
+    void qualifyTableName_postgresqlQualifiesButOtherDialectsRemainBare() throws Exception {
+        assertEquals("\"target_schema\".\"users\"",
+                callQualifyTableName("users", "target_schema", "POSTGRESQL"));
+        assertEquals("\"target_schema\".\"users\"",
+                callQualifyTableName("users", "target_schema", "OPENGAUSS"));
+        assertEquals("`users`", callQualifyTableName("users", "target_schema", "MYSQL"));
+        assertEquals("[users]", callQualifyTableName("users", "target_schema", "SQLSERVER"));
+    }
+
+    @Test
+    void executeTransfer_postgresqlUsesSourceAndTargetQualifiedSql() throws Exception {
+        stubDbTypes("POSTGRESQL", "POSTGRESQL");
+        JdbcTemplate jdbc = mock(JdbcTemplate.class);
+        javax.sql.DataSource dataSource = mock(javax.sql.DataSource.class);
+        java.sql.Connection connection = mock(java.sql.Connection.class);
+        java.sql.DatabaseMetaData databaseMetaData = mock(java.sql.DatabaseMetaData.class);
+        when(jdbc.getDataSource()).thenReturn(dataSource);
+        when(dataSource.getConnection()).thenReturn(connection);
+        when(connection.getMetaData()).thenReturn(databaseMetaData);
+        when(databaseMetaData.getURL()).thenReturn("jdbc:postgresql://localhost/db");
+        when(jdbc.queryForObject("SELECT COUNT(*) FROM \"source_schema\".\"users\"", Long.class))
+                .thenReturn(1L);
+        java.util.LinkedHashMap<String, Object> row = new java.util.LinkedHashMap<>();
+        row.put("id", 1);
+        when(jdbc.queryForList("SELECT * FROM \"source_schema\".\"users\" LIMIT 1000 OFFSET 0"))
+                .thenReturn(List.of(row));
+        when(jdbc.queryForList("SELECT * FROM \"source_schema\".\"users\" LIMIT 1000 OFFSET 1000"))
+                .thenReturn(List.of());
+        TableVO meta = new TableVO();
+        meta.setColumns(List.of(col("id", "INT")));
+        when(metadataService.getTableDetail(1L, "srcdb", "source_schema", "users")).thenReturn(meta);
+        org.mockito.ArgumentCaptor<String> ddlCaptor = org.mockito.ArgumentCaptor.forClass(String.class);
+        org.mockito.ArgumentCaptor<String> insertCaptor = org.mockito.ArgumentCaptor.forClass(String.class);
+
+        try (MockedStatic<DynamicDataSource> dds = mockStatic(DynamicDataSource.class);
+             MockedStatic<DbContextSwitcher> dcs = mockStatic(DbContextSwitcher.class)) {
+            dds.when(() -> DynamicDataSource.getJdbcTemplate(any(), any())).thenReturn(jdbc);
+            when(passwordCrypto.decryptIfPresent(any())).thenReturn("pw");
+            DataTransferDTO dto = dtoWithTable("users");
+            dto.setSourceSchemaName("source_schema");
+            dto.setTargetSchemaName("target_schema");
+            dto.setTransferStructure(true);
+            dto.setTransferData(true);
+            dto.getTables().get(0).setCreateTargetTable(true);
+
+            DataTransferResultVO result = service.executeTransfer(dto);
+
+            assertEquals(1, result.getSuccessTables());
+            verify(jdbc).execute(ddlCaptor.capture());
+            verify(jdbc).batchUpdate(insertCaptor.capture(), anyList());
+            assertTrue(ddlCaptor.getValue().contains("CREATE TABLE \"target_schema\".\"users\""));
+            assertTrue(insertCaptor.getValue().startsWith("INSERT INTO \"target_schema\".\"users\""));
+            verify(jdbc).queryForObject("SELECT COUNT(*) FROM \"source_schema\".\"users\"", Long.class);
+            verify(jdbc).queryForList("SELECT * FROM \"source_schema\".\"users\" LIMIT 1000 OFFSET 0");
+        }
+    }
+
     private TableTransferConfig configFor(String name) {
         TableTransferConfig cfg = new TableTransferConfig();
         cfg.setSourceTableName(name);
@@ -563,6 +646,13 @@ class DataTransferServiceImplTest {
                 .getDeclaredMethod("qualifyTableName", String.class, String.class, String.class);
         m.setAccessible(true);
         return (String) m.invoke(service, table, schema, dbType);
+    }
+
+    private String callEffectiveSqlSchema(String schema, String database, String dbType) throws Exception {
+        java.lang.reflect.Method m = DataTransferServiceImpl.class
+                .getDeclaredMethod("effectiveSqlSchema", String.class, String.class, String.class);
+        m.setAccessible(true);
+        return (String) m.invoke(service, schema, database, dbType);
     }
 
     private String callBuildFetchSql(String dbType, String quotedTable, String orderBy, int offset, int limit)
@@ -619,6 +709,13 @@ class DataTransferServiceImplTest {
     void qualifyTableName_otherDialectsKeepBareQuotedName() throws Exception {
         assertEquals("`t_user`", callQualifyTableName("t_user", "somedb", "MYSQL"),
                 "MySQL 依赖 DbContextSwitcher 切库，不强制加前缀");
+    }
+
+    @Test
+    void effectiveSqlSchema_preservesOracleDatabaseOwnerButNotPostgresqlCatalog() throws Exception {
+        assertEquals("ORCL_OWNER", callEffectiveSqlSchema(null, "ORCL_OWNER", "ORACLE"));
+        assertEquals("OWNER", callEffectiveSqlSchema("OWNER", "ORCL_OWNER", "ORACLE"));
+        assertNull(callEffectiveSqlSchema(null, "app_db", "POSTGRESQL"));
     }
 
     // ==== 分页行号别名：不再污染 INSERT 列表，也不误删业务真列 ====

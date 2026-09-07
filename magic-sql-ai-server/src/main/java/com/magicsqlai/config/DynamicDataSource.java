@@ -416,19 +416,23 @@ public class DynamicDataSource {
     public static void evictCacheForDataSource(Long dataSourceId) {
         if (cacheManager == null) return;
         String prefix = dataSourceId + ":";
+        String tableTriggerPrefix = "tbl:" + prefix;
         for (String cacheName : CACHE_NAMES) {
             Cache cache = cacheManager.getCache(cacheName);
             if (cache == null) continue;
-            // For "meta-databases" the key is just the ID string, so evict directly
+            // meta-databases 的 @Cacheable key 保留 Long 类型，不是 ID 字符串。
             if ("meta-databases".equals(cacheName)) {
-                cache.evict(String.valueOf(dataSourceId));
+                cache.evict(dataSourceId);
             }
-            // For other caches, the key starts with "id:" — use native Caffeine to filter
             Object nativeCache = cache.getNativeCache();
             if (nativeCache instanceof com.github.benmanes.caffeine.cache.Cache<?, ?> caffeine) {
-                caffeine.asMap().keySet().removeIf(key ->
-                        key != null && key.toString().startsWith(prefix)
-                );
+                caffeine.asMap().keySet().removeIf(key -> {
+                    if (key == null) return false;
+                    String keyText = key.toString();
+                    return key.equals(dataSourceId)
+                            || keyText.startsWith(prefix)
+                            || keyText.startsWith(tableTriggerPrefix);
+                });
             }
         }
         log.debug("Evicted metadata cache for data source: {}", dataSourceId);

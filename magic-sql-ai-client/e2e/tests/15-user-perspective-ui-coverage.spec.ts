@@ -39,7 +39,7 @@ function matchesDbType(actual: string | undefined, expected: string) {
   if (normalizedExpected === 'SQLSERVER') {
     return normalizedActual === 'SQLSERVER' || normalizedActual === 'MSSQL'
   }
-  if (normalizedExpected === 'MONGODB') {
+  if (normalizedExpected === 'MONGODBNATIVE') {
     return normalizedActual === 'MONGODB' || normalizedActual === 'MONGODBNATIVE'
   }
   return normalizedActual === normalizedExpected
@@ -51,7 +51,7 @@ function isReusableDataSourceForScenario(ds: DataSource, dbType: string) {
     const url = String(ds.url || '')
     return !url || url.includes('@//')
   }
-  if (normalized === 'REDIS' || normalized === 'MONGODB') {
+  if (normalized === 'REDIS' || normalized === 'MONGODBNATIVE') {
     const properties = String((ds as TestDataSource).properties || '')
     return /"allowWrite"\s*:\s*true/i.test(properties) || /allowWrite\s*=\s*true/i.test(properties)
   }
@@ -66,7 +66,7 @@ async function getRequiredDataSource(request: APIRequestContext, dbType: string)
     return reusable as TestDataSource
   }
 
-  const configType = normalizeDbType(dbType) === 'MONGODB' ? 'MongoDB Native' : dbType
+  const configType = normalizeDbType(dbType) === 'MONGODBNATIVE' ? 'MongoDB Native' : dbType
   const config = getDatabaseByType(configType)
   test.skip(!config, `${dbType} 未在私有 E2E 环境中完整配置`)
   if (!config) throw new Error(`${dbType} E2E configuration is unavailable`)
@@ -612,7 +612,7 @@ test.describe('User perspective UI - MongoDB object tree', () => {
   })
 
   test('MongoDB collection context menu generates find and count queries', async ({ page, request }) => {
-    const ds = await getRequiredDataSource(request, 'MongoDB')
+    const ds = await getRequiredDataSource(request, 'MONGODB_NATIVE')
     const connected = ds.password
       ? await apiMongoTestConnection(request, {
         host: ds.host,

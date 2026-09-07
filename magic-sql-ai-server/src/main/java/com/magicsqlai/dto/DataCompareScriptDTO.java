@@ -16,6 +16,8 @@ public class DataCompareScriptDTO {
 
     private String sourceDatabaseName;
 
+    private String sourceSchemaName;
+
     @NotNull(message = "目标数据源ID不能为空")
     private Long targetDataSourceId;
 

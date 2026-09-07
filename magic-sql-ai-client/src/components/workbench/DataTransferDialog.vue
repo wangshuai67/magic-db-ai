@@ -46,8 +46,20 @@
           </el-select>
         </el-form-item>
         <el-form-item :label="text.targetDatabase">
-          <el-select v-model="targetDb" filterable :placeholder="targetDbPlaceholder" :disabled="!targetDsId || targetRelationalUnsupported" :loading="loadingDbs">
+          <el-select v-model="targetDb" filterable :placeholder="targetDbPlaceholder" :disabled="!targetDsId || targetRelationalUnsupported" :loading="loadingDbs" @change="onTargetDbChange">
             <el-option v-for="db in targetDbs" :key="db" :label="db" :value="db" />
+          </el-select>
+        </el-form-item>
+        <el-form-item v-if="targetSchemaVisible" :label="text.targetSchema">
+          <el-select
+            v-model="targetSchema"
+            filterable
+            :placeholder="text.selectTargetSchema"
+            :disabled="!targetDb"
+            :loading="loadingSchemas"
+            data-testid="data-transfer-target-schema"
+          >
+            <el-option v-for="schema in targetSchemas" :key="schema" :label="schema" :value="schema" />
           </el-select>
         </el-form-item>
         <el-alert v-if="compatibilityNotice" :type="compatibilityAlertType" :closable="false" show-icon class="dt-alert">
@@ -580,7 +592,7 @@ import { ElMessage } from 'element-plus'
 import { Select, CloseBold } from '@element-plus/icons-vue'
 import type { DataSource } from '../../api/datasource'
 import { getDataSourceList } from '../../api/datasource'
-import { getDatabases, getTables } from '../../api/metadata'
+import { getDatabases, getSchemas, getTables } from '../../api/metadata'
 import { executeTransfer, precheckMigration, type DataMigrationPrecheck, type TableTransferConfigDTO, type DataTransferResult } from '../../api/data-transfer'
 import { listTransferProfiles, saveTransferProfile, type DataTransferProfileVO } from '../../api/profile'
 import { isRelationalToolUnsupportedDbType } from '../../utils/dbTypeGuards'
@@ -604,10 +616,14 @@ const transferMode = ref<'both' | 'structure' | 'data'>('both')
 const batchSize = ref(1000)
 const executing = ref(false)
 const loadingDbs = ref(false)
+const loadingSchemas = ref(false)
 const precheckLoading = ref(false)
 
 const dataSources = ref<DataSource[]>([])
 const targetDbs = ref<string[]>([])
+const targetSchema = ref('')
+const targetSchemas = ref<string[]>([])
+let schemaLoadGeneration = 0
 /**
  * 预览时拉到的目标库已有表名（小写）。留着是为了在用户改写目标表名后
  * 重新判断该表存不存在 —— exists 决定 createTargetTable，判错就会
@@ -654,6 +670,8 @@ const text = computed(() => ({
   targetDataSource: dtText('targetDataSource', '目标数据源'),
   selectTargetDataSource: dtText('selectTargetDataSource', '选择目标数据源'),
   targetDatabase: dtText('targetDatabase', '目标数据库'),
+  targetSchema: dtText('targetSchema', '目标 Schema'),
+  selectTargetSchema: dtText('selectTargetSchema', '选择目标 Schema'),
   modeBoth: dtText('modeBoth', '结构 + 数据'),
   modeStructure: dtText('modeStructure', '仅结构'),
   modeData: dtText('modeData', '仅数据'),
@@ -690,6 +708,13 @@ const text = computed(() => ({
 }))
 const sourceDbType = computed(() => props.dbType)
 const targetDbType = computed(() => dataSources.value.find(d => d.id === targetDsId.value)?.dbType || '')
+const targetSchemaRequired = computed(() => [
+  'POSTGRESQL', 'GREENPLUM', 'OPENGAUSS', 'GAUSSDB', 'KINGBASE', 'KINGBASE_ES', 'SUNDB',
+  'COCKROACHDB', 'REDSHIFT', 'CLOUDBERRY', 'KWDB', 'YUGABYTEDB', 'ALLOYDB', 'HIGHGO',
+  'VASTBASE', 'TIMESCALEDB', 'EDB', 'NEON', 'SUPABASE', 'RISINGWAVE', 'MATERIALIZE',
+  'CRATEDB', 'AURORA_POSTGRESQL',
+].includes(normalizeDbType(targetDbType.value)))
+const targetSchemaVisible = computed(() => targetDb.value !== '' && (targetSchemaRequired.value || targetSchemas.value.length > 0))
 const crossDbType = computed(() => sourceDbType.value !== targetDbType.value && targetDbType.value !== '')
 const isMigrationMode = computed(() => props.mode === 'migration')
 const sourceRelationalUnsupported = computed(() => isRelationalToolUnsupportedDbType(sourceDbType.value))
@@ -770,7 +795,7 @@ const sourceInfo = computed(() => {
 const targetDbPlaceholder = computed(() => targetRelationalUnsupported.value
   ? dtText('relationalToolUnsupportedTarget', '当前目标类型不支持关系型工具')
   : dtText('selectTargetDatabase', '选择目标数据库'))
-const canNext0 = computed(() => targetDsId.value != null && targetDb.value !== '' && !sourceRelationalUnsupported.value && !targetRelationalUnsupported.value)
+const canNext0 = computed(() => targetDsId.value != null && targetDb.value !== '' && (!targetSchemaRequired.value || targetSchema.value !== '') && !sourceRelationalUnsupported.value && !targetRelationalUnsupported.value)
 const canSaveProfile = computed(() => canNext0.value)
 const currentSourceProfiles = computed(() => transferProfiles.value.filter(p => {
   if (Number(p.sourceDatasourceId) !== Number(props.connectionId)) return false
@@ -850,6 +875,8 @@ watch(() => props.visible, async (v) => {
   step.value = 0
   targetDsId.value = null
   targetDb.value = ''
+  targetSchema.value = ''
+  targetSchemas.value = []
   tableMappings.value = []
   targetExistingTables.value = new Set()
   result.value = null
@@ -869,6 +896,8 @@ watch(() => props.visible, async (v) => {
 async function onTargetDsChange(dsId: number) {
   targetDb.value = ''
   targetDbs.value = []
+  targetSchema.value = ''
+  targetSchemas.value = []
   migrationPrecheck.value = null
   const ds = dataSources.value.find(item => item.id === dsId)
   if (isRelationalToolUnsupportedDbType(ds?.dbType)) {
@@ -884,20 +913,44 @@ async function onTargetDsChange(dsId: number) {
   loadingDbs.value = false
 }
 
-function onLoadTransferProfile(id: number | null) {
+async function onTargetDbChange() {
+  const generation = ++schemaLoadGeneration
+  targetSchema.value = ''
+  targetSchemas.value = []
+  migrationPrecheck.value = null
+  if (!targetDsId.value || !targetDb.value || !targetSchemaRequired.value) return
+  loadingSchemas.value = true
+  try {
+    const res = await getSchemas(targetDsId.value, targetDb.value)
+    if (generation !== schemaLoadGeneration) return
+    const schemas = (res as any)?.data ?? res ?? []
+    targetSchemas.value = Array.isArray(schemas) ? schemas.filter(Boolean) : []
+    if (props.schemaName && targetSchemas.value.includes(props.schemaName)) {
+      targetSchema.value = props.schemaName
+    } else if (targetSchemas.value.length === 1) {
+      targetSchema.value = targetSchemas.value[0]
+    }
+  } catch { targetSchemas.value = [] }
+  finally {
+    if (generation === schemaLoadGeneration) loadingSchemas.value = false
+  }
+}
+
+async function onLoadTransferProfile(id: number | null) {
   if (!id) return
   const p = currentSourceProfiles.value.find(t => t.id === id)
   if (!p) return
   targetDsId.value = p.targetDatasourceId
+  await onTargetDsChange(p.targetDatasourceId)
   targetDb.value = p.targetDatabase || ''
+  await onTargetDbChange()
+  targetSchema.value = p.targetSchemaName || targetSchema.value
   if (p.transferStructure !== undefined && p.transferData !== undefined) {
     if (p.transferStructure && p.transferData) transferMode.value = 'both'
     else if (p.transferStructure) transferMode.value = 'structure'
     else transferMode.value = 'data'
   }
   if (p.batchSize) batchSize.value = p.batchSize
-  // Trigger target DB load
-  onTargetDsChange(p.targetDatasourceId)
 }
 
 async function doSaveTransferProfile() {
@@ -917,6 +970,7 @@ async function doSaveTransferProfile() {
       sourceSchemaName: props.schemaName,
       targetDatasourceId: targetDsId.value!,
       targetDatabase: targetDb.value,
+      targetSchemaName: targetSchema.value || undefined,
       transferStructure: transferMode.value !== 'data',
       transferData: transferMode.value !== 'structure',
       batchSize: batchSize.value,
@@ -947,8 +1001,8 @@ async function doPreview() {
     // Get source tables
     const res = await getTables(props.connectionId, props.database, props.schemaName)
     const sourceTables: string[] = (res as any)?.data ?? res ?? []
-    // Get target tables
-    const tgtRes = await getTables(targetDsId.value!, targetDb.value)
+    // Get target tables in the explicitly selected target schema.
+    const tgtRes = await getTables(targetDsId.value!, targetDb.value, targetSchema.value || undefined)
     const tgtTables: string[] = Array.from(new Set<string>((tgtRes as any)?.data ?? tgtRes ?? []))
     // 大小写不敏感地记下目标库现有表：Oracle 元数据回传大写，
     // 用户手输的目标表名往往是小写，逐字比会把"已存在"判成"新建"。
@@ -1002,6 +1056,7 @@ async function runMigrationPrecheck(configsOverride?: TableTransferConfigDTO[]) 
     sourceSchemaName: props.schemaName,
     targetDataSourceId: targetDsId.value!,
     targetDatabaseName: targetDb.value,
+    targetSchemaName: targetSchema.value || undefined,
     tables: configs,
     transferStructure: transferMode.value !== 'data',
     transferData: transferMode.value !== 'structure',
@@ -1080,6 +1135,7 @@ async function doExecute() {
       sourceSchemaName: props.schemaName,
       targetDataSourceId: targetDsId.value!,
       targetDatabaseName: targetDb.value,
+      targetSchemaName: targetSchema.value || undefined,
       tables: configs,
       transferStructure: transferMode.value !== 'data',
       transferData: transferMode.value !== 'structure',

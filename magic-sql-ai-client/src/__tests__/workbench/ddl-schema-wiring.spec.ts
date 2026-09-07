@@ -18,6 +18,27 @@ describe('TableDesigner 的 DDL 预览带 schema', () => {
   })
 })
 
+describe('Workbench 当前语句使用方言感知切分器', () => {
+  it('复用 currentSqlStatement 缓存与解析，不保留本地分号状态机', () => {
+    expect(workbench).toContain('currentSqlStatementCacheForText(')
+    expect(workbench).toContain('resolveCurrentSqlStatement(')
+    expect(workbench).toContain('activeConnObj.value?.dbType')
+    expect(workbench).not.toContain("type State = 'normal' | 'single_quote' | 'double_quote' | 'line_comment' | 'block_comment'")
+  })
+})
+
+describe('表与触发器删除带 schema', () => {
+  it('Workbench 表删除复用 generator 并传节点 schema', () => {
+    expect(workbench).toContain("import { generateDropTableSql } from '../utils/ddlGenerator'")
+    expect(workbench).toContain('generateDropTableSql(objectName, dbType, node.schemaName || undefined)')
+  })
+
+  it('TableDesigner 触发器删除把 props schema 传给 generator', () => {
+    expect(designer).toContain('generateDropTriggerSql(trigger.triggerName, tableName.value, props.dbType, props.schemaName || undefined)')
+    expect(designer).not.toContain('generateDropTriggerSql(trigger.triggerName, tableName.value, props.dbType)')
+  })
+})
+
 describe('OutputPanel 的 FK / 导出 INSERT 带 schema', () => {
   it('提供 tRef 并按方言加前缀', () => {
     expect(outputPanel).toContain('function tRef(name: string): string')

@@ -1,16 +1,25 @@
 package com.magicsqlai.service;
 
 import com.magicsqlai.common.BusinessException;
+import com.magicsqlai.dto.ColumnTypeDTO;
 import com.magicsqlai.dto.ResultFilterRuleDTO;
 import com.magicsqlai.dto.ResultQueryDTO;
 import com.magicsqlai.dto.ResultSortRuleDTO;
 import com.magicsqlai.utils.SqlIdentifierUtils;
 import org.springframework.stereotype.Component;
 
+import java.math.BigDecimal;
+import java.sql.Types;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.LocalTime;
+import java.time.OffsetDateTime;
+import java.time.OffsetTime;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -40,10 +49,10 @@ public class ResultQueryCompiler {
             throw new BusinessException("结果列不能为空");
         }
 
-        List<Object> filterParameters = new ArrayList<>();
+        List<BoundParameter> filterParameters = new ArrayList<>();
         String alias = SqlIdentifierUtils.quoteId(ALIAS, dbType, false);
         String derived = "SELECT * FROM (\n" + baseSql + "\n) " + alias;
-        String where = compileWhere(dto.getFilters(), allowedColumns, dbType, alias, filterParameters);
+        String where = compileWhere(dto.getFilters(), allowedColumns, dto.getColumnTypes(), dbType, alias, filterParameters);
         String filteredSql = where.isEmpty() ? derived : derived + "\nWHERE " + where;
         String orderBy = compileOrderBy(dto.getSorts(), allowedColumns, dbType, alias);
         String sortedSql = orderBy.isEmpty() ? filteredSql : filteredSql + "\nORDER BY " + orderBy;
@@ -56,38 +65,38 @@ public class ResultQueryCompiler {
 
         int offset = Math.max(dto.getOffset() == null ? 0 : dto.getOffset(), 0);
         int limit = dto.getLimit() == null || dto.getLimit() <= 0 ? 100 : dto.getLimit();
-        List<Object> pageParameters = new ArrayList<>(filterParameters);
+        List<BoundParameter> pageParameters = new ArrayList<>(filterParameters);
         String upperDb = normalizeDbType(dbType);
         String pageSql;
         if ("QUESTDB".equals(upperDb)) {
             // QuestDB LIMIT m,n returns (m,n], so n is the absolute upper bound.
             pageSql = sortedSql + "\nLIMIT ?,?";
-            pageParameters.add(offset);
-            pageParameters.add((long) offset + limit);
+            pageParameters.add(BoundParameter.untyped(offset));
+            pageParameters.add(BoundParameter.untyped((long) offset + limit));
         } else if ("MANTICORE".equals(upperDb)) {
             pageSql = sortedSql + "\nLIMIT ?, ?";
-            pageParameters.add(offset);
-            pageParameters.add(limit);
+            pageParameters.add(BoundParameter.untyped(offset));
+            pageParameters.add(BoundParameter.untyped(limit));
         } else if ("SPARK".equals(upperDb)) {
             pageSql = sortedSql + "\nLIMIT ? OFFSET ?";
-            pageParameters.add(limit);
-            pageParameters.add(offset);
+            pageParameters.add(BoundParameter.untyped(limit));
+            pageParameters.add(BoundParameter.untyped(offset));
         } else if ("TRINO".equals(upperDb)) {
             pageSql = sortedSql + "\nOFFSET ? ROWS LIMIT ?";
-            pageParameters.add(offset);
-            pageParameters.add(limit);
+            pageParameters.add(BoundParameter.untyped(offset));
+            pageParameters.add(BoundParameter.untyped(limit));
         } else if (isOffsetFetchDialect(upperDb)) {
             String pageBase = sortedSql;
             if (upperDb.contains("SQLSERVER") && orderBy.isEmpty()) {
                 pageBase += "\nORDER BY (SELECT 0)";
             }
             pageSql = pageBase + "\nOFFSET ? ROWS FETCH NEXT ? ROWS ONLY";
-            pageParameters.add(offset);
-            pageParameters.add(limit);
+            pageParameters.add(BoundParameter.untyped(offset));
+            pageParameters.add(BoundParameter.untyped(limit));
         } else {
             pageSql = sortedSql + "\nLIMIT ? OFFSET ?";
-            pageParameters.add(limit);
-            pageParameters.add(offset);
+            pageParameters.add(BoundParameter.untyped(limit));
+            pageParameters.add(BoundParameter.untyped(offset));
         }
         return CompileResult.supported(baseSql, filteredSql, sortedSql, pageSql,
                 pageSql, pageParameters);
@@ -96,35 +105,37 @@ public class ResultQueryCompiler {
     private static String compileWhere(
             List<ResultFilterRuleDTO> filters,
             Set<String> allowedColumns,
+            Map<String, ColumnTypeDTO> columnTypes,
             String dbType,
             String alias,
-            List<Object> parameters) {
+            List<BoundParameter> parameters) {
         if (filters == null || filters.isEmpty()) return "";
         List<String> clauses = new ArrayList<>();
         for (ResultFilterRuleDTO rule : filters) {
             if (rule == null) continue;
             String column = requireColumn(rule.getColumn(), allowedColumns);
+            ColumnTypeDTO columnType = columnTypes == null ? null : columnTypes.get(column);
             String ref = alias + "." + SqlIdentifierUtils.quoteId(column, dbType, false);
             String operator = normalizeOperator(rule.getOperator());
             String expression;
             switch (operator) {
-                case "EQ" -> expression = bindOne(ref + " = ?", rule.getValue(), parameters);
-                case "NE" -> expression = bindOne(ref + " <> ?", rule.getValue(), parameters);
-                case "GT" -> expression = bindOne(ref + " > ?", rule.getValue(), parameters);
-                case "GTE" -> expression = bindOne(ref + " >= ?", rule.getValue(), parameters);
-                case "LT" -> expression = bindOne(ref + " < ?", rule.getValue(), parameters);
-                case "LTE" -> expression = bindOne(ref + " <= ?", rule.getValue(), parameters);
-                case "CONTAINS" -> expression = bindOne(ref + " LIKE ? ESCAPE '\\\\'",
-                        "%" + escapeLike(rule.getValue()) + "%", parameters);
-                case "STARTS_WITH" -> expression = bindOne(ref + " LIKE ? ESCAPE '\\\\'",
-                        escapeLike(rule.getValue()) + "%", parameters);
-                case "ENDS_WITH" -> expression = bindOne(ref + " LIKE ? ESCAPE '\\\\'",
-                        "%" + escapeLike(rule.getValue()), parameters);
+                case "EQ" -> expression = bindOne(ref + " = ?", column, rule.getValue(), columnType, parameters);
+                case "NE" -> expression = bindOne(ref + " <> ?", column, rule.getValue(), columnType, parameters);
+                case "GT" -> expression = bindOne(ref + " > ?", column, rule.getValue(), columnType, parameters);
+                case "GTE" -> expression = bindOne(ref + " >= ?", column, rule.getValue(), columnType, parameters);
+                case "LT" -> expression = bindOne(ref + " < ?", column, rule.getValue(), columnType, parameters);
+                case "LTE" -> expression = bindOne(ref + " <= ?", column, rule.getValue(), columnType, parameters);
+                case "CONTAINS" -> expression = bindOne(ref + " LIKE ? ESCAPE '\\\\'", column,
+                        "%" + escapeLike(rule.getValue()) + "%", columnType, parameters);
+                case "STARTS_WITH" -> expression = bindOne(ref + " LIKE ? ESCAPE '\\\\'", column,
+                        escapeLike(rule.getValue()) + "%", columnType, parameters);
+                case "ENDS_WITH" -> expression = bindOne(ref + " LIKE ? ESCAPE '\\\\'", column,
+                        "%" + escapeLike(rule.getValue()), columnType, parameters);
                 case "BETWEEN" -> {
                     requireValue(rule.getValue(), operator);
                     requireValue(rule.getEndValue(), operator);
-                    parameters.add(rule.getValue());
-                    parameters.add(rule.getEndValue());
+                    parameters.add(toBoundParameter(column, rule.getValue(), columnType));
+                    parameters.add(toBoundParameter(column, rule.getEndValue(), columnType));
                     expression = ref + " BETWEEN ? AND ?";
                 }
                 case "IN" -> {
@@ -132,7 +143,10 @@ public class ResultQueryCompiler {
                     if (values == null || values.isEmpty()) {
                         throw new BusinessException("IN 筛选至少需要一个值");
                     }
-                    parameters.addAll(values);
+                    for (Object value : values) {
+                        requireValue(value, operator);
+                        parameters.add(toBoundParameter(column, value, columnType));
+                    }
                     expression = ref + " IN (" + String.join(", ", java.util.Collections.nCopies(values.size(), "?")) + ")";
                 }
                 case "IS_NULL" -> expression = ref + " IS NULL";
@@ -161,10 +175,78 @@ public class ResultQueryCompiler {
         return String.join(", ", clauses);
     }
 
-    private static String bindOne(String sql, Object value, List<Object> parameters) {
+    private static String bindOne(
+            String sql, String column, Object value, ColumnTypeDTO columnType, List<BoundParameter> parameters) {
         requireValue(value, "该");
-        parameters.add(value);
+        parameters.add(toBoundParameter(column, value, columnType));
         return sql;
+    }
+
+    private static BoundParameter toBoundParameter(String column, Object rawValue, ColumnTypeDTO columnType) {
+        if (columnType == null || (columnType.getJdbcType() == null && columnType.getTypeName() == null)) {
+            return BoundParameter.untyped(rawValue);
+        }
+        Integer jdbcType = resolveJdbcType(columnType);
+        String typeName = columnType.getTypeName() == null
+                ? String.valueOf(jdbcType)
+                : columnType.getTypeName().trim();
+        try {
+            Object value = switch (jdbcType == null ? Integer.MIN_VALUE : jdbcType) {
+                case Types.BIGINT -> Long.valueOf(String.valueOf(rawValue).trim());
+                case Types.NUMERIC, Types.DECIMAL -> new BigDecimal(String.valueOf(rawValue).trim());
+                case Types.DATE -> rawValue instanceof LocalDate || rawValue instanceof java.sql.Date
+                        ? rawValue : LocalDate.parse(String.valueOf(rawValue).trim());
+                case Types.TIME -> rawValue instanceof LocalTime
+                        ? rawValue : LocalTime.parse(String.valueOf(rawValue).trim());
+                case Types.TIME_WITH_TIMEZONE -> rawValue instanceof OffsetTime
+                        ? rawValue : OffsetTime.parse(String.valueOf(rawValue).trim());
+                case Types.TIMESTAMP -> rawValue instanceof LocalDateTime || rawValue instanceof java.sql.Timestamp
+                        ? rawValue : LocalDateTime.parse(normalizeDateTime(String.valueOf(rawValue)));
+                case Types.TIMESTAMP_WITH_TIMEZONE -> rawValue instanceof OffsetDateTime
+                        ? rawValue : OffsetDateTime.parse(normalizeDateTime(String.valueOf(rawValue)));
+                case Types.BOOLEAN, Types.BIT -> parseBoolean(rawValue);
+                case Types.CHAR, Types.VARCHAR, Types.LONGVARCHAR,
+                     Types.NCHAR, Types.NVARCHAR, Types.LONGNVARCHAR -> String.valueOf(rawValue);
+                default -> rawValue;
+            };
+            return new BoundParameter(value, jdbcType);
+        } catch (RuntimeException e) {
+            throw new BusinessException("列 " + column + " 的筛选值无法按 " + typeName + " 转换");
+        }
+    }
+
+    private static Integer resolveJdbcType(ColumnTypeDTO columnType) {
+        if (columnType.getJdbcType() != null) return columnType.getJdbcType();
+        String typeName = columnType.getTypeName() == null
+                ? "" : columnType.getTypeName().trim().toUpperCase(Locale.ROOT);
+        if (typeName.contains("BIGINT") || typeName.equals("INT8") || typeName.contains("BIGSERIAL")) return Types.BIGINT;
+        if (typeName.contains("NUMERIC")) return Types.NUMERIC;
+        if (typeName.contains("DECIMAL") || typeName.contains("NUMBER")) return Types.DECIMAL;
+        if (typeName.contains("TIMESTAMP") && (typeName.contains("TIME ZONE") || typeName.contains("TZ"))) {
+            return Types.TIMESTAMP_WITH_TIMEZONE;
+        }
+        if (typeName.contains("TIMESTAMP") || typeName.contains("DATETIME")) return Types.TIMESTAMP;
+        if (typeName.equals("TIME WITH TIME ZONE") || typeName.equals("TIMETZ")) return Types.TIME_WITH_TIMEZONE;
+        if (typeName.startsWith("TIME")) return Types.TIME;
+        if (typeName.equals("DATE")) return Types.DATE;
+        if (typeName.equals("BOOL") || typeName.equals("BOOLEAN")) return Types.BOOLEAN;
+        if (typeName.contains("CHAR") || typeName.contains("TEXT") || typeName.contains("STRING")) return Types.VARCHAR;
+        return null;
+    }
+
+    private static String normalizeDateTime(String value) {
+        String normalized = value.trim();
+        return normalized.length() > 10 && normalized.charAt(10) == ' '
+                ? normalized.substring(0, 10) + "T" + normalized.substring(11)
+                : normalized;
+    }
+
+    private static boolean parseBoolean(Object value) {
+        if (value instanceof Boolean bool) return bool;
+        String normalized = String.valueOf(value).trim().toLowerCase(Locale.ROOT);
+        if ("true".equals(normalized) || "1".equals(normalized)) return true;
+        if ("false".equals(normalized) || "0".equals(normalized)) return false;
+        throw new IllegalArgumentException("invalid boolean");
     }
 
     private static void requireValue(Object value, String operator) {
@@ -282,6 +364,12 @@ public class ResultQueryCompiler {
         return dbType == null ? "" : dbType.toUpperCase(Locale.ROOT).replaceAll("[\\s_-]+", "");
     }
 
+    public record BoundParameter(Object value, Integer jdbcType) {
+        static BoundParameter untyped(Object value) {
+            return new BoundParameter(value, null);
+        }
+    }
+
     public record CompileResult(
             boolean supported,
             String reason,
@@ -290,14 +378,14 @@ public class ResultQueryCompiler {
             String sortedSql,
             String pageSql,
             String previewSql,
-            List<Object> parameters) {
+            List<BoundParameter> parameters) {
 
         static CompileResult unsupported(String baseSql, String reason) {
             return new CompileResult(false, reason, baseSql, null, null, null, null, List.of());
         }
 
         static CompileResult supported(String baseSql, String filteredSql, String sortedSql,
-                                       String pageSql, String previewSql, List<Object> parameters) {
+                                       String pageSql, String previewSql, List<BoundParameter> parameters) {
             return new CompileResult(true, null, baseSql, filteredSql, sortedSql, pageSql,
                     previewSql, List.copyOf(parameters));
         }

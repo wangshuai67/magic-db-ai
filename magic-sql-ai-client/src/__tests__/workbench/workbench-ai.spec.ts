@@ -1,4 +1,4 @@
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, h, nextTick, reactive, ref } from 'vue'
 import { readFileSync } from 'node:fs'
@@ -85,6 +85,7 @@ function makeEditor() {
     onDidChangeModelContent: vi.fn(() => ({ dispose: vi.fn() })),
     onDidChangeModel: vi.fn(() => ({ dispose: vi.fn() })),
     onDidChangeCursorSelection: vi.fn(() => ({ dispose: vi.fn() })),
+    onKeyDown: vi.fn(() => ({ dispose: vi.fn() })),
     // `/` 唤起 AI 的注册点；dispose 被单独暴露出来，用于验证改键不会误伤它
     onDidType: vi.fn(() => ({ dispose: hoisted.slashSuggestDisposeMock })),
     addCommand: hoisted.addCommandMock,
@@ -127,6 +128,7 @@ vi.mock('monaco-editor', () => ({
     KeyO: 45,
     KeyR: 48,
     F5: 63,
+    F8: 66,
     Slash: 85,
     Space: 10
   },
@@ -243,7 +245,7 @@ const shortcutDefinitions = Object.keys(shortcutBindings).map(id => ({ id, label
 const defaultShortcutBindings = JSON.parse(JSON.stringify(shortcutBindings))
 // 与下面 vi.mock('monaco-editor') 里的值保持一致，供断言拼键位用
 const KeyMod = { CtrlCmd: 2048, Shift: 1024, Alt: 512 }
-const KeyCode = { Enter: 3, KeyS: 49, KeyF: 36, KeyD: 33, KeyK: 41, F5: 63 }
+const KeyCode = { Enter: 3, KeyS: 49, KeyF: 36, KeyD: 33, KeyK: 41, F5: 63, F8: 66 }
 
 vi.mock('../../stores/shortcuts', () => ({
   useShortcutStore: () => ({
@@ -675,6 +677,48 @@ describe('WorkbenchView AI integration', () => {
     expect(hoisted.addActionMock).toHaveBeenCalledWith(expect.objectContaining({
       id: 'shortcut:ai.inlineGenerate',
       keybindings: [KeyMod.CtrlCmd | KeyCode.KeyK],
+      run: expect.any(Function)
+    }))
+    // Ctrl+Enter 的 editor keydown 防线不能挤掉其余执行入口。
+    expect(hoisted.addActionMock).toHaveBeenCalledWith(expect.objectContaining({
+      id: 'shortcut:sql.runAll',
+      keybindings: [KeyMod.CtrlCmd | KeyMod.Shift | KeyCode.Enter],
+      run: expect.any(Function)
+    }))
+    expect(hoisted.addActionMock).toHaveBeenCalledWith(expect.objectContaining({
+      id: 'shortcut:sql.runAllF5',
+      keybindings: [KeyCode.F5],
+      run: expect.any(Function)
+    }))
+  })
+
+  it('initializes through addAction when a compatible editor does not expose onKeyDown', async () => {
+    const compatibleEditor = makeEditor()
+    delete (compatibleEditor as any).onKeyDown
+    hoisted.createEditorMock.mockReturnValue(compatibleEditor)
+
+    const wrapper = mountWorkbench()
+    await flushPromises()
+    await nextTick()
+
+    expect(wrapper.exists()).toBe(true)
+    expect(hoisted.addActionMock).toHaveBeenCalledWith(expect.objectContaining({
+      id: 'shortcut:sql.runCurrent',
+      keybindings: [KeyMod.CtrlCmd | KeyCode.Enter],
+      run: expect.any(Function)
+    }))
+  })
+
+  it('registers a configured Shift+F8 run-current shortcut with the matching Monaco key', async () => {
+    shortcutBindings['sql.runCurrent'] = { ctrlKey: false, shiftKey: true, altKey: false, key: 'F8' }
+
+    mountWorkbench()
+    await flushPromises()
+    await nextTick()
+
+    expect(hoisted.addActionMock).toHaveBeenCalledWith(expect.objectContaining({
+      id: 'shortcut:sql.runCurrent',
+      keybindings: [KeyMod.Shift | KeyCode.F8],
       run: expect.any(Function)
     }))
   })

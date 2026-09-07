@@ -1,5 +1,6 @@
 package com.magicsqlai.service.impl;
 
+import com.magicsqlai.common.BusinessException;
 import com.magicsqlai.vo.RoutineParameterVO;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -280,6 +281,79 @@ class RoutineParameterMetadataServiceImplTest {
         assertEquals("arg3", params.get(0).getName());
     }
 
+    // ==================== PostgreSQL 查询、重载与映射 ====================
+
+    @Test
+    @DisplayName("PostgreSQL：pg_proc 查询绑定 schema/name，并按对象类型过滤")
+    void postgresParameterQuery_shouldBindIdentityAndKind() {
+        RoutineParameterMetadataServiceImpl.ParameterQuery function =
+                RoutineParameterMetadataServiceImpl.postgresParameterQuery("Odd Schema", "sync_orders", "function");
+        RoutineParameterMetadataServiceImpl.ParameterQuery procedure =
+                RoutineParameterMetadataServiceImpl.postgresParameterQuery("audit", "sync_orders", "procedure");
+
+        assertTrue(function.sql().contains("FROM pg_catalog.pg_proc"), function.sql());
+        assertTrue(function.sql().contains("JOIN pg_catalog.pg_namespace"), function.sql());
+        assertTrue(function.sql().contains("JOIN pg_catalog.pg_type"), function.sql());
+        assertTrue(function.sql().contains("COALESCE(p.proallargtypes, p.proargtypes::oid[])"), function.sql());
+        assertTrue(function.sql().contains("n.nspname = ? AND p.proname = ?"), function.sql());
+        assertTrue(function.sql().contains("p.prokind = 'f'"), function.sql());
+        assertTrue(procedure.sql().contains("p.prokind = 'p'"), procedure.sql());
+        assertFalse(function.sql().contains("Odd Schema"));
+        assertEquals(List.of("Odd Schema", "sync_orders"), function.args());
+    }
+
+    @Test
+    @DisplayName("PostgreSQL：参数名、类型与 i/o/b/t 方向数组按 ordinal 映射")
+    void mapPostgresRoutine_shouldMapNamesTypesAndModes() {
+        Map<String, Object> row = postgresRow(
+                new String[]{"p_in", "", "p_both", "row_value"},
+                new String[]{"integer", "text", "numeric", "timestamp with time zone"},
+                new String[]{"i", "o", "b", "t"}, "integer");
+
+        List<RoutineParameterVO> params = RoutineParameterMetadataServiceImpl.mapPostgresRoutine(row);
+
+        assertEquals(4, params.size());
+        assertEquals(List.of("p_in", "arg2", "p_both", "row_value"),
+                params.stream().map(RoutineParameterVO::getName).toList());
+        assertEquals(List.of("IN", "OUT", "INOUT", "TABLE"),
+                params.stream().map(RoutineParameterVO::getMode).toList());
+        assertEquals("timestamp with time zone", params.get(3).getDataType());
+        assertEquals(Integer.valueOf(4), params.get(3).getOrdinal());
+        assertEquals("UNKNOWN", params.get(0).getDefaultKnowledge());
+    }
+
+    @Test
+    @DisplayName("PostgreSQL：无参数候选映射为空列表，确认无参而非查询失败")
+    void mapPostgresRoutine_noArgumentsIsConfirmedEmpty() {
+        assertTrue(RoutineParameterMetadataServiceImpl.mapPostgresRoutine(
+                postgresRow(new String[0], new String[0], null, "")).isEmpty());
+    }
+
+    @Test
+    @DisplayName("PostgreSQL：identity signature 精确选择 overload")
+    void selectPostgresRoutine_shouldSelectExactSignature() {
+        Map<String, Object> integer = postgresRow(null, new String[]{"integer"}, null, "integer");
+        Map<String, Object> text = postgresRow(null, new String[]{"text"}, null, "text");
+
+        assertEquals(text, RoutineParameterMetadataServiceImpl.selectPostgresRoutine(
+                List.of(integer, text), "sync_orders", "( text )"));
+    }
+
+    @Test
+    @DisplayName("PostgreSQL：多个 overload 缺签名或签名不匹配时显式拒绝")
+    void selectPostgresRoutine_shouldRejectAmbiguousOrMissingSignature() {
+        List<Map<String, Object>> rows = List.of(
+                postgresRow(null, new String[]{"integer"}, null, "integer"),
+                postgresRow(null, new String[]{"text"}, null, "text"));
+
+        BusinessException ambiguous = org.junit.jupiter.api.Assertions.assertThrows(BusinessException.class,
+                () -> RoutineParameterMetadataServiceImpl.selectPostgresRoutine(rows, "sync_orders", null));
+        assertTrue(ambiguous.getMessage().contains("argSignature"));
+        BusinessException mismatch = org.junit.jupiter.api.Assertions.assertThrows(BusinessException.class,
+                () -> RoutineParameterMetadataServiceImpl.selectPostgresRoutine(rows, "sync_orders", "uuid"));
+        assertTrue(mismatch.getMessage().contains("可用重载"));
+    }
+
     // ==================== 边界 ====================
 
     @Test
@@ -292,7 +366,7 @@ class RoutineParameterMetadataServiceImplTest {
     }
 
     @Test
-    @DisplayName("方言判定：Oracle 系与 SQL Server 识别，MySQL 不误判")
+    @DisplayName("方言判定：Oracle、SQL Server 与 PostgreSQL 家族识别，MySQL 不误判")
     void dialectDetection() {
         assertTrue(RoutineParameterMetadataServiceImpl.isOracleFamily("ORACLE"));
         assertTrue(RoutineParameterMetadataServiceImpl.isOracleFamily("oceanbase_oracle"));
@@ -300,6 +374,10 @@ class RoutineParameterMetadataServiceImplTest {
         assertFalse(RoutineParameterMetadataServiceImpl.isOracleFamily("MYSQL"));
         assertTrue(RoutineParameterMetadataServiceImpl.isSqlServer("SQL_SERVER"));
         assertFalse(RoutineParameterMetadataServiceImpl.isSqlServer("MYSQL"));
+        assertTrue(RoutineParameterMetadataServiceImpl.isPostgresFamily("POSTGRESQL"));
+        assertTrue(RoutineParameterMetadataServiceImpl.isPostgresFamily("open_gauss"));
+        assertTrue(RoutineParameterMetadataServiceImpl.isPostgresFamily("Cockroach DB"));
+        assertFalse(RoutineParameterMetadataServiceImpl.isPostgresFamily("MYSQL"));
     }
 
     @Test
@@ -313,6 +391,19 @@ class RoutineParameterMetadataServiceImplTest {
         assertEquals(hr.sql(), fin.sql());
         assertEquals("HR", hr.args().get(0));
         assertEquals("FIN", fin.args().get(0));
+    }
+
+    @Test
+    @DisplayName("PostgreSQL 同名不同 schema：查询文本一致，仅绑定 owner 不同")
+    void postgresSameNameDifferentSchema() {
+        RoutineParameterMetadataServiceImpl.ParameterQuery audit =
+                RoutineParameterMetadataServiceImpl.postgresParameterQuery("audit", "sync_orders", "function");
+        RoutineParameterMetadataServiceImpl.ParameterQuery app =
+                RoutineParameterMetadataServiceImpl.postgresParameterQuery("app", "sync_orders", "function");
+
+        assertEquals(audit.sql(), app.sql());
+        assertEquals("audit", audit.args().get(0));
+        assertEquals("app", app.args().get(0));
     }
 
     // ==================== 测试数据 ====================
@@ -346,6 +437,17 @@ class RoutineParameterMetadataServiceImplTest {
         row.put("PARAMETER_ID", parameterId);
         row.put("HAS_DEFAULT_VALUE", hasDefault);
         row.put("DEFAULT_VALUE", null);
+        return row;
+    }
+
+    private static Map<String, Object> postgresRow(String[] names, String[] types, String[] modes,
+                                                   String identityArgs) {
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("PROARGNAMES", names);
+        row.put("ARG_TYPE_NAMES", types);
+        row.put("PROARGMODES", modes);
+        row.put("ARG_TYPES", identityArgs);
+        row.put("IDENTITY_ARGS", identityArgs);
         return row;
     }
 }

@@ -21,6 +21,7 @@ class DriverCatalogReconcilerInitializationTest {
 
         InOrder order = inOrder(driverCenterService, dataSourceMapper);
         order.verify(driverCenterService).reconcileCatalog();
+        order.verify(dataSourceMapper).migrateLegacyMongoDbNativeDataSources();
         order.verify(dataSourceMapper).migrateLegacyGbase8sDriverClass();
         order.verify(dataSourceMapper).migrateLegacyBigQueryDriverClass();
         order.verify(dataSourceMapper).migrateLegacyBigQueryUrl();

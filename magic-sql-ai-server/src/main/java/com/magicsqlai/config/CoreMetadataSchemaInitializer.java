@@ -20,8 +20,8 @@ import java.sql.SQLException;
  * <p>The Electron profile may skip Spring's schema.sql execution after a version marker is
  * present, while the standalone server profile intentionally sets spring.sql.init.mode=never.
  * Existing user databases therefore need an independent, idempotent schema repair path. The
- * canonical schema.sql contains only CREATE ... IF NOT EXISTS statements, so replaying it is
- * safe and preserves user rows. data.sql is deliberately not replayed here.</p>
+ * canonical schema.sql contains idempotent CREATE and compatible ALTER statements, so replaying
+ * it is safe and preserves user rows. data.sql is deliberately not replayed here.</p>
  */
 @Slf4j
 @Lazy(false)

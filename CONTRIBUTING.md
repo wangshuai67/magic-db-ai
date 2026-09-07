@@ -12,41 +12,43 @@ Thank you for contributing to Magic DB AI.
 
 ## Development checks
 
-Run the checks that cover your change. Unit tests need no database:
+Install the test dependencies once:
 
 ```powershell
-# Backend tests
-cd magic-sql-ai-server
-mvn test
-
-# Frontend checks
-cd ..\magic-sql-ai-client
-npx vue-tsc --noEmit
-npx vitest run
-
-# Repository-level regression entry point
+python -m pip install -r requirements-test.txt
+cd magic-sql-ai-client
+npm ci
+npx playwright install chromium
 cd ..
-.\scripts\test-all.ps1
 ```
 
-`test-all.ps1` skips the database-dependent layers explicitly when no test
-database is reachable, so a run without containers is not a false green. To
-cover those layers, start the throwaway test databases first — six containers
-bound to `127.0.0.1` with publicly known credentials, never for real use:
+Run the checks that cover your change. The repository-level entry point runs
+backend Maven, frontend typecheck/Vitest, Python API regression when its selected
+environment is available, and the hermetic Chromium UI gate by default:
+
+```powershell
+.\scripts\test-all.ps1 -E2EMode Hermetic
+.\scripts\test-all.ps1 -E2EMode Real -E2EProject chromium
+.\scripts\test-all.ps1 -E2EMode Skip
+```
 
 ```bash
-docker compose -f docker-compose.test.yml up -d
-python -m tests.run_all --env local
+./scripts/test-all.sh --e2e-mode hermetic
+./scripts/test-all.sh --e2e-mode real --e2e-project chromium
+./scripts/test-all.sh --e2e-mode skip
 ```
 
-See [`docs/本地测试环境搭建.md`](docs/本地测试环境搭建.md) for ports, the
-`config/python-local.env` defaults, and how to point the suites at your own
-databases instead.
+Only an explicit E2E skip is reported as `SKIPPED`; a missing default hermetic
+suite, Node installation, `node_modules`, or browser is a failure. Run that UI
+gate alone with `cd magic-sql-ai-client && npm run test:e2e:ci`.
 
-The end-to-end suite (`magic-sql-ai-client/e2e/`) is bound to an internal
-environment and is not part of the public snapshot, so E2E results are not
-expected on a pull request. State which database type and version you exercised
-by hand instead.
+Hermetic tests mock backend APIs and are the PR/CI gate. Real E2E requires a
+running backend, configured databases, and local authentication. Visual tests
+use platform-specific screenshot baselines (`npm run test:e2e:visual`) and are
+not part of the default gate. For Python API and real database coverage, start
+the throwaway databases with `docker compose -f docker-compose.test.yml up -d`
+and select the local profile (`-TestEnv local` or `--env local`). See
+[`docs/本地测试环境搭建.md`](docs/本地测试环境搭建.md) for details.
 
 For documentation-only changes, verify links, commands, and examples manually.
 For public-source preparation, run:

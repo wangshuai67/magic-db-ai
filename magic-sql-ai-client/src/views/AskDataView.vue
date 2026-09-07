@@ -1098,6 +1098,7 @@ async function executeWithAutoFix(
 ): Promise<{ result: SqlResult; sql: string }> {
   try {
     const result = await executeTurnSelect(scope, sqlText, request)
+    if (!result.success) throw new Error(result.message || '执行 SQL 失败')
     return { result, sql: sqlText }
   } catch (firstError) {
     if (!request.isCurrent()) throw firstError
@@ -1109,6 +1110,7 @@ async function executeWithAutoFix(
     if (suggestion && fixedSql && fixedSql !== sqlText && isReadOnlySql(fixedSql)) {
       try {
         const result = await executeTurnSelect(scope, fixedSql, request)
+        if (!result.success) throw new Error(result.message || '执行 SQL 失败')
         turn.autoFixed = true
         turn.autoFixReason = suggestion.reason
         turn.originalSql = sqlText

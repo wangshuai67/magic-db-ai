@@ -160,6 +160,31 @@ class DataSourceServiceImplTest {
     }
 
     @Test
+    void shouldReuseCassandraDriverForScyllaDbUnlessExplicitlySelected() {
+        assertEquals("cassandra", driverCenterService.resolveDriverKey(
+                null, "SCYLLADB", "com.ing.data.cassandra.jdbc.CassandraDriver"));
+        assertEquals("cassandra", driverCenterService.resolveDriverKey(
+                "cassandra", "SCYLLADB", "com.ing.data.cassandra.jdbc.CassandraDriver"));
+        assertEquals("scylladb", driverCenterService.resolveDriverKey(
+                "scylladb", "SCYLLADB", "com.ing.data.cassandra.jdbc.CassandraDriver"));
+
+        DataSourceDTO dto = new DataSourceDTO();
+        dto.setName("ut-scylladb-cassandra-driver-" + System.nanoTime());
+        dto.setDbType("SCYLLADB");
+        dto.setHost("scylladb-host");
+        dto.setPort(9042);
+        dto.setDatabaseName("keyspace");
+        dto.setUsername("cassandra");
+        dto.setPassword("pwd");
+
+        DataSourceVO created = dataSourceService.create(dto);
+        createdIds.add(created.getId());
+
+        assertEquals("cassandra", created.getDriverKey());
+        assertEquals("cassandra", dataSourceMapper.selectById(created.getId()).getDriverKey());
+    }
+
+    @Test
     void shouldClearLegacyAndPreviousBindingsWhenUpdatingToH2() {
         DataSource legacy = new DataSource();
         legacy.setName("ut-h2-legacy-update-" + System.nanoTime());
@@ -219,13 +244,16 @@ class DataSourceServiceImplTest {
 
     @ParameterizedTest
     @CsvSource({
-            "MONGODB_NATIVE,27017",
-            "Redis,6379",
-            "Kafka,9092"
+            "MONGODB_NATIVE,27017,MONGODB_NATIVE",
+            "MONGODB,27017,MONGODB_NATIVE",
+            "'MongoDB',27017,MONGODB_NATIVE",
+            "'MongoDB Native',27017,MONGODB_NATIVE",
+            "Redis,6379,Redis",
+            "Kafka,9092,Kafka"
     })
-    void shouldCreateNativeRuntimeWithoutJdbcDriverBinding(String dbType, int port) {
+    void shouldCreateNativeRuntimeWithoutJdbcDriverBinding(String dbType, int port, String expectedStoredType) {
         DataSourceDTO dto = new DataSourceDTO();
-        dto.setName("ut-native-" + dbType.toLowerCase() + "-" + System.nanoTime());
+        dto.setName("ut-native-" + dbType.toLowerCase().replace(' ', '-') + "-" + System.nanoTime());
         dto.setDbType(dbType);
         dto.setHost("192.0.2.232");
         dto.setPort(port);
@@ -244,9 +272,21 @@ class DataSourceServiceImplTest {
 
         DataSource stored = dataSourceMapper.selectById(created.getId());
         assertNotNull(stored);
-        assertEquals(dbType, stored.getDbType());
+        assertEquals(expectedStoredType, stored.getDbType());
         assertEquals("192.0.2.232", stored.getHost());
         assertEquals(port, stored.getPort());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"MONGODB_NATIVE", "MONGODB", "MongoDB", "'MongoDB Native'"})
+    void shouldRejectMongoAliasesAtGenericJdbcTestBoundary(String dbType) {
+        DataSourceDTO dto = new DataSourceDTO();
+        dto.setDbType(dbType);
+
+        BusinessException error = assertThrows(BusinessException.class,
+                () -> dataSourceService.testConnection(dto));
+
+        assertTrue(error.getMessage().contains("NoSQL 专用连接测试接口"), dbType);
     }
 
     @ParameterizedTest

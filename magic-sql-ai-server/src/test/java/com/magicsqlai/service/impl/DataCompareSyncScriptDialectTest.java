@@ -79,6 +79,7 @@ class DataCompareSyncScriptDialectTest {
 
         DataCompareScriptDTO dto = new DataCompareScriptDTO();
         dto.setTargetDataSourceId(2L);
+        dto.setTargetSchemaName("target_schema");
         dto.setTableName("t");
 
         DataCompareScriptDTO.SelectedDiff added = new DataCompareScriptDTO.SelectedDiff();
@@ -169,10 +170,10 @@ class DataCompareSyncScriptDialectTest {
                 mapOf("id", 2),
                 mapOf("id", 2, "active", false));
 
-        assertEquals("INSERT INTO \"t\" (\"id\", \"name\", \"active\") VALUES (1, 'Alice', TRUE)",
+        assertEquals("INSERT INTO \"target_schema\".\"t\" (\"id\", \"name\", \"active\") VALUES (1, 'Alice', TRUE)",
                 findByType(r, "DATA_INSERT").getSql());
-        assertEquals("DELETE FROM \"t\" WHERE \"id\" = 2", findByType(r, "DATA_DELETE").getSql());
-        assertEquals("UPDATE \"t\" SET \"active\" = FALSE WHERE \"id\" = 2",
+        assertEquals("DELETE FROM \"target_schema\".\"t\" WHERE \"id\" = 2", findByType(r, "DATA_DELETE").getSql());
+        assertEquals("UPDATE \"target_schema\".\"t\" SET \"active\" = FALSE WHERE \"id\" = 2",
                 findByType(r, "DATA_UPDATE").getSql());
     }
 
@@ -223,7 +224,7 @@ class DataCompareSyncScriptDialectTest {
                 mapOf("id", 1),
                 mapOf("id", 1, "we\"ird", "x"));
 
-        assertEquals("INSERT INTO \"t\" (\"id\", \"we\"\"ird\") VALUES (1, 'x')",
+        assertEquals("INSERT INTO \"target_schema\".\"t\" (\"id\", \"we\"\"ird\") VALUES (1, 'x')",
                 findByType(r, "DATA_INSERT").getSql());
     }
 

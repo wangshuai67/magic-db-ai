@@ -7,6 +7,8 @@ export default {
     targetDatabase: '目标数据库',
     selectDataSource: '选择数据源',
     selectDatabase: '选择数据库',
+    selectSourceSchema: '选择源 Schema',
+    selectTargetSchema: '选择目标 Schema',
     statsAdded: '新增 {count} 表',
     statsRemoved: '删除 {count} 表',
     statsModified: '修改 {count} 表',

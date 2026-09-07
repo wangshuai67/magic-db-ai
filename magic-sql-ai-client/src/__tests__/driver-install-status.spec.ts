@@ -56,6 +56,7 @@ beforeEach(() => {
     { name: 'SPARK', displayName: 'Apache Spark', driverClass: 'org.apache.hive.jdbc.HiveDriver' },
     { name: 'MYSQL', displayName: 'MySQL', driverClass: 'com.mysql.cj.jdbc.Driver' },
     { name: 'MANTICORE', displayName: 'Manticore Search', driverClass: 'com.mysql.cj.jdbc.Driver' },
+    { name: 'SCYLLADB', displayName: 'ScyllaDB', driverClass: 'com.ing.data.cassandra.jdbc.CassandraDriver' },
     { name: 'KAFKA', displayName: 'Kafka', driverClass: '' }
   ])
 })
@@ -129,6 +130,29 @@ describe('findDriverForDbType 的匹配优先级', () => {
     const mod = await loadModule()
     expect((await mod.findDriverForDbType('Manticore Search'))?.id).toBe('manticore')
     expect((await mod.findMissingDriverForDbType('MANTICORE'))?.id).toBe('manticore')
+  })
+
+  it('ScyllaDB 使用已安装的 Cassandra 共享驱动状态', async () => {
+    getDriverListMock.mockResolvedValue([
+      makeDriver({
+        id: 'cassandra',
+        name: 'Cassandra',
+        driverClass: 'com.ing.data.cassandra.jdbc.CassandraDriver',
+        availability: 'INSTALLED',
+        libraries: [lib('installed')]
+      }),
+      makeDriver({
+        id: 'scylladb',
+        name: 'ScyllaDB',
+        driverClass: 'com.ing.data.cassandra.jdbc.CassandraDriver',
+        availability: 'UNKNOWN',
+        libraries: [lib('missing')]
+      })
+    ])
+    const mod = await loadModule()
+    expect((await mod.findDriverForDbType('SCYLLADB'))?.id).toBe('cassandra')
+    expect((await mod.findDriverForDbType('ScyllaDB'))?.id).toBe('cassandra')
+    expect(await mod.findMissingDriverForDbType('SCYLLADB')).toBeNull()
   })
 
   it('精确 driver key 缺失时才按共享 driverClass 兼容回退', async () => {

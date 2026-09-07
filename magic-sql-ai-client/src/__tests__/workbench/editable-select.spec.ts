@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { extractEditableSelectTableName, isEditableSelect } from '../../utils/workbench/editableSelect'
+import {
+  extractEditableSelectSchemaName,
+  extractEditableSelectTableName,
+  isEditableSelect,
+} from '../../utils/workbench/editableSelect'
 
 /**
  * 「查询结果能不能直接在网格里改」的判定。
@@ -162,8 +166,8 @@ describe('isEditableSelect：表达式投影回写不到单列', () => {
   })
 })
 
-describe('isEditableSelect：NoSQL 不参与判定', () => {
-  it.each(['MONGODB', 'MONGODBNATIVE', 'REDIS', 'mongodb', 'mongo_db_native', 'Redis'])(
+describe('isEditableSelect：Native NoSQL 不参与判定', () => {
+  it.each(['MONGODBNATIVE', 'MONGODB', 'mongodb', 'REDIS', 'mongo_db_native', 'Redis'])(
     '%s 直接判只读',
     dbType => {
       expect(isEditableSelect('SELECT * FROM users', dbType)).toBe(false)
@@ -243,6 +247,38 @@ describe('isEditableSelect：FROM 之外的子句里的逗号不算连表', () =
 
   it('结尾分号不影响判定', () => {
     expect(isEditableSelect('SELECT id FROM users;')).toBe(true)
+  })
+})
+
+describe('extractEditableSelectSchemaName', () => {
+  it('提取 PostgreSQL 双引号限定名中的 schema', () => {
+    expect(extractEditableSelectSchemaName(
+      'SELECT "id" FROM "magic_pg_grid_20260904"."EditableTypes"',
+      'POSTGRESQL'
+    )).toBe('magic_pg_grid_20260904')
+  })
+
+  it('保留 schema 大小写并允许点号周围空白', () => {
+    expect(extractEditableSelectSchemaName(
+      'SELECT "ID" FROM "Mixed Schema" . "Orders"',
+      'POSTGRESQL'
+    )).toBe('Mixed Schema')
+  })
+
+  it('支持 SQL Server 方括号与 Oracle 双引号', () => {
+    expect(extractEditableSelectSchemaName(
+      'SELECT [id] FROM [catalog].[Sales Schema].[Orders]',
+      'SQLSERVER'
+    )).toBe('Sales Schema')
+    expect(extractEditableSelectSchemaName(
+      'SELECT "ID" FROM "HR"."EMPLOYEES"',
+      'ORACLE'
+    )).toBe('HR')
+  })
+
+  it('裸表及不可编辑查询不返回 schema', () => {
+    expect(extractEditableSelectSchemaName('SELECT * FROM users', 'POSTGRESQL')).toBeUndefined()
+    expect(extractEditableSelectSchemaName('SELECT COUNT(*) FROM public.users', 'POSTGRESQL')).toBeUndefined()
   })
 })
 

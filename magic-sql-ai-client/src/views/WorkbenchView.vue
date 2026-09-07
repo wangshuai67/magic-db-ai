@@ -66,6 +66,9 @@
               <span
                 class="tree-row"
                 :class="{ 'is-load-more': data.nodeKind === 'loadMore', 'is-sql-context': isSqlContextNode(data) }"
+                :data-node-kind="data.nodeKind"
+                :data-object-kind="data.objectKind"
+                :data-folder-kind="data.folderKind"
                 @click.stop="onTreeRowClick($event, data)"
                 @contextmenu.prevent="onTreeContextMenu($event, data)"
               >
@@ -675,6 +678,7 @@
       :connection-id="toolContextNode?.connId || selectedConn"
       :database="dataCompareNode?.dbName ?? selectedWorkbenchDb"
       :schema-name="dataCompareNode?.schemaName"
+      :initial-table-name="dataCompareNode?.nodeKind === 'table' ? dataCompareNode.name : undefined"
       :db-type="toolContextDbType"
       @executed="refreshTree"
     />
@@ -704,6 +708,7 @@
       :package-name="routineExecCtx.packageName"
       :subprogram-id="routineExecCtx.subprogramId"
       :overload="routineExecCtx.overload"
+      :arg-signature="routineExecCtx.argSignature"
       :object-kind="routineExecCtx.objectKind"
       @execute="onRoutineExecute"
       @open-in-editor="onRoutineOpenInEditor"
@@ -1097,6 +1102,7 @@ import {
   type SqlRunToken
 } from '../utils/workbench/sqlExecution'
 import { formatTotalLabel, isTotalKnown, resolvePageTotal, type TotalLabelState } from '../utils/workbench/resultTotal'
+import { resolveResultEditCapability } from '../utils/workbench/resultEditability'
 import {
   buildBatchResultSets as buildBatchSets,
   canUseServerPagedQuery,
@@ -1104,6 +1110,7 @@ import {
   normalizeSqlRows
 } from '../utils/workbench/batchResults'
 import {
+  extractEditableSelectSchemaName as extractEditableSchemaName,
   extractEditableSelectTableName as extractEditableTableName,
   isEditableSelect as isEditableSelectSql
 } from '../utils/workbench/editableSelect'
@@ -1131,8 +1138,9 @@ import { useConnectionsStore } from '../stores/connections'
 import { useDatabaseCapabilitiesStore } from '../stores/databaseCapabilities'
 import { useShortcutStore, type KeyBinding } from '../stores/shortcuts'
 import { getOrCreateModel, disposeModel, disposeAllModels } from '../utils/sqlModelManager'
-import { quoteId, generateUpdateSqlsFromChanges, generateInsertSql, generateDeleteSql, injectVirtualPk } from '../utils/dmlGenerator'
+import { quoteId, generateUpdateSqlsFromChanges, generateInsertSql, generateDeleteSql, clearPrimaryKeyValues, injectVirtualPk } from '../utils/dmlGenerator'
 import type { CellChange, RowData } from '../utils/dmlGenerator'
+import { generateDropTableSql } from '../utils/ddlGenerator'
 import { qualifiedNameParts, needsSchemaSelector, getSchemaStrategy } from '../utils/dbSchemaStrategy'
 import { scopeNodeToExecutionContext } from '../utils/aiContextScope'
 import { generateSql, generateSqlStream, explainSqlStream, fixSql, optimizeSql, designTable, executeWithSnapshot } from '../api/ai'
@@ -1216,6 +1224,11 @@ import MonacoSqlEditor from '../components/editor/MonacoSqlEditor.vue'
 import { analyzeBatch, confirmDangerousSql } from '../utils/sqlAnalysis'
 import { isReadOnlySql } from '../composables/useAiQueryPipeline'
 import { splitSqlScriptTexts } from '../utils/workbench/sqlScriptSplitter'
+import {
+  currentSqlStatementCacheForText,
+  resolveCurrentSqlStatement,
+  type CurrentSqlStatementCache,
+} from '../utils/workbench/currentSqlStatement'
 import { resolveSqlForRun } from '../utils/workbench/queryTab'
 import { registerSqlCompletion as registerSqlCompletionProvider } from '../utils/workbench/sqlCompletion'
 import { applySqlHighlighting } from '../utils/workbench/sqlTokenizer'
@@ -2084,6 +2097,7 @@ function bindingToMonacoKey(b: KeyBinding): number {
     'D': monaco.KeyCode.KeyD,
     'K': monaco.KeyCode.KeyK,
     'F5': monaco.KeyCode.F5,
+    'F8': monaco.KeyCode.F8,
     '/': monaco.KeyCode.Slash,
     ' ': monaco.KeyCode.Space,
   }
@@ -2117,6 +2131,25 @@ function registerMonacoShortcuts() {
   }
   shortcutActionDisposableIds.clear()
   if (!sqlEditor) return
+
+  // Monaco 自带 Ctrl+Enter=插入下一行。直接在当前 editor 的 keydown 阶段拦截
+  // 默认“运行当前语句”绑定，避免内置命令在某些重建顺序下覆盖 addAction。
+  const runCurrentBinding = shortcutStore.getBinding('sql.runCurrent')
+  if (
+    typeof sqlEditor.onKeyDown === 'function' &&
+    runCurrentBinding.ctrlKey && !runCurrentBinding.shiftKey && !runCurrentBinding.altKey &&
+    runCurrentBinding.key.toUpperCase() === 'ENTER'
+  ) {
+    const disposableId = 'shortcut:sql.runCurrent:keydown'
+    const disposable = sqlEditor.onKeyDown(event => {
+      if (event.keyCode !== monaco.KeyCode.Enter || !event.ctrlKey || event.shiftKey || event.altKey) return
+      event.preventDefault()
+      event.stopPropagation()
+      void runFromEditor('current')
+    })
+    monacoDisposables.set(disposableId, disposable)
+    shortcutActionDisposableIds.add(disposableId)
+  }
 
   const actions: Record<string, () => void> = {
     'sql.runCurrent': () => runFromEditor('current'),
@@ -2156,80 +2189,25 @@ watch(() => shortcutStore.effectiveBindings, () => {
 }, { deep: true })
 
 /**
- * 根据光标所在位置，提取一条 SQL。
- * 正确处理字符串字面量和注释中的分号，避免误分割。
+ * 根据光标所在位置，按当前数据库方言提取一条 SQL。
+ * 复用脚本切分器以正确处理 dollar quote、DELIMITER、GO 等过程体语法。
  */
+let currentStatementCache: CurrentSqlStatementCache | null = null
 function extractStatementAtCursor(): string | null {
   if (!sqlEditor) return null
   const model = sqlEditor.getModel()
   const pos = sqlEditor.getPosition()
   if (!model || !pos) return null
   const fullText = model.getValue()
-  const offset = model.getOffsetAt(pos)
-
-  type State = 'normal' | 'single_quote' | 'double_quote' | 'line_comment' | 'block_comment'
-  const statements: { start: number; end: number; text: string }[] = []
-  let start = 0
-  let state: State = 'normal'
-
-  for (let i = 0; i < fullText.length; i++) {
-    const ch = fullText[i]
-    const next = fullText[i + 1]
-
-    switch (state) {
-      case 'normal':
-        if (ch === "'" && next === "'") {
-          i++ // skip escaped quote
-        } else if (ch === "'") {
-          state = 'single_quote'
-        } else if (ch === '"' && next === '"') {
-          i++ // skip escaped quote
-        } else if (ch === '"') {
-          state = 'double_quote'
-        } else if (ch === '-' && next === '-') {
-          state = 'line_comment'
-          i++
-        } else if (ch === '/' && next === '*') {
-          state = 'block_comment'
-          i++
-        } else if (ch === ';') {
-          statements.push({ start, end: i + 1, text: fullText.slice(start, i + 1) })
-          start = i + 1
-        }
-        break
-      case 'single_quote':
-        if (ch === "'" && next === "'") {
-          i++ // skip escaped quote
-        } else if (ch === "'") {
-          state = 'normal'
-        }
-        break
-      case 'double_quote':
-        if (ch === '"' && next === '"') {
-          i++ // skip escaped quote
-        } else if (ch === '"') {
-          state = 'normal'
-        }
-        break
-      case 'line_comment':
-        if (ch === '\n') {
-          state = 'normal'
-        }
-        break
-      case 'block_comment':
-        if (ch === '*' && next === '/') {
-          state = 'normal'
-          i++
-        }
-        break
-    }
-  }
-
-  if (start < fullText.length) {
-    statements.push({ start, end: fullText.length, text: fullText.slice(start) })
-  }
-  const hit = statements.find(s => offset >= s.start && offset <= s.end)
-  return hit ? hit.text.trim() : null
+  currentStatementCache = currentSqlStatementCacheForText(
+    currentStatementCache,
+    fullText,
+    activeConnObj.value?.dbType,
+  )
+  return resolveCurrentSqlStatement(
+    currentStatementCache,
+    model.getOffsetAt(pos),
+  )?.sql ?? null
 }
 
 function layoutSqlEditor() {
@@ -2482,11 +2460,12 @@ const routineExecCtx = ref<{
   packageName: string
   subprogramId?: number
   overload?: string
+  argSignature?: string
   objectKind: 'procedure' | 'function'
 }>({
   dataSourceId: null, dbType: 'MYSQL', databaseName: '', schemaName: '',
   routineName: '', packageName: '', subprogramId: undefined, overload: undefined,
-  objectKind: 'procedure'
+  argSignature: undefined, objectKind: 'procedure'
 })
 const batchExecResults = ref<{ sql: string; ok: boolean; msg: string; time: number }[]>([])
 /** 批量执行对话框当前那条语句的运行句柄，中断时用来向服务端发 cancel。 */
@@ -2558,7 +2537,6 @@ const selectedWorkbenchSchema = computed({
   }
 })
 
-const searchKeyword = ref('')
 const treeSearch = ref('')
 const treeRef = ref<InstanceType<typeof ElTree>>()
 const outputPanelRef = ref<{
@@ -2919,6 +2897,7 @@ function tabTooltip(tab: any): string {
     if (conn) parts.push(`${conn.dbType}@${conn.name}`)
   }
   if (tab.database) parts.push(tab.database)
+  if (tab.schemaName) parts.push(`Schema ${tab.schemaName}`)
   if (tab.metaInfo) parts.push(`${tab.metaInfo.tableKey}.${tab.metaInfo.metaKey}`)
   if (tab.objectInfo) {
     const kindMap: Record<string, string> = { view: '视图', function: '函数', procedure: '存储过程', trigger: '触发器' }
@@ -3109,6 +3088,21 @@ function onResultQueryModeChange(mode: ResultQueryMode) {
   setResultState({ ...resultState.value, queryContext: { ...context, mode } })
 }
 
+function buildSqlResultColumns(columns: string[] = [], columnTypes?: SqlResult['columnTypes']) {
+  return columns.map(column => {
+    const key = String(column)
+    const type = columnTypes?.[key]
+    return {
+      prop: key,
+      label: key,
+      minWidth: 120,
+      dataType: type?.typeName,
+      jdbcType: type?.jdbcType,
+      typeName: type?.typeName
+    }
+  })
+}
+
 function buildDatabaseResultRequest(
   filters = resultDatabaseFilters.value,
   sorts = resultDatabaseSorts.value,
@@ -3120,12 +3114,19 @@ function buildDatabaseResultRequest(
   const context = resultState.value.queryContext
   const dataSourceId = Number(tab?.connectionId || 0)
   if (!tab || !context?.baseSql || !dataSourceId) return null
+  const columnTypes = Object.fromEntries(resultState.value.columns.flatMap(column => {
+    const typeName = column.typeName || column.dataType
+    return column.jdbcType != null || typeName
+      ? [[column.prop, { jdbcType: column.jdbcType, typeName }]]
+      : []
+  }))
   return {
     dataSourceId,
     databaseName: tab.database || undefined,
     schemaName: wb.activeSchema || undefined,
     baseSql: context.baseSql,
     columns: resultState.value.columns.map(column => column.prop),
+    columnTypes,
     filters: filters.map(({ id: _id, ...rule }) => rule),
     sorts,
     offset,
@@ -3202,7 +3203,7 @@ async function fetchResultPage(page: number, pageSize: number, opts: { clearData
     // 连续翻页时慢的那一页可能后到：只认最后一次发起的翻页请求的响应。
     if (pageRunToken !== token || isStaleResult(token, res)) return
     if (res.success && String(res.sqlType || '').toUpperCase() === 'QUERY') {
-      const cols = (res.columns || []).map(c => ({ prop: String(c), label: String(c), minWidth: 120 }))
+      const cols = buildSqlResultColumns(res.columns || [], res.columnTypes)
       const data = (res.data || []) as any[]
       // 翻页前已拿到精确总数或正在统计（同一查询，翻页不改变总数）就沿用，
       // 不要因为这一页没带总数而退回"未知"、更不要把在飞的 COUNT 冲掉。
@@ -3287,7 +3288,7 @@ async function fetchDatabaseResultPage(
     if (!res.success || String(res.sqlType || '').toUpperCase() !== 'QUERY') {
       throw new Error(res.message || '数据库筛选查询失败')
     }
-    const columns = (res.columns || []).map(column => ({ prop: String(column), label: String(column), minWidth: 120 }))
+    const columns = buildSqlResultColumns(res.columns || [], res.columnTypes)
     const rows = normalizeSqlRows((res.data || []) as Record<string, unknown>[])
     injectVirtualPk(rows as any)
     const pageTotal = resolvePageTotal(res, rows.length)
@@ -3411,6 +3412,50 @@ watch(() => [resultState.value.totalState, resultState.value.totalRows] as const
   if (resultPage.value > maxPage) onResultPageChange(maxPage)
 })
 
+async function loadResultIdentityInfo(
+  dataSourceId: number,
+  databaseName: string | undefined,
+  schemaName: string | undefined,
+  tableName: string,
+  columns: WorkbenchBrowserResult['columns']
+): Promise<Pick<WorkbenchBrowserResult, 'columns' | 'primaryKeyColumns' | 'columnMeta'>> {
+  let primaryKeyColumns: string[] = []
+  let columnMeta: WorkbenchBrowserResult['columnMeta']
+  let enrichedColumns = columns
+
+  try {
+    const detail = await getTableDetail(dataSourceId, tableName, databaseName, schemaName)
+    primaryKeyColumns = (detail.columns || []).filter(column => column.primaryKey).map(column => column.columnName)
+    columnMeta = {}
+    const columnTypes = new Map<string, string>()
+    for (const column of detail.columns || []) {
+      columnMeta[column.columnName] = {
+        nullable: column.nullable,
+        dataType: column.dataType,
+        comment: column.columnComment,
+        autoIncrement: column.autoIncrement,
+        ...(column.columnSize > 0 ? { maxLength: column.columnSize } : {})
+      }
+      columnTypes.set(column.columnName, column.dataType)
+    }
+    enrichedColumns = columns.map(column => ({
+      ...column,
+      dataType: columnTypes.get(column.prop) || column.dataType
+    }))
+  } catch { /* 未取得元数据时保持无可用行标识，结果必须只读 */ }
+
+  if (primaryKeyColumns.length === 0) {
+    try {
+      const virtualKey = await getVirtualKey(dataSourceId, databaseName || '', tableName)
+      if (virtualKey && !virtualKey.useAllColumns && virtualKey.columns?.length) {
+        primaryKeyColumns = virtualKey.columns
+      }
+    } catch { /* 未取得显式虚拟键时保持无可用行标识 */ }
+  }
+
+  return { columns: enrichedColumns, primaryKeyColumns, columnMeta }
+}
+
 /** 获取当前结果集的表名和主键，若缺少主键则尝试从后端获取 */
 async function ensurePrimaryKeyInfo(): Promise<{ tableName: string; pkCols: string[]; columnMeta?: Record<string, { nullable?: boolean; maxLength?: number; dataType?: string; comment?: string; autoIncrement?: boolean }> } | null> {
   const tableName = resultState.value.tableName
@@ -3481,7 +3526,7 @@ function localizeDbError(msg: string): string {
 }
 
 /** 生成并执行 DML 的通用方法 */
-async function executeDml(sql: string, action: string): Promise<boolean> {
+async function executeDml(sql: string, action: string, schemaName?: string): Promise<boolean> {
   const dataSourceId = Number(tabStore.activeTab?.connectionId || 0)
   if (!dataSourceId) {
     ElMessage.warning('未选择连接')
@@ -3493,7 +3538,7 @@ async function executeDml(sql: string, action: string): Promise<boolean> {
     const res = await executeSql({
       dataSourceId,
       databaseName: tabStore.activeTab?.database || undefined,
-      schemaName: wb.activeSchema || undefined,
+      schemaName,
       sql,
       transactional: !ui.autoCommit,
       executionId: token.executionId,
@@ -3520,15 +3565,41 @@ function ensureCurrentResultWritable(): boolean {
   return false
 }
 
+function currentResultEditCapability() {
+  return resolveResultEditCapability({
+    viewType: resultState.value.viewType,
+    dataKind: resultState.value.dataKind || (isNoSqlDbType(activeConnObj.value?.dbType) ? 'nosql' : 'relational'),
+    readOnly: isCurrentResultReadOnly.value || Boolean(resultState.value.readOnly),
+    tableName: resultState.value.tableName,
+    primaryKeyColumns: resultState.value.primaryKeyColumns,
+    resultColumns: resultState.value.columns.map(column => column.prop)
+  })
+}
+
+function ensureCurrentResultRowsEditable(): boolean {
+  const capability = currentResultEditCapability()
+  if (capability.editable) return true
+  ElMessage.info(capability.reason || '当前结果不可编辑')
+  return false
+}
+
 function onDeleteResultRows(rows: Record<string, unknown>[]) {
-  if (!ensureCurrentResultWritable()) return
+  if (!ensureCurrentResultRowsEditable()) return
   const tableName = resultState.value.tableName
   const pkCols = resultState.value.primaryKeyColumns || []
+  const resultSchema = currentResultContext.value.schema || undefined
 
   if (tableName) {
     // 生成 DELETE 语句并执行
-    const sqls = rows.map(row => generateDeleteSql(tableName, row as RowData, pkCols, activeConnObj.value?.dbType || 'MYSQL'))
-    const fullSql = sqls.join('\n')
+    let fullSql: string
+    try {
+      fullSql = rows
+        .map(row => generateDeleteSql(tableName, row as RowData, pkCols, activeConnObj.value?.dbType || 'MYSQL', resultSchema))
+        .join('\n')
+    } catch (error: unknown) {
+      ElMessage.error(error instanceof Error ? error.message : '无法生成安全的行级 SQL')
+      return
+    }
     ElMessageBox({
       title: '确认删除',
       message: h('div', { class: 'commit-confirm-dialog' }, [
@@ -3547,7 +3618,7 @@ function onDeleteResultRows(rows: Record<string, unknown>[]) {
       customClass: 'commit-confirm-box',
       dangerouslyUseHTMLString: false
     }).then(async () => {
-      const ok = await executeDml(fullSql, '删除')
+      const ok = await executeDml(fullSql, '删除', resultSchema)
       if (ok) {
         // 从本地结果中移除
         const set = new Set(rows as any[])
@@ -3571,7 +3642,7 @@ function onDeleteResultRows(rows: Record<string, unknown>[]) {
 }
 
 function onInsertResultRow() {
-  if (!ensureCurrentResultWritable()) return
+  if (!ensureCurrentResultRowsEditable()) return
   const cols = (resultState.value.columns || []).map(c => c.prop)
   const next: Record<string, unknown> = { __rowStatus: 'inserted' as any }
   for (const k of cols) next[k] = null
@@ -3587,7 +3658,7 @@ function onInsertResultRow() {
 
 /** 提交编辑变更（单元格修改 → UPDATE，新增行 → INSERT） */
 async function onCommitChanges(payload: { updates: CellChange[]; inserts: Record<string, unknown>[]; deletes: Record<string, unknown>[] }) {
-  if (!ensureCurrentResultWritable()) return
+  if (!ensureCurrentResultRowsEditable()) return
   const { updates, inserts, deletes } = payload
   if (!updates.length && !inserts.length && !deletes.length) return
 
@@ -3599,6 +3670,7 @@ async function onCommitChanges(payload: { updates: CellChange[]; inserts: Record
 
   const { tableName, pkCols, columnMeta } = info
   const dbType = activeConnObj.value?.dbType || 'MYSQL'
+  const resultSchema = currentResultContext.value.schema || undefined
 
   // ========== 无主键表编辑确认 ==========
   if (pkCols.length === 0 && (updates.length > 0 || deletes.length > 0)) {
@@ -3676,28 +3748,32 @@ async function onCommitChanges(payload: { updates: CellChange[]; inserts: Record
   }
 
   const sqls: string[] = []
+  try {
+    // INSERTs
+    for (const row of inserts) {
+      const insertRow = Object.fromEntries(
+        Object.entries(row).filter(([colName, value]) => {
+          const meta = columnMeta?.[colName]
+          return !(meta?.autoIncrement && (value === null || value === undefined || value === ''))
+        })
+      )
+      const sql = generateInsertSql(tableName, insertRow as RowData, dbType, resultSchema)
+      if (sql) sqls.push(sql)
+    }
 
-  // INSERTs
-  for (const row of inserts) {
-    const insertRow = Object.fromEntries(
-      Object.entries(row).filter(([colName, value]) => {
-        const meta = columnMeta?.[colName]
-        return !(meta?.autoIncrement && (value === null || value === undefined || value === ''))
-      })
-    )
-    const sql = generateInsertSql(tableName, insertRow as RowData, dbType)
-    if (sql) sqls.push(sql)
-  }
+    // UPDATEs
+    if (updates.length) {
+      sqls.push(...generateUpdateSqlsFromChanges(tableName, updates, pkCols, dbType, resultSchema))
+    }
 
-  // UPDATEs
-  if (updates.length) {
-    sqls.push(...generateUpdateSqlsFromChanges(tableName, updates, pkCols, dbType))
-  }
-
-  // DELETEs
-  for (const row of deletes) {
-    const sql = generateDeleteSql(tableName, row as RowData, pkCols, dbType)
-    if (sql) sqls.push(sql)
+    // DELETEs
+    for (const row of deletes) {
+      const sql = generateDeleteSql(tableName, row as RowData, pkCols, dbType, resultSchema)
+      if (sql) sqls.push(sql)
+    }
+  } catch (error: unknown) {
+    ElMessage.error(error instanceof Error ? error.message : '无法生成安全的行级 SQL')
+    return
   }
 
   const fullSql = sqls.join('\n')
@@ -3736,7 +3812,7 @@ async function onCommitChanges(payload: { updates: CellChange[]; inserts: Record
     return // 取消
   }
 
-  const ok = await executeDml(fullSql, '提交')
+  const ok = await executeDml(fullSql, '提交', resultSchema)
   if (ok) {
     // 清除 OutputPanel 的编辑状态并关闭预览抽屉
     outputPanelRef.value?.clearEditState?.()
@@ -3760,13 +3836,11 @@ async function onCommitChanges(payload: { updates: CellChange[]; inserts: Record
 }
 
 function onDuplicateResultRows(rows: Record<string, unknown>[]) {
-  if (!ensureCurrentResultWritable() || !rows.length) return
-  const pkCols = new Set(resultState.value.primaryKeyColumns || [])
+  if (!ensureCurrentResultRowsEditable() || !rows.length) return
+  const pkCols = resultState.value.primaryKeyColumns || []
   const clones = rows.map(r => {
     const clone: Record<string, unknown> = { ...(r as any), __rowStatus: 'inserted' }
-    for (const pk of pkCols) {
-      if (pk in clone) clone[pk] = null
-    }
+    clearPrimaryKeyValues(clone, pkCols)
     delete clone.__vpk // 清除虚拟主键，让新行获得独立标识
     return clone
   })
@@ -3786,7 +3860,7 @@ function onRevertInserts() {
 }
 
 function onImportResult(payload: { columns: Array<{ prop: string; label: string; width?: number; minWidth?: number }>; rows: Record<string, unknown>[] }) {
-  if (!ensureCurrentResultWritable()) return
+  if (!ensureCurrentResultRowsEditable()) return
   const markedRows = payload.rows.map(r => ({ ...r, __rowStatus: 'inserted' }))
   injectVirtualPk(markedRows as any)
   setResultState({
@@ -3818,7 +3892,7 @@ async function onSaveTableStructure(payload: { dbName?: string; tableKey?: strin
       { confirmButtonText: '执行', cancelButtonText: '取消', type: 'warning' }
     )
   } catch { return }
-  const ok = await executeDml(sql, '结构变更')
+  const ok = await executeDml(sql, '结构变更', wb.activeSchema || undefined)
   if (ok) {
     const dsId = Number(tabStore.activeTab?.connectionId || 0)
     const db = payload.dbName || tabStore.activeTab?.database || ''
@@ -4068,6 +4142,7 @@ function openRoutineExecutionDialog(node: NavNode, kind: 'function' | 'procedure
     routineName: node.objectInfo?.name ?? node.name ?? '',
     subprogramId: node.subprogramId,
     overload: node.overload,
+    argSignature: node.objectInfo?.signature || undefined,
     objectKind: kind
   }
   routineExecVisible.value = true
@@ -6811,13 +6886,24 @@ function applyBrowserResult(targetTabId: string, r: WorkbenchBrowserResult, sets
   const targetDbType = connections.value.find(connection => connection.id === Number(tab.connectionId || 0))?.dbType
   const prepareResult = (item: WorkbenchBrowserResult) => {
     if (item.kind === 'grid' && item.rows) injectVirtualPk(item.rows as any)
+    const itemDbType = item.dbType ?? targetDbType
+    const itemDatabase = item.dbName ?? tab.database
+    const itemTableName = item.tableName ?? item.tableKey
+    const strategy = getSchemaStrategy(itemDbType)
+    const sqlSchema = item.paginationSql && (strategy === 'CATALOG_THEN_SCHEMA' || strategy === 'SCHEMA_ONLY')
+      ? extractEditableSchemaName(item.paginationSql, itemDbType)
+      : undefined
+    const resultSchema = String(tab.schemaName || '').trim() || sqlSchema
+    const qualifiedName = item.exportQualifiedName ?? (itemTableName
+      ? qualifiedNameParts(itemTableName, itemDbType, itemDatabase, resultSchema)
+      : undefined)
     return freezeWorkbenchResultContext(item, {
-      dbType: item.dbType ?? targetDbType,
-      database: item.dbName ?? tab.database,
-      schema: tab.schemaName,
-      tableName: item.tableName ?? item.tableKey,
-      qualifiedName: item.exportQualifiedName,
-      readOnly: item.readOnly || isResultDbTypeReadOnly(item.dbType ?? targetDbType)
+      dbType: itemDbType,
+      database: itemDatabase,
+      schema: resultSchema,
+      tableName: itemTableName,
+      qualifiedName,
+      readOnly: item.readOnly || isResultDbTypeReadOnly(itemDbType)
     })
   }
   const preparedResult = prepareResult(r)
@@ -7202,8 +7288,8 @@ async function onTreeNodeClick(data: NavNode) {
     if (tabStore.activeTab) tabStore.updateTabResultUi(tabStore.activeTab.id, { showDataTab: false, showTableListTab: true })
     const tables = dsStore.getConnectionState(connId).tablesMap[dbName] ?? []
     setResultState({
-      breadcrumb: '对象浏览 · 表',
-      subtitle: `共 ${tables.length.toLocaleString('zh-CN')} 张表`,
+      breadcrumb: `对象浏览 · ${data.schemaName ? `${data.schemaName} · ` : ''}表`,
+      subtitle: tables.length > 0 ? `共 ${tables.length.toLocaleString('zh-CN')} 张表` : '暂无表',
       kind: 'grid',
       viewType: 'data',
       columns: [
@@ -7239,7 +7325,7 @@ async function onTreeNodeClick(data: NavNode) {
       case 'queries': names = savedQueriesFor(data.connId, data.dbName, data.schemaName).map(q => q.name); break
     }
     setResultState({
-      breadcrumb: `对象浏览 · ${label}`,
+      breadcrumb: `对象浏览 · ${data.schemaName ? `${data.schemaName} · ` : ''}${label}`,
       subtitle: names.length > 0 ? `共 ${names.length.toLocaleString('zh-CN')} 个${label}` : `暂无${label}`,
       kind: 'grid',
       viewType: 'data',
@@ -7339,8 +7425,8 @@ async function onTreeNodeClick(data: NavNode) {
   if (data.nodeKind === 'dbObject' && data.objectKind && data.dbName) {
     if (data.objectKind === 'view') {
       const existingViewTab = tabStore.tabs.find(t =>
-        t.mode === 'data' && t.title === data.name && t.connectionId === (connId || selectedConn.value)
-        && t.database === data.dbName
+        t.mode === 'data' && t.title === data.name && t.connectionId === (connId || selectedConn.value) &&
+        t.database === data.dbName && String(t.schemaName || '') === String(data.schemaName || '')
       )
       if (existingViewTab) {
         tabStore.switchTab(existingViewTab.id)
@@ -7359,7 +7445,12 @@ async function onTreeNodeClick(data: NavNode) {
       const objectName = data.objectInfo?.name || data.name
       const ddlTitle = `${kindLabels[data.objectKind] || data.objectKind} ${objectName}`
       const existingDdlTab = tabStore.tabs.find(t =>
-        t.mode === 'ddl' && t.title === ddlTitle && t.connectionId === (connId || selectedConn.value)
+        t.mode === 'ddl' &&
+        t.connectionId === (connId || selectedConn.value) &&
+        t.database === data.dbName &&
+        String(t.schemaName || '') === String(data.schemaName || '') &&
+        t.objectInfo?.objectKind === data.objectKind &&
+        t.objectInfo?.objectName === objectName
       )
       if (existingDdlTab) {
         tabStore.switchTab(existingDdlTab.id)
@@ -8218,6 +8309,7 @@ const ctxMenuItems = computed<CtxMenuItem[]>(() => {
 
 function onTreeContextMenu(e: MouseEvent, data: NavNode) {
   e.preventDefault()
+  if (data.nodeKind === 'loadMore') return
   openCtxMenu(e, { kind: 'tree', node: data })
 }
 
@@ -8263,18 +8355,11 @@ const RESULT_WRITE_CONTEXT_ACTIONS = new Set([
 ])
 
 function canUseResultInsertSqlActions() {
-  const kind = resultState.value.dataKind
-  if (kind && kind !== 'relational') return false
-  if (isCurrentResultReadOnly.value) return false
-  return !isNoSqlDbType(activeConnObj.value?.dbType)
+  return currentResultEditCapability().editable
 }
 
 function canEditCurrentResultCell() {
-  const kind = resultState.value.dataKind
-  if (kind && kind !== 'relational') return false
-  if (isNoSqlDbType(activeConnObj.value?.dbType)) return false
-  if (isCurrentResultReadOnly.value || resultState.value.readOnly) return false
-  return Boolean(resultState.value.tableName)
+  return currentResultEditCapability().editable
 }
 
 function filterResultInsertSqlMenuItems(items: CtxMenuItem[]) {
@@ -8514,7 +8599,12 @@ function showDdlInResult(node: NavNode) {
   const connId = node.connId || Number(tabStore.activeTab?.connectionId || 0)
   const ddlTitle = `表 ${tableName}`
   const existing = tabStore.tabs.find(t =>
-    t.mode === 'ddl' && t.title === ddlTitle && t.connectionId === connId
+    t.mode === 'ddl' &&
+    t.connectionId === connId &&
+    t.database === dbName &&
+    String(t.schemaName || '') === String(schemaName || '') &&
+    t.objectInfo?.objectKind === 'table' &&
+    t.objectInfo?.objectName === tableName
   )
   if (existing) { tabStore.switchTab(existing.id); return }
   tabStore.createTab({
@@ -8542,7 +8632,12 @@ function showObjectDdlInResult(node: NavNode) {
   const kindLabels: Record<string, string> = { view: '视图', function: '函数', procedure: '存储过程', trigger: '触发器', package: '包规范', package_body: '包体' }
   const ddlTitle = `${kindLabels[objectKind] || objectKind} ${objectName}`
   const existing = tabStore.tabs.find(t =>
-    t.mode === 'ddl' && t.title === ddlTitle && t.connectionId === connId
+    t.mode === 'ddl' &&
+    t.connectionId === connId &&
+    t.database === dbName &&
+    String(t.schemaName || '') === String(schemaName || '') &&
+    t.objectInfo?.objectKind === objectKind &&
+    t.objectInfo?.objectName === objectName
   )
   if (existing) { tabStore.switchTab(existing.id); return }
   tabStore.createTab({
@@ -8712,6 +8807,7 @@ async function loadNodeForExport(data: NavNode): Promise<boolean> {
 }
 
 async function runNodeDataExport(data: NavNode, action: string): Promise<void> {
+  if (data.nodeKind === 'table' || data.objectKind === 'view') setBrowserContextFromNode(data)
   if (nodeDataExportLoading.value) {
     ElMessage.warning('数据正在导出，请稍候')
     return
@@ -8791,8 +8887,8 @@ async function runCtx(item: CtxMenuItem) {
 
   // 表格相关动作
   if (kind === 'table-cell' || kind === 'table-header') {
-    if (isCurrentResultReadOnly.value && RESULT_WRITE_CONTEXT_ACTIONS.has(item.action)) {
-      ElMessage.info('当前数据库结果仅支持只读浏览')
+    if (!canUseResultInsertSqlActions() && RESULT_WRITE_CONTEXT_ACTIONS.has(item.action)) {
+      ElMessage.info(currentResultEditCapability().reason || '当前结果不可编辑')
       return
     }
     switch (item.action) {
@@ -8837,9 +8933,13 @@ async function runCtx(item: CtxMenuItem) {
         break
       case 't-copy-update-row':
         if (cell) {
-          const sql = buildUpdateForRow(cell.row, resultState.value.primaryKeyColumns || [])
-          if (sql) copyText(sql)
-          else ElMessage.warning('当前行没有可生成 UPDATE 的字段')
+          try {
+            const sql = buildUpdateForRow(cell.row, resultState.value.primaryKeyColumns || [])
+            if (sql) copyText(sql)
+            else ElMessage.warning('当前行没有可生成 UPDATE 的字段')
+          } catch (error: unknown) {
+            ElMessage.error(error instanceof Error ? error.message : '无法生成安全的行级 SQL')
+          }
         }
         break
       case 't-set-null-cell':
@@ -8996,28 +9096,33 @@ async function runCtx(item: CtxMenuItem) {
       if (data.objectKind === 'view' && data.name && data.dbName) {
         const dbTypeView = nodeDbType(data) || 'MYSQL'
         const selectSql = buildSelect(data.name, dbTypeView, data.dbName, data.schemaName)
-        if (nodeNeedsOwnRunTab(data, dbTypeView)) {
-          // 跨连接 / 跨库（CATALOG_THEN_SCHEMA）时不能原地跑：SQL 只带 schema 限定，
-          // 库靠连接池 URL 切换，落到活动 tab 会把 PG/SQLServer 方言发到别的连接或别的库。
-          // 这种情况新建一个绑定节点上下文的 query tab，在该 tab 里执行。
-          const runTab = tabStore.createTab({
+        const title = data.schemaName ? `${data.schemaName}.${data.name}` : data.name
+        let targetTab = tabStore.tabs.find(tab =>
+          (tab.mode === 'query' || tab.mode === 'script') &&
+          Number(tab.connectionId || 0) === Number(data.connId || 0) &&
+          String(tab.database || '') === data.dbName &&
+          String(tab.schemaName || '') === String(data.schemaName || '') &&
+          tab.title === title
+        )
+        if (!targetTab) {
+          targetTab = tabStore.createTab({
             mode: 'query',
             connectionId: data.connId,
             database: data.dbName,
             schemaName: data.schemaName,
             sql: selectSql,
-            title: data.name
+            title
           })
-          tabStore.switchTab(runTab.id)
-          const runTabModel = getOrCreateModel(runTab.modelUri, runTab.sql)
-          if (sqlEditor) sqlEditor.setModel(runTabModel)
-          layoutSqlEditor()
-          runSql(selectSql, 'all', { targetTabId: runTab.id })
-        } else {
-          // 同连接同库：保留「插入编辑器 + 结果原地刷新当前 tab」的既有语义
-          insertToEditor(selectSql + '\n', false)
-          await runFromEditor('current')
         }
+        tabStore.updateTabSql(targetTab.id, selectSql)
+        tabStore.switchTab(targetTab.id)
+        const runTabModel = getOrCreateModel(targetTab.modelUri, selectSql)
+        if (sqlEditor) {
+          sqlEditor.setModel(runTabModel)
+          sqlEditor.setValue(selectSql)
+        }
+        layoutSqlEditor()
+        await runSql(selectSql, 'all', { targetTabId: targetTab.id })
       } else {
         onTreeNodeClick(data)
       }
@@ -9623,7 +9728,9 @@ function openTableDesigner(mode: 'create' | 'alter', node?: NavNode) {
       t.mode === 'designer' &&
       t.designerInfo?.designerMode === 'alter' &&
       t.designerInfo?.tableName === tableName &&
-      t.connectionId === dsId
+      t.connectionId === dsId &&
+      t.database === dbName &&
+      String(t.schemaName || '') === String(schemaName || '')
     )
     if (existingTab) {
       tabStore.switchTab(existingTab.id)
@@ -9985,19 +10092,36 @@ async function handleDropTable(node: NavNode) {
   }
 
   const isIoTdb = isIoTdbType(dbType)
+  const isMongo = isMongoDbType(dbType)
   const objectName = isIoTdb ? buildIoTdbPath(dbName, tableName) : tableName
+  let dropSql = ''
+  if (isIoTdb) {
+    dropSql = `DELETE TIMESERIES ${objectName}.*`
+  } else if (!isMongo) {
+    const quoted = quoteIdentifier(objectName, dbType)
+    if (dbType === 'Oracle' || dbType === 'ORACLE') {
+      dropSql = `BEGIN EXECUTE IMMEDIATE 'DROP TABLE ${quoted} CASCADE CONSTRAINTS'; EXCEPTION WHEN OTHERS THEN NULL; END;`
+    } else if (dbType === 'SQLServer' || dbType === 'SQLSERVER') {
+      dropSql = `IF OBJECT_ID('${objectName}','U') IS NOT NULL DROP TABLE ${quoted}`
+    } else {
+      dropSql = generateDropTableSql(objectName, dbType, node.schemaName || undefined)
+    }
+  }
+
   try {
     await ElMessageBox.confirm(
       isIoTdb
         ? `确定要删除设备 "${objectName}" 下的全部时序吗？此操作不可恢复。`
-        : `确定要删除表 "${objectName}" 吗？此操作不可恢复。`,
+        : isMongo
+          ? `确定要删除表 "${objectName}" 吗？此操作不可恢复。`
+          : `确定要执行以下删除语句吗？此操作不可恢复。\n\n${dropSql}`,
       isIoTdb ? '删除设备下全部时序' : '删除表',
       { confirmButtonText: '删除', cancelButtonText: '取消', type: 'warning' }
     )
   } catch { return }
 
   // MongoDB Native collection drop
-  if (isMongoDbType(dbType)) {
+  if (isMongo) {
     try {
       await mongoExecute({ dataSourceId, database: dbName, script: `db.${objectName}.drop()` })
       ElMessage.success(`集合 ${objectName} 已删除`)
@@ -10006,20 +10130,6 @@ async function handleDropTable(node: NavNode) {
       ElMessage.error(e?.message || '删除集合失败')
     }
     return
-  }
-
-  let dropSql: string
-  if (isIoTdb) {
-    dropSql = `DELETE TIMESERIES ${objectName}.*`
-  } else {
-    const quoted = quoteIdentifier(objectName, dbType)
-    if (dbType === 'Oracle' || dbType === 'ORACLE') {
-      dropSql = `BEGIN EXECUTE IMMEDIATE 'DROP TABLE ${quoted} CASCADE CONSTRAINTS'; EXCEPTION WHEN OTHERS THEN NULL; END;`
-    } else if (dbType === 'SQLServer' || dbType === 'SQLSERVER') {
-      dropSql = `IF OBJECT_ID('${objectName}','U') IS NOT NULL DROP TABLE ${quoted}`
-    } else {
-      dropSql = `DROP TABLE IF EXISTS ${quoted};`
-    }
   }
   try {
     const result = await executeSql({
@@ -10039,19 +10149,10 @@ async function handleDropTable(node: NavNode) {
 }
 
 const filteredTableMeta = computed(() => {
-  const connId = selectedConn.value
-  const dbName = selectedWorkbenchDb.value
-  const tables = connId ? (dsStore.getConnectionState(connId).tablesMap[dbName] ?? []) : []
-  const rows = tables.map(t => ({
-    tableName: t,
-    rows: '-',
-    engine: '-',
-    dataLength: '-',
-    createdAt: '-'
-  }))
-  const q = searchKeyword.value.trim().toLowerCase()
+  const rows = resultState.value.rows as unknown as Record<string, unknown>[]
+  const q = resultSearch.value.trim().toLowerCase()
   if (!q) return rows
-  return rows.filter(r => (r.tableName as string).toLowerCase().includes(q))
+  return rows.filter(row => Object.values(row).some(value => String(value ?? '').toLowerCase().includes(q)))
 })
 
 
@@ -10537,7 +10638,7 @@ async function runSql(
     }
 
     if (String(res.sqlType || '').toUpperCase() === 'QUERY') {
-      const cols = (res.columns || []).map(c => ({ prop: String(c), label: String(c), minWidth: 120 }))
+      const cols = buildSqlResultColumns(res.columns || [], res.columnTypes)
       const data = normalizeSqlRows((res.data || []) as Record<string, unknown>[])
       const rowCount = Number(res.rowCount ?? data.length ?? 0) || 0
       // 服务端分页看 offset/limit 是否回显，不能再看 totalRows —— 总数现在允许为空
@@ -10546,6 +10647,10 @@ async function runSql(
       const { totalRows, totalState } = resolvePageTotal(res, data.length)
       const isReadOnly = !isEditableSelect(code)
       const tableName = isReadOnly ? undefined : extractEditableSelectTableName(code)
+      const resultIdentity = tableName
+        ? await loadResultIdentityInfo(dataSourceId, databaseName, schemaName, tableName, cols)
+        : undefined
+      if (token.cancelled || runTokensByTab.get(tabId) !== token) return
       const subtitle = isServerPaginated
         ? formatTotalLabel({ totalRows, totalState, loadedRows: data.length })
         : res.truncated
@@ -10558,7 +10663,9 @@ async function runSql(
         maxRows: res.maxRows,
         kind: 'grid',
         viewType: 'data',
-        columns: cols,
+        columns: resultIdentity?.columns || cols,
+        primaryKeyColumns: resultIdentity?.primaryKeyColumns,
+        columnMeta: resultIdentity?.columnMeta,
         rows: data as any,
         totalRows: isServerPaginated ? totalRows : rowCount,
         totalState: isServerPaginated ? totalState : 'exact',

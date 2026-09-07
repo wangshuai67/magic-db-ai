@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   executeSqlMock: vi.fn(),
   getTablesMock: vi.fn(),
   getTableDetailMock: vi.fn(),
+  getSequencesMock: vi.fn(),
   explainSqlMock: vi.fn(),
   confirmMock: vi.fn(),
   messageSuccessMock: vi.fn(),
@@ -21,7 +22,8 @@ vi.mock('../../api/sql', () => ({
 
 vi.mock('../../api/metadata', () => ({
   getTables: mocks.getTablesMock,
-  getTableDetail: mocks.getTableDetailMock
+  getTableDetail: mocks.getTableDetailMock,
+  getSequences: mocks.getSequencesMock
 }))
 
 vi.mock('../../api/ai', () => ({
@@ -158,6 +160,7 @@ describe('TableDesigner create/alter automation', () => {
     vi.clearAllMocks()
     mocks.getTablesMock.mockResolvedValue(['users'])
     mocks.getTableDetailMock.mockResolvedValue({ columns: [{ columnName: 'id' }] })
+    mocks.getSequencesMock.mockResolvedValue([])
     mocks.executeSqlMock.mockResolvedValue({ success: true, message: 'ok' })
     mocks.confirmMock.mockResolvedValue('confirm')
     Object.defineProperty(navigator, 'clipboard', {
@@ -444,6 +447,109 @@ describe('TableDesigner create/alter automation', () => {
     expect(mocks.messageSuccessMock).toHaveBeenCalledWith('保存成功')
     expect(wrapper.emitted('executed')).toHaveLength(1)
     expect(wrapper.emitted('close')).toBeUndefined()
+  })
+
+  it('loads only PostgreSQL sequences referenced by this table column defaults', async () => {
+    mocks.getSequencesMock.mockResolvedValue([
+      {
+        sequencename: 'child_id_seq',
+        start_value: 100,
+        increment_by: 5,
+        min_value: 100,
+        max_value: 9999,
+        cycle: false
+      },
+      {
+        sequencename: 'other_table_seq',
+        start_value: 1,
+        increment_by: 1,
+        min_value: 1,
+        max_value: 9999,
+        cycle: false
+      }
+    ])
+    const wrapper = mountDesigner({
+      mode: 'alter',
+      dbType: 'POSTGRESQL',
+      database: 'postgres',
+      schemaName: 'audit_schema',
+      existingTable: {
+        tableName: 'child_record',
+        tableComment: '',
+        columns: [{
+          columnName: 'id',
+          dataType: 'BIGINT',
+          columnSize: null,
+          decimalDigits: null,
+          nullable: false,
+          defaultValue: 'nextval(\'"audit_schema"."child_id_seq"\'::regclass)',
+          columnComment: '',
+          primaryKey: true,
+          autoIncrement: false
+        }],
+        indices: []
+      }
+    })
+    await flushMounted()
+    const vm = getVm(wrapper)
+
+    await vi.waitFor(() => expect(vm.sequences).toEqual([{
+      sequenceName: 'child_id_seq',
+      startValue: 100,
+      increment: 5,
+      minValue: 100,
+      maxValue: 9999,
+      cycle: false,
+      cacheSize: null
+    }]))
+    expect(mocks.getSequencesMock).toHaveBeenCalledWith(7, 'audit_schema')
+  })
+
+  it('drops a PostgreSQL trigger from the target schema with quoted special identifiers', async () => {
+    const trigger = {
+      triggerName: 'same "Trigger"',
+      timing: 'BEFORE',
+      event: 'INSERT',
+      body: 'EXECUTE FUNCTION noop()',
+      status: 'ENABLED'
+    }
+    const wrapper = mountDesigner({
+      mode: 'alter',
+      dbType: 'POSTGRESQL',
+      database: 'analytics',
+      schemaName: 'target "Schema"',
+      existingTable: {
+        tableName: 'same "Table"',
+        tableComment: '',
+        columns: [{
+          columnName: 'id', dataType: 'BIGINT', columnSize: null, decimalDigits: null,
+          nullable: false, defaultValue: null, columnComment: '', primaryKey: true, autoIncrement: false
+        }],
+        indices: [],
+        triggers: [trigger]
+      }
+    })
+    await flushMounted()
+    const vm = getVm(wrapper)
+
+    await vm.dropTrigger(trigger)
+
+    const expectedSql = 'DROP TRIGGER "same ""Trigger""" ON "target ""Schema"""."same ""Table""";'
+    expect(mocks.confirmMock).toHaveBeenCalledWith(
+      `确认执行以下删除语句？\n\n${expectedSql}`,
+      '删除触发器',
+      { type: 'warning' }
+    )
+    expect(mocks.executeSqlMock).toHaveBeenCalledWith({
+      dataSourceId: 7,
+      databaseName: 'analytics',
+      schemaName: 'target "Schema"',
+      sql: expectedSql
+    })
+    expect(mocks.executeSqlMock.mock.calls[0][0].sql).not.toContain('"source schema".')
+    expect(mocks.executeSqlMock.mock.calls[0][0].sql).not.toContain('"public".')
+    expect(vm.triggers).toEqual([])
+    expect(wrapper.emitted('executed')).toHaveLength(1)
   })
 
   it('uses SQLite-compatible DDL for create and alter (add/drop/rename/modify rebuild)', async () => {

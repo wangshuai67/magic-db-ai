@@ -22,7 +22,7 @@ public interface RoutineParameterMetadataService {
      * @param schemaName   schema / owner，Oracle 优先取该值
      * @param routineName  过程 / 函数名
      * @param packageName  所属 Package 名，为空表示独立过程（Oracle 用 {@code PACKAGE_NAME IS NULL} 过滤）
-     * @return 按序号升序的参数清单；对象不存在或无参数时返回空列表，不抛异常
+     * @return 按序号升序的参数清单；确认对象无参数时返回空列表
      */
     List<RoutineParameterVO> getRoutineParameters(Long dataSourceId, String databaseName, String schemaName,
                                                   String routineName, String packageName) throws SQLException;
@@ -36,4 +36,15 @@ public interface RoutineParameterMetadataService {
     List<RoutineParameterVO> getRoutineParameters(Long dataSourceId, String databaseName, String schemaName,
                                                   String routineName, String packageName,
                                                   Integer subprogramId, String overload) throws SQLException;
+
+    /**
+     * PostgreSQL 可用 objectKind + argSignature 精确定位同名重载；其它方言忽略这两个附加字段。
+     */
+    default List<RoutineParameterVO> getRoutineParameters(Long dataSourceId, String databaseName, String schemaName,
+                                                          String routineName, String packageName,
+                                                          Integer subprogramId, String overload,
+                                                          String objectKind, String argSignature) throws SQLException {
+        return getRoutineParameters(dataSourceId, databaseName, schemaName, routineName, packageName,
+                subprogramId, overload);
+    }
 }

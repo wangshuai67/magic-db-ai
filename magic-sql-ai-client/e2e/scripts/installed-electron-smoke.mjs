@@ -88,8 +88,8 @@ export function validateBackendResult(backend) {
   if (backend.code !== 200) {
     throw new Error(`Backend business code expected 200, received ${printable(backend.code)}`)
   }
-  if (!Number.isFinite(backend.typeCount) || backend.typeCount <= 0) {
-    throw new Error(`Backend typeCount expected a positive number, received ${printable(backend.typeCount)}`)
+  if (backend.typeCount !== 98) {
+    throw new Error(`Backend typeCount expected 98 canonical types, received ${printable(backend.typeCount)}`)
   }
 }
 

@@ -11,6 +11,7 @@ import com.magicsqlai.mapper.DataSourceMapper;
 import com.magicsqlai.service.DataSourcePasswordCrypto;
 import com.magicsqlai.service.MetadataService;
 import com.magicsqlai.service.analyzer.DruidSqlAnalyzer;
+import com.magicsqlai.support.InformationSchemaMetadataSupport;
 import com.magicsqlai.support.IoTDBMetadataSupport;
 import com.magicsqlai.support.ManticoreMetadataSupport;
 import com.magicsqlai.support.QuestDbMetadataSupport;
@@ -21,6 +22,8 @@ import com.magicsqlai.vo.DataSourceVO;
 import com.magicsqlai.vo.SchemaHintVO;
 import com.magicsqlai.vo.TableVO;
 import lombok.RequiredArgsConstructor;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.BeanUtils;
 import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.cache.annotation.Cacheable;
@@ -41,6 +44,7 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class MetadataServiceImpl implements MetadataService {
 
+    private static final Logger log = LoggerFactory.getLogger(MetadataServiceImpl.class);
     private static final Set<String> PG_RESERVED_DB_NAMES = Set.of("postgres", "template0", "template1");
     private static final Set<String> ORACLE_SYSTEM_SCHEMAS = Set.of(
             "ANONYMOUS", "APPQOSSYS", "AUDSYS", "DBSFWUSER", "DBSNMP", "DIP",
@@ -77,6 +81,21 @@ public class MetadataServiceImpl implements MetadataService {
             throw new BusinessException("数据源不存在");
         }
         return DbTypeEnum.fromName(config.getDbType()).getSchemaStrategy().name();
+    }
+
+    @Override
+    public Map<String, String> getDatabaseProduct(Long dataSourceId) throws SQLException {
+        DataSource config = dataSourceMapper.selectById(dataSourceId);
+        if (config == null) {
+            throw new BusinessException("数据源不存在");
+        }
+        return jdbcTemplateOf(config).execute((ConnectionCallback<Map<String, String>>) connection -> {
+            DatabaseMetaData metaData = connection.getMetaData();
+            return Map.of(
+                    "productName", Objects.toString(metaData.getDatabaseProductName(), ""),
+                    "productVersion", Objects.toString(metaData.getDatabaseProductVersion(), "")
+            );
+        });
     }
 
     @Override
@@ -164,6 +183,28 @@ public class MetadataServiceImpl implements MetadataService {
         return username.toUpperCase(Locale.ROOT);
     }
 
+    private boolean isCassandraFamily(DbTypeEnum dbType) {
+        return dbType == DbTypeEnum.CASSANDRA || dbType == DbTypeEnum.SCYLLADB;
+    }
+
+    private MetadataScope resolveMetadataScope(Long dataSourceId, DbTypeEnum dbType,
+                                               String databaseName, String schemaName) {
+        if (isCassandraFamily(dbType)) {
+            return new MetadataScope(null, databaseName);
+        }
+        DbTypeEnum.SchemaStrategy strategy = dbType.getSchemaStrategy();
+        String effectiveSchema = resolveEffectiveSchema(dataSourceId, strategy, databaseName, schemaName);
+        return switch (strategy) {
+            case CATALOG_ONLY -> new MetadataScope(databaseName, null);
+            case CATALOG_THEN_SCHEMA -> new MetadataScope(databaseName, effectiveSchema);
+            case SCHEMA_ONLY -> new MetadataScope(null, effectiveSchema);
+            case FLAT -> new MetadataScope(null, null);
+        };
+    }
+
+    private record MetadataScope(String catalog, String schema) {
+    }
+
     @Override
     @Cacheable(value = "meta-databases", key = "#dataSourceId")
     public List<String> getDatabases(Long dataSourceId) throws SQLException {
@@ -207,25 +248,35 @@ public class MetadataServiceImpl implements MetadataService {
             }
             DatabaseMetaData metaData = conn.getMetaData();
 
-            switch (strategy) {
-                case CATALOG_ONLY, CATALOG_THEN_SCHEMA -> {
-                    rs = metaData.getCatalogs();
-                    while (rs.next()) {
-                        result.add(rs.getString("TABLE_CAT"));
+            if (isCassandraFamily(dbType)) {
+                rs = metaData.getSchemas();
+                while (rs.next()) {
+                    String keyspace = rs.getString("TABLE_SCHEM");
+                    if (StringUtils.hasText(keyspace)) {
+                        result.add(keyspace);
                     }
                 }
-                case SCHEMA_ONLY -> {
-                    rs = metaData.getSchemas();
-                    while (rs.next()) {
-                        String schema = rs.getString("TABLE_SCHEM");
-                        if (!isOracleSystemSchema(schema) || schema.equalsIgnoreCase(loginSchema)) {
-                            result.add(schema);
+            } else {
+                switch (strategy) {
+                    case CATALOG_ONLY, CATALOG_THEN_SCHEMA -> {
+                        rs = metaData.getCatalogs();
+                        while (rs.next()) {
+                            result.add(rs.getString("TABLE_CAT"));
                         }
                     }
-                }
-                case FLAT -> {
-                    // SQLite / DuckDB: 无层级概念
-                    result.add("main");
+                    case SCHEMA_ONLY -> {
+                        rs = metaData.getSchemas();
+                        while (rs.next()) {
+                            String schema = rs.getString("TABLE_SCHEM");
+                            if (!isOracleSystemSchema(schema) || schema.equalsIgnoreCase(loginSchema)) {
+                                result.add(schema);
+                            }
+                        }
+                    }
+                    case FLAT -> {
+                        // SQLite / DuckDB: 无层级概念
+                        result.add("main");
+                    }
                 }
             }
         } finally {
@@ -270,15 +321,11 @@ public class MetadataServiceImpl implements MetadataService {
     @Cacheable(value = "meta-tables", key = "#dataSourceId + ':' + #databaseName + ':' + (#schemaName ?: '')")
     public List<String> getTables(Long dataSourceId, String databaseName, String schemaName) throws SQLException {
         DbTypeEnum dbType = DbTypeEnum.fromName(resolveDbType(dataSourceId));
-        DbTypeEnum.SchemaStrategy strategy = dbType.getSchemaStrategy();
+        MetadataScope scope = resolveMetadataScope(dataSourceId, dbType, databaseName, schemaName);
         javax.sql.DataSource dataSource = getDataSource(dataSourceId);
         java.sql.Connection conn = null;
         ResultSet rs = null;
         List<String> tables = new ArrayList<>();
-
-        // 对于 SCHEMA_ONLY 策略，databaseName 实际上就是 schemaName（前端展示需要）；
-        // 两者都为空时回落到登录 schema，避免全实例扫描（见 resolveEffectiveSchema）
-        String effectiveSchema = resolveEffectiveSchema(dataSourceId, strategy, databaseName, schemaName);
 
         try {
             conn = dataSource.getConnection();
@@ -297,17 +344,15 @@ public class MetadataServiceImpl implements MetadataService {
             if (dbType == DbTypeEnum.QUESTDB) {
                 return QuestDbMetadataSupport.listTables(conn, databaseName, schemaName);
             }
+            if (dbType == DbTypeEnum.MATRIXONE || dbType == DbTypeEnum.GREPTIMEDB) {
+                return InformationSchemaMetadataSupport.listTables(conn, databaseName);
+            }
             DatabaseMetaData metaData = conn.getMetaData();
             String[] tableTypes = dbType == DbTypeEnum.DUCKDB
                     ? new String[]{"BASE TABLE"}
                     : new String[]{"TABLE"};
 
-            switch (strategy) {
-                case CATALOG_ONLY -> rs = metaData.getTables(databaseName, null, "%", tableTypes);
-                case CATALOG_THEN_SCHEMA -> rs = metaData.getTables(databaseName, effectiveSchema, "%", tableTypes);
-                case SCHEMA_ONLY -> rs = metaData.getTables(null, effectiveSchema, "%", tableTypes);
-                case FLAT -> rs = metaData.getTables(null, null, "%", tableTypes);
-            }
+            rs = metaData.getTables(scope.catalog(), scope.schema(), "%", tableTypes);
             
             while (rs.next()) {
                 tables.add(rs.getString("TABLE_NAME"));
@@ -327,27 +372,22 @@ public class MetadataServiceImpl implements MetadataService {
         if (dbType == DbTypeEnum.IOTDB) {
             return Collections.emptyList();
         }
-        DbTypeEnum.SchemaStrategy strategy = dbType.getSchemaStrategy();
+        MetadataScope scope = resolveMetadataScope(dataSourceId, dbType, databaseName, schemaName);
         javax.sql.DataSource dataSource = getDataSource(dataSourceId);
         java.sql.Connection conn = null;
         ResultSet rs = null;
         List<String> views = new ArrayList<>();
-
-        String effectiveSchema = resolveEffectiveSchema(dataSourceId, strategy, databaseName, schemaName);
 
         try {
             conn = dataSource.getConnection();
             if (isInformixFamily(dbType)) {
                 return readInformixMetadataNames(conn, INFORMIX_VIEWS_SQL);
             }
-            DatabaseMetaData metaData = conn.getMetaData();
-
-            switch (strategy) {
-                case CATALOG_ONLY -> rs = metaData.getTables(databaseName, null, "%", new String[]{"VIEW"});
-                case CATALOG_THEN_SCHEMA -> rs = metaData.getTables(databaseName, effectiveSchema, "%", new String[]{"VIEW"});
-                case SCHEMA_ONLY -> rs = metaData.getTables(null, effectiveSchema, "%", new String[]{"VIEW"});
-                case FLAT -> rs = metaData.getTables(null, null, "%", new String[]{"VIEW"});
+            if (dbType == DbTypeEnum.POSTGRESQL) {
+                return readPostgresViewNames(conn, scope.schema());
             }
+            DatabaseMetaData metaData = conn.getMetaData();
+            rs = metaData.getTables(scope.catalog(), scope.schema(), "%", new String[]{"VIEW"});
 
             while (rs.next()) {
                 views.add(rs.getString("TABLE_NAME"));
@@ -357,6 +397,24 @@ public class MetadataServiceImpl implements MetadataService {
             closeQuietly(conn);
         }
 
+        return views;
+    }
+
+    List<String> readPostgresViewNames(Connection conn, String schemaName) throws SQLException {
+        String effectiveSchema = StringUtils.hasText(schemaName) ? schemaName : "public";
+        String sql = "SELECT viewname AS name FROM pg_catalog.pg_views WHERE schemaname = ? "
+                + "UNION SELECT matviewname AS name FROM pg_catalog.pg_matviews WHERE schemaname = ? "
+                + "ORDER BY name";
+        List<String> views = new ArrayList<>();
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, effectiveSchema);
+            ps.setString(2, effectiveSchema);
+            try (ResultSet resultSet = ps.executeQuery()) {
+                while (resultSet.next()) {
+                    views.add(resultSet.getString("name"));
+                }
+            }
+        }
         return views;
     }
 
@@ -647,8 +705,8 @@ public class MetadataServiceImpl implements MetadataService {
         TableVO table = new TableVO();
         table.setTableName(tableName);
 
-        // 对于 SCHEMA_ONLY 策略，databaseName 实际上就是 schemaName
         String effectiveSchema = resolveEffectiveSchema(dataSourceId, strategy, databaseName, schemaName);
+        MetadataScope scope = resolveMetadataScope(dataSourceId, dbType, databaseName, schemaName);
 
         try {
             conn = dataSource.getConnection();
@@ -666,15 +724,8 @@ public class MetadataServiceImpl implements MetadataService {
             }
             DatabaseMetaData metaData = conn.getMetaData();
 
-            // 根据策略决定 catalog 和 schema 参数
-            String catalog = null;
-            String schema = null;
-            switch (strategy) {
-                case CATALOG_ONLY -> { catalog = databaseName; schema = null; }
-                case CATALOG_THEN_SCHEMA -> { catalog = databaseName; schema = effectiveSchema; }
-                case SCHEMA_ONLY -> { catalog = null; schema = effectiveSchema; }
-                case FLAT -> { catalog = null; schema = null; }
-            }
+            String catalog = scope.catalog();
+            String schema = scope.schema();
 
             // 获取表注释
             // JDBC metadata lookups commonly match identifiers using the database's unquoted case rules.
@@ -759,7 +810,8 @@ public class MetadataServiceImpl implements MetadataService {
                 applySqlServerComments(conn, catalog, effectiveSchema, metadataTableName, table, columns);
             }
 
-            // 获取索引信息
+            // 获取索引信息。非 PostgreSQL 方言继续使用原 JDBC 路径；PostgreSQL 再用 catalog
+            // 补全 expression/predicate/raw definition，避免 JDBC 丢失表达式索引和 partial index。
             List<TableVO.IndexVO> indices = new ArrayList<>();
             try {
                 rs = metaData.getIndexInfo(catalog, schema, metadataTableName, false, false);
@@ -773,20 +825,32 @@ public class MetadataServiceImpl implements MetadataService {
 
                     if (!indexName.equals(currentIndexName)) {
                         currentIndex = new TableVO.IndexVO();
-                    currentIndex.setIndexName(indexName);
-                    currentIndex.setUnique(!rs.getBoolean("NON_UNIQUE"));
-                    currentIndex.setPrimaryKey(isPrimaryKeyIndex(indexName, primaryKeyNames));
-                    currentIndex.setColumnNames(new ArrayList<>());
-                    indices.add(currentIndex);
-                    currentIndexName = indexName;
-                }
+                        currentIndex.setIndexName(indexName);
+                        currentIndex.setUnique(!rs.getBoolean("NON_UNIQUE"));
+                        currentIndex.setPrimaryKey(isPrimaryKeyIndex(indexName, primaryKeyNames));
+                        currentIndex.setColumnNames(new ArrayList<>());
+                        indices.add(currentIndex);
+                        currentIndexName = indexName;
+                    }
 
-                currentIndex.getColumnNames().add(rs.getString("COLUMN_NAME"));
-            }
+                    String columnName = rs.getString("COLUMN_NAME");
+                    if (columnName != null) {
+                        currentIndex.getColumnNames().add(columnName);
+                    }
+                }
             } catch (Exception e) {
-                // ClickHouse and some DBs don't support getIndexInfo
+                // ClickHouse and some DBs don't support getIndexInfo. PostgreSQL catalog enrichment below
+                // remains authoritative and can also recover when its JDBC metadata path is incomplete.
             } finally {
                 closeQuietly(rs);
+            }
+            if (dbType == DbTypeEnum.POSTGRESQL) {
+                try {
+                    enrichPostgresIndexes(conn, effectiveSchema, metadataTableName, indices, primaryKeyNames);
+                } catch (Exception e) {
+                    logMetadataWarning("PostgreSQL index catalog", dataSourceId,
+                            effectiveSchema, metadataTableName, e);
+                }
             }
             table.setIndices(indices);
 
@@ -794,10 +858,13 @@ public class MetadataServiceImpl implements MetadataService {
             List<TableVO.ForeignKeyVO> foreignKeys = new ArrayList<>();
             try {
                 rs = metaData.getImportedKeys(catalog, schema, metadataTableName);
+                int referencedSchemaColumn = findColumnIgnoreCase(rs, "PKTABLE_SCHEM");
                 while (rs.next()) {
                     TableVO.ForeignKeyVO fk = new TableVO.ForeignKeyVO();
                     fk.setConstraintName(rs.getString("FK_NAME"));
                     fk.setColumnName(rs.getString("FKCOLUMN_NAME"));
+                    fk.setReferencedSchemaName(referencedSchemaColumn > 0
+                            ? rs.getString(referencedSchemaColumn) : null);
                     fk.setReferencedTableName(rs.getString("PKTABLE_NAME"));
                     fk.setReferencedColumnName(rs.getString("PKCOLUMN_NAME"));
                     fk.setUpdateRule(rs.getInt("UPDATE_RULE"));
@@ -824,7 +891,8 @@ public class MetadataServiceImpl implements MetadataService {
                 List<TableVO.CheckConstraintVO> checkConstraints = fetchCheckConstraints(conn, dialectSchema, metadataTableName, dbProduct);
                 table.setCheckConstraints(checkConstraints);
             } catch (Exception e) {
-                // Non-critical: some DBs don't support CHECK constraints metadata
+                logMetadataWarning("CHECK constraint metadata", dataSourceId,
+                        dialectSchema, metadataTableName, e);
                 table.setCheckConstraints(new ArrayList<>());
             }
 
@@ -866,47 +934,51 @@ public class MetadataServiceImpl implements MetadataService {
             hint.setColumns(java.util.Collections.emptyMap());
             return hint;
         }
-        // 限制数量防止大库卡死；MVP 阶段先取前 200 张表
-        List<String> limitedTables = tables.size() > 200 ? tables.subList(0, 200) : tables;
 
-        // 补全场景 includeColumns=false：只返回表名，列由前端按需 getTableDetail 懒加载
+        // tables 始终返回全量名称供 Monaco 补全；列信息只给前 200 张表，控制大库开销。
+        List<String> columnBudgetTables = tables.size() > 200 ? tables.subList(0, 200) : tables;
+
+        // 补全场景 includeColumns=false：全量返回表名，列由前端按需 getTableDetail 懒加载。
         if (!includeColumns) {
             java.util.Map<String, List<String>> emptyColumns = new java.util.LinkedHashMap<>();
-            for (String tableName : limitedTables) {
+            for (String tableName : tables) {
                 emptyColumns.put(tableName, java.util.Collections.emptyList());
             }
-            hint.setTables(limitedTables);
+            hint.setTables(tables);
             hint.setColumns(emptyColumns);
             return hint;
         }
 
         DbTypeEnum dbType = DbTypeEnum.fromName(resolveDbType(dataSourceId));
         if (isDedicatedMetadataType(dbType)) {
-            return buildSchemaHintForTables(dataSourceId, databaseName, schemaName, limitedTables);
+            SchemaHintVO budgetHint = buildSchemaHintForTables(
+                    dataSourceId, databaseName, schemaName, columnBudgetTables);
+            java.util.Map<String, List<String>> orderedColumns = new java.util.LinkedHashMap<>();
+            java.util.Map<String, List<String>> orderedColumnDetails = new java.util.LinkedHashMap<>();
+            for (String tableName : tables) {
+                orderedColumns.put(tableName, budgetHint.getColumns()
+                        .getOrDefault(tableName, java.util.Collections.emptyList()));
+                orderedColumnDetails.put(tableName, budgetHint.getColumnDetails()
+                        .getOrDefault(tableName, java.util.Collections.emptyList()));
+            }
+            budgetHint.setTables(tables);
+            budgetHint.setColumns(orderedColumns);
+            budgetHint.setColumnDetails(orderedColumnDetails);
+            return budgetHint;
         }
 
-        java.util.Set<String> tableSet = new java.util.HashSet<>(limitedTables);
+        java.util.Set<String> tableSet = new java.util.HashSet<>(columnBudgetTables);
         java.util.Map<String, List<String>> columnMap = new java.util.LinkedHashMap<>();
 
-        // 批量获取所有表的列信息（一次 JDBC 调用，避免 N+1）
-        DbTypeEnum.SchemaStrategy strategy = resolveStrategy(dataSourceId);
+        // 一次 JDBC 批量调用读取列，响应中只保留预算内表的列，避免逐表 N+1。
+        MetadataScope scope = resolveMetadataScope(dataSourceId, dbType, databaseName, schemaName);
         javax.sql.DataSource dataSource = getDataSource(dataSourceId);
         java.sql.Connection conn = null;
         ResultSet rs = null;
         try {
             conn = dataSource.getConnection();
             DatabaseMetaData metaData = conn.getMetaData();
-
-            String catalog = null;
-            String schema = null;
-            switch (strategy) {
-                case CATALOG_ONLY -> { catalog = databaseName; schema = null; }
-                case CATALOG_THEN_SCHEMA -> { catalog = databaseName; schema = schemaName; }
-                case SCHEMA_ONLY -> { catalog = null; schema = resolveEffectiveSchema(dataSourceId, strategy, databaseName, schemaName); }
-                case FLAT -> { catalog = null; schema = null; }
-            }
-
-            rs = metaData.getColumns(catalog, schema, "%", "%");
+            rs = metaData.getColumns(scope.catalog(), scope.schema(), "%", "%");
             while (rs.next()) {
                 String tableName = rs.getString("TABLE_NAME");
                 if (!tableSet.contains(tableName)) continue;
@@ -918,12 +990,12 @@ public class MetadataServiceImpl implements MetadataService {
             closeQuietly(conn);
         }
 
-        // 确保返回的表顺序与 limitedTables 一致
+        // columns 与全量 tables 同序；预算外表显式返回空列表。
         java.util.Map<String, List<String>> orderedMap = new java.util.LinkedHashMap<>();
-        for (String tableName : limitedTables) {
+        for (String tableName : tables) {
             orderedMap.put(tableName, columnMap.getOrDefault(tableName, java.util.Collections.emptyList()));
         }
-        hint.setTables(limitedTables);
+        hint.setTables(tables);
         hint.setColumns(orderedMap);
         return hint;
     }
@@ -1142,22 +1214,14 @@ public class MetadataServiceImpl implements MetadataService {
             return hint;
         }
 
-        DbTypeEnum.SchemaStrategy strategy = resolveStrategy(dataSourceId);
+        MetadataScope scope = resolveMetadataScope(dataSourceId, dbType, databaseName, schemaName);
         javax.sql.DataSource dataSource = getDataSource(dataSourceId);
         Connection conn = null;
         ResultSet rs = null;
         try {
             conn = dataSource.getConnection();
             DatabaseMetaData metaData = conn.getMetaData();
-            String catalog = null;
-            String schema = null;
-            switch (strategy) {
-                case CATALOG_ONLY -> { catalog = databaseName; schema = null; }
-                case CATALOG_THEN_SCHEMA -> { catalog = databaseName; schema = schemaName; }
-                case SCHEMA_ONLY -> { catalog = null; schema = resolveEffectiveSchema(dataSourceId, strategy, databaseName, schemaName); }
-                case FLAT -> { catalog = null; schema = null; }
-            }
-            rs = metaData.getColumns(catalog, schema, "%", "%");
+            rs = metaData.getColumns(scope.catalog(), scope.schema(), "%", "%");
             while (rs.next()) {
                 String tableName = rs.getString("TABLE_NAME");
                 if (!tableSet.contains(tableName)) continue;
@@ -1668,7 +1732,8 @@ public class MetadataServiceImpl implements MetadataService {
         return schema != null && PG_SYSTEM_SCHEMAS.contains(schema.toLowerCase());
     }
 
-    private List<TableVO.CheckConstraintVO> fetchCheckConstraints(java.sql.Connection conn, String schema, String tableName, String dbProduct) throws SQLException {
+    List<TableVO.CheckConstraintVO> fetchCheckConstraints(java.sql.Connection conn, String schema,
+                                                           String tableName, String dbProduct) throws SQLException {
         List<TableVO.CheckConstraintVO> result = new ArrayList<>();
         if (dbProduct.contains("MYSQL") || dbProduct.contains("MARIADB")) {
             // MySQL 8.0+: INFORMATION_SCHEMA.CHECK_CONSTRAINTS
@@ -1691,21 +1756,21 @@ public class MetadataServiceImpl implements MetadataService {
             }
         } else if (dbProduct.contains("POSTGRE") || dbProduct.contains("OPENGAUSS") || dbProduct.contains("GAUSS")
                 || dbProduct.contains("KINGBASE") || dbProduct.contains("COCKROACH")) {
-            String sql = "SELECT conname, pg_get_constraintdef(oid) AS definition FROM pg_constraint "
-                    + "WHERE conrelid = ?::regclass AND contype = 'c'";
+            String sql = "SELECT con.conname, "
+                    + "pg_catalog.pg_get_expr(con.conbin, con.conrelid, false) AS expression "
+                    + "FROM pg_catalog.pg_constraint con "
+                    + "JOIN pg_catalog.pg_class cls ON cls.oid = con.conrelid "
+                    + "JOIN pg_catalog.pg_namespace ns ON ns.oid = cls.relnamespace "
+                    + "WHERE ns.nspname = ? AND cls.relname = ? AND con.contype = 'c' "
+                    + "ORDER BY con.conname";
             try (PreparedStatement ps = conn.prepareStatement(sql)) {
-                ps.setString(1, tableName);
+                ps.setString(1, schema);
+                ps.setString(2, tableName);
                 try (ResultSet rs = ps.executeQuery()) {
                     while (rs.next()) {
                         TableVO.CheckConstraintVO vo = new TableVO.CheckConstraintVO();
                         vo.setConstraintName(rs.getString("conname"));
-                        String def = rs.getString("definition");
-                        // definition is like: CHECK (expression) -- extract the expression
-                        if (def != null && def.startsWith("CHECK (") && def.endsWith(")")) {
-                            vo.setCheckClause(def.substring(7, def.length() - 1));
-                        } else {
-                            vo.setCheckClause(def);
-                        }
+                        vo.setCheckClause(rs.getString("expression"));
                         vo.setEnforced(true);
                         result.add(vo);
                     }
@@ -1731,6 +1796,64 @@ public class MetadataServiceImpl implements MetadataService {
         return result;
     }
 
+    void enrichPostgresIndexes(Connection conn, String schema, String tableName,
+                               List<TableVO.IndexVO> indices, Set<String> primaryKeyNames) throws SQLException {
+        String sql = "SELECT idx.relname AS index_name, ix.indisunique AS is_unique, "
+                + "ix.indisprimary AS is_primary, "
+                + "pg_catalog.pg_get_indexdef(ix.indexrelid, 0, false) AS raw_definition, "
+                + "pg_catalog.pg_get_expr(ix.indexprs, ix.indrelid, false) AS expression, "
+                + "pg_catalog.pg_get_expr(ix.indpred, ix.indrelid, false) AS predicate "
+                + "FROM pg_catalog.pg_index ix "
+                + "JOIN pg_catalog.pg_class tbl ON tbl.oid = ix.indrelid "
+                + "JOIN pg_catalog.pg_namespace ns ON ns.oid = tbl.relnamespace "
+                + "JOIN pg_catalog.pg_class idx ON idx.oid = ix.indexrelid "
+                + "WHERE ns.nspname = ? AND tbl.relname = ? ORDER BY idx.relname";
+        Map<String, TableVO.IndexVO> byName = new LinkedHashMap<>();
+        for (TableVO.IndexVO index : indices) {
+            if (index.getIndexName() != null) {
+                byName.put(index.getIndexName(), index);
+            }
+        }
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, schema);
+            ps.setString(2, tableName);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    String indexName = rs.getString("index_name");
+                    if (indexName == null) continue;
+                    TableVO.IndexVO index = byName.get(indexName);
+                    if (index == null) {
+                        index = new TableVO.IndexVO();
+                        index.setIndexName(indexName);
+                        index.setColumnNames(new ArrayList<>());
+                        indices.add(index);
+                        byName.put(indexName, index);
+                    }
+                    index.setUnique(rs.getBoolean("is_unique"));
+                    index.setPrimaryKey(rs.getBoolean("is_primary")
+                            || isPrimaryKeyIndex(indexName, primaryKeyNames));
+                    index.setRawDefinition(rs.getString("raw_definition"));
+                    index.setExpression(rs.getString("expression"));
+                    index.setPredicate(rs.getString("predicate"));
+                }
+            }
+        }
+    }
+
+    void logMetadataWarning(String metadataKind, Long dataSourceId, String schema,
+                            String tableName, Exception error) {
+        String sqlState = error instanceof SQLException sqlException ? sqlException.getSQLState() : null;
+        log.warn("[metadata] {} unavailable dataSourceId={} schema={} table={} errorType={} sqlState={}",
+                metadataKind, dataSourceId, safeLogIdentifier(schema), safeLogIdentifier(tableName),
+                error.getClass().getSimpleName(), sqlState);
+    }
+
+    private String safeLogIdentifier(String value) {
+        if (value == null) return null;
+        String normalized = value.replace('\r', ' ').replace('\n', ' ').replace('\t', ' ');
+        return normalized.length() <= 128 ? normalized : normalized.substring(0, 128);
+    }
+
     static boolean isPrimaryKeyIndex(String indexName, Set<String> primaryKeyNames) {
         if (!StringUtils.hasText(indexName) || primaryKeyNames == null || primaryKeyNames.isEmpty()) {
             return false;
@@ -1750,7 +1873,7 @@ public class MetadataServiceImpl implements MetadataService {
         return s.replace("\\", "\\\\").replace("_", "\\_").replace("%", "\\%");
     }
 
-    private List<TableVO.TriggerVO> fetchTriggers(java.sql.Connection conn, String schema, String tableName, String dbProduct, JdbcTemplate jdbcTemplate) throws SQLException {
+    List<TableVO.TriggerVO> fetchTriggers(java.sql.Connection conn, String schema, String tableName, String dbProduct, JdbcTemplate jdbcTemplate) throws SQLException {
         List<TableVO.TriggerVO> result = new ArrayList<>();
         if (dbProduct.contains("MYSQL") || dbProduct.contains("MARIADB")) {
             try (Statement st = conn.createStatement()) {
@@ -1768,11 +1891,17 @@ public class MetadataServiceImpl implements MetadataService {
             }
         } else if (dbProduct.contains("POSTGRE") || dbProduct.contains("OPENGAUSS") || dbProduct.contains("GAUSS")
                 || dbProduct.contains("KINGBASE") || dbProduct.contains("COCKROACH")) {
-            String sql = "SELECT t.tgname, pg_get_triggerdef(t.oid) AS def, NOT t.tgenabled AS disabled "
-                    + "FROM pg_trigger t JOIN pg_class c ON t.tgrelid = c.oid "
-                    + "WHERE c.relname = ? AND NOT t.tgisinternal";
+            String effectiveSchema = StringUtils.hasText(schema) ? schema : "public";
+            String sql = "SELECT t.tgname, pg_catalog.pg_get_triggerdef(t.oid) AS def, "
+                    + "(t.tgenabled = 'D') AS disabled "
+                    + "FROM pg_catalog.pg_trigger t "
+                    + "JOIN pg_catalog.pg_class c ON t.tgrelid = c.oid "
+                    + "JOIN pg_catalog.pg_namespace n ON c.relnamespace = n.oid "
+                    + "WHERE n.nspname = ? AND c.relname = ? AND NOT t.tgisinternal "
+                    + "ORDER BY t.tgname";
             try (PreparedStatement ps = conn.prepareStatement(sql)) {
-                ps.setString(1, tableName);
+                ps.setString(1, effectiveSchema);
+                ps.setString(2, tableName);
                 try (ResultSet rs = ps.executeQuery()) {
                     while (rs.next()) {
                         TableVO.TriggerVO vo = new TableVO.TriggerVO();

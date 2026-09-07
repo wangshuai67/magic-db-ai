@@ -652,6 +652,26 @@ class ReadOnlyAiToolsTest {
     }
 
     @Test
+    void explainShouldReturnUnsupportedForMongoNativeAndHistoricalAliasesWithoutJdbcExplain() {
+        DataSourceVO mongo = new DataSourceVO();
+        mongo.setId(DS_ID);
+        when(dataSourceService.getDetail(anyLong())).thenReturn(mongo);
+        AiToolRegistry registry = registry();
+        String[] dbTypes = {
+                "MONGODB_NATIVE", "MONGODB", "MongoDB", "MongoDB Native", "MongoDBNative", "mongodb-native"
+        };
+
+        for (String dbType : dbTypes) {
+            mongo.setDbType(dbType);
+            AiToolResult result = registry.invoke("sql.explain", context(), args("{\"sql\":\"select 1\"}"));
+
+            assertFalse(result.ok(), dbType);
+            assertEquals(AiToolErrorCode.TOOL_UNSUPPORTED, result.errorCode(), dbType);
+        }
+        verify(explainPlanService, never()).explain(any());
+    }
+
+    @Test
     void explainShouldReturnUnsupportedWhenPlanIsEmpty() {
         when(explainPlanService.explain(any())).thenReturn(new ExplainPlanVO());
         AiToolRegistry registry = registry();

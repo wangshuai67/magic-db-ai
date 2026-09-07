@@ -24,6 +24,8 @@ public interface BackupService {
 
     BackupTaskVO cancelTask(String taskId);
 
+    void deleteTask(String taskId);
+
     Path downloadBackup(Long backupId);
 
     void deleteBackup(Long backupId);

@@ -50,6 +50,7 @@ public class RoutineParameterMetadataServiceImpl implements RoutineParameterMeta
     public static final String MODE_IN = "IN";
     public static final String MODE_OUT = "OUT";
     public static final String MODE_INOUT = "INOUT";
+    public static final String MODE_TABLE = "TABLE";
     public static final String MODE_RETURN = "RETURN";
     public static final String MODE_UNKNOWN = "UNKNOWN";
 
@@ -62,6 +63,8 @@ public class RoutineParameterMetadataServiceImpl implements RoutineParameterMeta
     public static final String RETURN_LABEL = "RETURN_VALUE";
 
     private static final Set<String> ORACLE_FAMILY = Set.of("ORACLE", "OCEANBASEORACLE", "DM");
+    private static final Set<String> POSTGRES_FAMILY = Set.of(
+            "POSTGRESQL", "OPENGAUSS", "GAUSSDB", "KINGBASE", "COCKROACHDB");
 
     @Override
     public List<RoutineParameterVO> getRoutineParameters(Long dataSourceId, String databaseName, String schemaName,
@@ -70,13 +73,23 @@ public class RoutineParameterMetadataServiceImpl implements RoutineParameterMeta
     }
 
     @Override
-    @Cacheable(value = "meta-routine-parameters",
-            key = "#dataSourceId + ':' + (#databaseName ?: '') + ':' + (#schemaName ?: '') + ':' "
-                    + "+ (#routineName ?: '') + ':' + (#packageName ?: '') + ':' "
-                    + "+ (#subprogramId ?: '') + ':' + (#overload ?: '')")
     public List<RoutineParameterVO> getRoutineParameters(Long dataSourceId, String databaseName, String schemaName,
                                                          String routineName, String packageName,
                                                          Integer subprogramId, String overload) throws SQLException {
+        return getRoutineParameters(dataSourceId, databaseName, schemaName, routineName, packageName,
+                subprogramId, overload, null, null);
+    }
+
+    @Override
+    @Cacheable(value = "meta-routine-parameters",
+            key = "#dataSourceId + ':' + (#databaseName ?: '') + ':' + (#schemaName ?: '') + ':' "
+                    + "+ (#routineName ?: '') + ':' + (#packageName ?: '') + ':' "
+                    + "+ (#subprogramId ?: '') + ':' + (#overload ?: '') + ':' "
+                    + "+ (#objectKind ?: '') + ':' + (#argSignature ?: '')")
+    public List<RoutineParameterVO> getRoutineParameters(Long dataSourceId, String databaseName, String schemaName,
+                                                         String routineName, String packageName,
+                                                         Integer subprogramId, String overload,
+                                                         String objectKind, String argSignature) throws SQLException {
         if (routineName == null || routineName.isBlank()) {
             return Collections.emptyList();
         }
@@ -96,7 +109,15 @@ public class RoutineParameterMetadataServiceImpl implements RoutineParameterMeta
             ParameterQuery query = sqlServerParameterQuery(databaseName, effectiveSqlServerSchema(schemaName), routineName);
             return mapSqlServerRows(jdbc.queryForList(query.sql(), query.args().toArray()));
         }
-        // 其他方言 P0-C 不提供参数元数据：返回空列表，让前端降级为手工 SQL 模板
+        if (isPostgresFamily(dbType)) {
+            JdbcTemplate jdbc = getJdbcTemplate(dataSourceId);
+            String effectiveSchema = schemaName == null || schemaName.isBlank() ? "public" : schemaName;
+            ParameterQuery query = postgresParameterQuery(effectiveSchema, routineName, objectKind);
+            Map<String, Object> routine = selectPostgresRoutine(
+                    jdbc.queryForList(query.sql(), query.args().toArray()), routineName, argSignature);
+            return mapPostgresRoutine(routine);
+        }
+        // 其他方言不提供参数元数据：成功空数组保持旧 API 契约。
         return Collections.emptyList();
     }
 
@@ -170,6 +191,27 @@ public class RoutineParameterMetadataServiceImpl implements RoutineParameterMeta
         return new ParameterQuery(sql, List.of(schemaName, routineName));
     }
 
+    /** PostgreSQL：一次取回同名候选及完整参数数组，后续按 identity signature 精确选择。 */
+    public static ParameterQuery postgresParameterQuery(String schemaName, String routineName, String objectKind) {
+        String kindFilter = switch (objectKind == null ? "" : objectKind.trim().toLowerCase(Locale.ROOT)) {
+            case "function" -> " AND p.prokind = 'f'";
+            case "procedure" -> " AND p.prokind = 'p'";
+            default -> "";
+        };
+        String sql = "SELECT p.oid, p.proargnames, p.proallargtypes, p.proargtypes::oid[] AS proargtypes, "
+                + "p.proargmodes, p.prokind, "
+                + "pg_catalog.pg_get_function_identity_arguments(p.oid) AS identity_args, "
+                + "pg_catalog.oidvectortypes(p.proargtypes) AS arg_types, "
+                + "ARRAY(SELECT pg_catalog.format_type(pt.oid, NULL) "
+                + "FROM pg_catalog.unnest(COALESCE(p.proallargtypes, p.proargtypes::oid[])) "
+                + "WITH ORDINALITY AS a(type_oid, ord) "
+                + "JOIN pg_catalog.pg_type pt ON pt.oid = a.type_oid ORDER BY a.ord) AS arg_type_names "
+                + "FROM pg_catalog.pg_proc p "
+                + "JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace "
+                + "WHERE n.nspname = ? AND p.proname = ?" + kindFilter + " ORDER BY p.oid";
+        return new ParameterQuery(sql, List.of(schemaName, routineName));
+    }
+
     // ==================== 行映射（纯函数，可单测） ====================
 
     public static List<RoutineParameterVO> mapOracleRows(List<Map<String, Object>> rows) {
@@ -228,6 +270,71 @@ public class RoutineParameterMetadataServiceImpl implements RoutineParameterMeta
                     .build());
         }
         return result;
+    }
+
+    /** 选择唯一 PostgreSQL overload；缺失或不匹配均显式失败，绝不随机取第一条。 */
+    public static Map<String, Object> selectPostgresRoutine(List<Map<String, Object>> rows,
+                                                             String routineName, String argSignature) {
+        if (rows == null || rows.isEmpty()) {
+            throw new BusinessException("未找到 PostgreSQL routine: " + routineName);
+        }
+        String wanted = normalizePostgresSignature(argSignature);
+        if (!wanted.isEmpty()) {
+            for (Map<String, Object> row : rows) {
+                Map<String, Object> normalized = caseInsensitive(row);
+                if (wanted.equals(normalizePostgresSignature(asString(normalized.get("ARG_TYPES"))))
+                        || wanted.equals(normalizePostgresSignature(asString(normalized.get("IDENTITY_ARGS"))))) {
+                    return row;
+                }
+            }
+            throw new BusinessException("未找到匹配签名的 PostgreSQL 重载: " + routineName +
+                    "(" + argSignature + ")。可用重载: " + postgresSignatures(rows, routineName));
+        }
+        if (rows.size() > 1) {
+            throw new BusinessException("PostgreSQL routine 存在多个重载，请指定 argSignature。可用重载: " +
+                    postgresSignatures(rows, routineName));
+        }
+        return rows.get(0);
+    }
+
+    /** 把所选 pg_proc 行中的名称、类型、方向数组按相同 ordinal 映射。 */
+    public static List<RoutineParameterVO> mapPostgresRoutine(Map<String, Object> row) {
+        Map<String, Object> normalized = caseInsensitive(row);
+        List<String> names = postgresArrayStrings(normalized.get("PROARGNAMES"));
+        List<String> types = postgresArrayStrings(normalized.get("ARG_TYPE_NAMES"));
+        List<String> modes = postgresArrayStrings(normalized.get("PROARGMODES"));
+        List<RoutineParameterVO> result = new ArrayList<>(types.size());
+        for (int i = 0; i < types.size(); i++) {
+            int ordinal = i + 1;
+            String name = i < names.size() ? trimToNull(names.get(i)) : null;
+            String mode = modes.isEmpty() || i >= modes.size() ? MODE_IN : postgresMode(modes.get(i));
+            result.add(RoutineParameterVO.builder()
+                    .name(name != null ? name : fallbackName(ordinal))
+                    .dataType(trimToNull(types.get(i)))
+                    .mode(mode)
+                    .ordinal(ordinal)
+                    .defaultKnowledge(DEFAULT_UNKNOWN)
+                    .defaultValue(null)
+                    .packageName(null)
+                    .overload(null)
+                    .subprogramId(null)
+                    .build());
+        }
+        return result;
+    }
+
+    /** pg_proc.proargmodes：i/o/b/t/v → IN/OUT/INOUT/TABLE/IN。 */
+    public static String postgresMode(String mode) {
+        if (mode == null || mode.isBlank()) {
+            return MODE_UNKNOWN;
+        }
+        return switch (mode.trim().toLowerCase(Locale.ROOT)) {
+            case "i", "in", "v", "variadic" -> MODE_IN;
+            case "o", "out" -> MODE_OUT;
+            case "b", "inout", "in/out" -> MODE_INOUT;
+            case "t", "table" -> MODE_TABLE;
+            default -> MODE_UNKNOWN;
+        };
     }
 
     /**
@@ -319,6 +426,93 @@ public class RoutineParameterMetadataServiceImpl implements RoutineParameterMeta
         return normalized;
     }
 
+    private static String postgresSignatures(List<Map<String, Object>> rows, String routineName) {
+        return rows.stream().map(row -> {
+            Map<String, Object> normalized = caseInsensitive(row);
+            String identity = asString(normalized.get("IDENTITY_ARGS"));
+            return routineName + "(" + (identity == null ? "" : identity) + ")";
+        }).collect(java.util.stream.Collectors.joining("; "));
+    }
+
+    static String normalizePostgresSignature(String signature) {
+        if (signature == null) {
+            return "";
+        }
+        String normalized = signature.trim().toLowerCase(Locale.ROOT);
+        int open = normalized.indexOf('(');
+        int close = normalized.lastIndexOf(')');
+        if (open >= 0 && close == normalized.length() - 1
+                && (open == 0 || !normalized.substring(0, open).contains(" "))) {
+            normalized = normalized.substring(open + 1, close);
+        }
+        return normalized.replaceAll("\\s*,\\s*", ",").replaceAll("\\s+", " ").trim()
+                .replaceAll("(?<![a-z0-9_])int4(?![a-z0-9_])", "integer")
+                .replaceAll("(?<![a-z0-9_])int8(?![a-z0-9_])", "bigint")
+                .replaceAll("(?<![a-z0-9_])bool(?![a-z0-9_])", "boolean")
+                .replaceAll("(?<![a-z0-9_])varchar(?![a-z0-9_(])", "character varying");
+    }
+
+    static List<String> postgresArrayStrings(Object raw) {
+        if (raw == null) {
+            return List.of();
+        }
+        Object array = raw;
+        if (raw instanceof java.sql.Array sqlArray) {
+            try {
+                array = sqlArray.getArray();
+            } catch (SQLException e) {
+                throw new BusinessException("解析 PostgreSQL 参数数组失败: " + e.getMessage());
+            }
+        }
+        if (array != null && array.getClass().isArray()) {
+            int length = java.lang.reflect.Array.getLength(array);
+            List<String> result = new ArrayList<>(length);
+            for (int i = 0; i < length; i++) {
+                Object value = java.lang.reflect.Array.get(array, i);
+                result.add(value == null ? null : String.valueOf(value));
+            }
+            return result;
+        }
+        return parsePostgresArrayLiteral(String.valueOf(array));
+    }
+
+    private static List<String> parsePostgresArrayLiteral(String literal) {
+        String body = literal == null ? "" : literal.trim();
+        if (body.startsWith("{") && body.endsWith("}")) {
+            body = body.substring(1, body.length() - 1);
+        }
+        if (body.isEmpty()) {
+            return List.of();
+        }
+        List<String> values = new ArrayList<>();
+        StringBuilder current = new StringBuilder();
+        boolean quoted = false;
+        boolean escaped = false;
+        for (int i = 0; i < body.length(); i++) {
+            char ch = body.charAt(i);
+            if (escaped) {
+                current.append(ch);
+                escaped = false;
+            } else if (ch == '\\') {
+                escaped = true;
+            } else if (ch == '"') {
+                quoted = !quoted;
+            } else if (ch == ',' && !quoted) {
+                values.add(postgresArrayValue(current.toString()));
+                current.setLength(0);
+            } else {
+                current.append(ch);
+            }
+        }
+        values.add(postgresArrayValue(current.toString()));
+        return values;
+    }
+
+    private static String postgresArrayValue(String value) {
+        String normalized = value.trim();
+        return "NULL".equals(normalized) ? null : normalized;
+    }
+
     private static String asString(Object value) {
         return value == null ? null : String.valueOf(value);
     }
@@ -383,6 +577,11 @@ public class RoutineParameterMetadataServiceImpl implements RoutineParameterMeta
 
     static boolean isSqlServer(String dbType) {
         return dbType != null && "SQLSERVER".equals(dbType.toUpperCase(Locale.ROOT).replace("_", ""));
+    }
+
+    static boolean isPostgresFamily(String dbType) {
+        return dbType != null && POSTGRES_FAMILY.contains(
+                dbType.toUpperCase(Locale.ROOT).replace("_", "").replace("-", "").replace(" ", ""));
     }
 
     private String resolveDbType(Long dataSourceId) {

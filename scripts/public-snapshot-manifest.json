@@ -11,6 +11,9 @@
       "README_EN.md",
       "SECURITY.md",
       "THIRD_PARTY_NOTICES.md",
+      "requirements-test.txt",
+      "magic-sql-ai-client/build/icon.ico",
+      "magic-sql-ai-client/public/favicon.ico",
       "magic-sql-ai-client/.env.example",
       "magic-sql-ai-client/index.html",
       "magic-sql-ai-client/package.json",
@@ -336,6 +339,7 @@
       "SECURITY.md",
       "THIRD_PARTY_NOTICES.md",
       "PUBLIC_SNAPSHOT_MANIFEST.json",
+      "requirements-test.txt",
       "docker-compose.test.yml",
       "config",
       "docs",
@@ -409,6 +413,21 @@
             "path": "docker-compose.test.yml",
             "codes": ["secret-assignment"],
             "reason": "Throwaway credentials for localhost-only test containers; no real system accepts them"
+      },
+      {
+            "path": "magic-sql-ai-client/src/__tests__/electron/verify-installed-package.spec.ts",
+            "codes": ["windows-absolute-path"],
+            "reason": "Synthetic install directory fixture asserting NSIS uninstaller argument quoting; no developer or machine path"
+      },
+      {
+            "path": "tests/database_compat/test_lab_unit.py",
+            "codes": ["windows-absolute-path"],
+            "reason": "Synthetic H2 file URL fixture asserting lab manifest parsing; no developer or machine path"
+      },
+      {
+            "path": "tests/test_native_test_server_runner.py",
+            "codes": ["credential-url", "secret-assignment"],
+            "reason": "Redaction test must embed the very credential patterns it proves get masked in evidence output"
       },
       {
             "path": "magic-sql-ai-client/src/utils/__tests__/localSqlFiles.spec.ts",

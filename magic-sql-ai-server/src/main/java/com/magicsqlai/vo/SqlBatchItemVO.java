@@ -47,6 +47,11 @@ public class SqlBatchItemVO {
     private List<String> columns;
 
     /**
+     * JDBC 列类型元数据，key 与 columns/data 的最终列键一致。
+     */
+    private Map<String, com.magicsqlai.dto.ColumnTypeDTO> columnTypes;
+
+    /**
      * 数据列表（查询结果）
      */
     private List<Map<String, Object>> data;

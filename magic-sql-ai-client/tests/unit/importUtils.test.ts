@@ -324,6 +324,37 @@ describe('generateImportSql', () => {
     expect(result.sql).toContain("(1, 0, 1, 'true', '001')")
   })
 
+  it('uses PostgreSQL boolean keywords without misclassifying null, numbers, Chinese or ordinary text', () => {
+    const options: ImportOptions = {
+      ...baseOptions,
+      dbType: 'POSTGRESQL',
+      mappings: [
+        { sourceIndex: 0, targetColumn: 'csv_true', skip: false },
+        { sourceIndex: 1, targetColumn: 'csv_false', skip: false },
+        { sourceIndex: 2, targetColumn: 'json_boolean', skip: false },
+        { sourceIndex: 3, targetColumn: 'null_value', skip: false },
+        { sourceIndex: 4, targetColumn: 'number_value', skip: false },
+        { sourceIndex: 5, targetColumn: 'chinese_text', skip: false },
+        { sourceIndex: 6, targetColumn: 'ordinary_text', skip: false },
+      ],
+      columnTypes: {
+        csv_true: 'BOOLEAN',
+        csv_false: 'BOOL',
+        json_boolean: 'BOOLEAN',
+        null_value: 'BOOLEAN',
+        number_value: 'INTEGER',
+        chinese_text: 'TEXT',
+        ordinary_text: 'VARCHAR',
+      },
+    }
+    const result = generateImportSql(
+      ['csv_true', 'csv_false', 'json_boolean', 'null_value', 'number_value', 'chinese_text', 'ordinary_text'],
+      [[' true ', 'FALSE', true, null, 1, '真', 'truthy']],
+      options,
+    )
+    expect(result.sql).toContain("(TRUE, FALSE, TRUE, NULL, 1, '真', 'truthy')")
+  })
+
   it('escapes apostrophes and uses database-specific identifier quoting', () => {
     const mysql = generateImportSql(['id', 'name'], [['1', "O'Reilly"]], baseOptions)
     expect(mysql.sql).toContain("O''Reilly")

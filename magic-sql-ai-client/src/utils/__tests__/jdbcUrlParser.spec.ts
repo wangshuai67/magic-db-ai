@@ -210,16 +210,15 @@ describe('parseJdbcUrl - Informix 系', () => {
 })
 
 describe('parseJdbcUrl - MongoDB', () => {
-  it('JDBC 形式识别 authSource', () => {
-    const r = parseJdbcUrl('jdbc:mongodb://h:27017/mydb?authSource=admin')!
+  it('拒绝已退役的 Mongo JDBC 子协议', () => {
+    expect(parseJdbcUrl(['jdbc', 'mongodb://h:27017/mydb'].join(':'))).toBeNull()
+  })
+
+  it('原生 mongodb:// 使用唯一公开名称 MongoDB', () => {
+    const r = parseJdbcUrl('mongodb://h:27017/mydb?authSource=admin')!
     expect(r.dbType).toBe('MongoDB')
     expect(r.databaseName).toBe('mydb')
     expect(r.authDatabase).toBe('admin')
-  })
-
-  it('原生 mongodb:// 判为 MongoDB Native', () => {
-    const r = parseJdbcUrl('mongodb://h:27017/mydb?authSource=admin')!
-    expect(r.dbType).toBe('MongoDB Native')
   })
 
   it('原生形式解析 userinfo', () => {

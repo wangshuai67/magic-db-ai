@@ -1,4 +1,4 @@
-﻿import { createDelimitedExtractor } from './delimited'
+import { createDelimitedExtractor } from './delimited'
 import { formatJson } from './json'
 import { formatMarkdown } from './markdown'
 import type {
@@ -11,7 +11,7 @@ import type {
 
 const CSV_EXTRACTOR = createDelimitedExtractor(
   { id: 'csv', label: 'CSV', fileExtension: 'csv', mimeType: 'text/csv;charset=utf-8' },
-  { delimiter: ',', rowDelimiter: '\n', escapeMode: 'quote', quoteCharacter: '"', nullText: '\\N' },
+  { delimiter: ',', rowDelimiter: '\n', escapeMode: 'quote', quoteCharacter: '"', nullText: '\\N', preventFormulaInjection: true },
 )
 
 const TSV_EXTRACTOR = createDelimitedExtractor(

@@ -69,6 +69,40 @@ class DataTransferResolveDbTypeTest {
     }
 
     @Test
+    void successfulMetadataLookup_closesBorrowedConnection() throws Exception {
+        JdbcTemplate jdbc = mock(JdbcTemplate.class);
+        javax.sql.DataSource ds = mock(javax.sql.DataSource.class);
+        Connection conn = mock(Connection.class);
+        DatabaseMetaData meta = mock(DatabaseMetaData.class);
+        when(jdbc.getDataSource()).thenReturn(ds);
+        when(ds.getConnection()).thenReturn(conn);
+        when(conn.getMetaData()).thenReturn(meta);
+        when(meta.getURL()).thenReturn("jdbc:mysql://h:3306/db");
+
+        Method m = DataTransferServiceImpl.class.getDeclaredMethod("resolveDbTypeFromJdbc", JdbcTemplate.class);
+        m.setAccessible(true);
+        assertEquals("MYSQL", m.invoke(service, jdbc));
+        verify(conn).close();
+    }
+
+    @Test
+    void metadataReadFailure_closesBorrowedConnectionAndReturnsUnknown() throws Exception {
+        JdbcTemplate jdbc = mock(JdbcTemplate.class);
+        javax.sql.DataSource ds = mock(javax.sql.DataSource.class);
+        Connection conn = mock(Connection.class);
+        DatabaseMetaData meta = mock(DatabaseMetaData.class);
+        when(jdbc.getDataSource()).thenReturn(ds);
+        when(ds.getConnection()).thenReturn(conn);
+        when(conn.getMetaData()).thenReturn(meta);
+        when(meta.getURL()).thenThrow(new java.sql.SQLException("metadata failed"));
+
+        Method m = DataTransferServiceImpl.class.getDeclaredMethod("resolveDbTypeFromJdbc", JdbcTemplate.class);
+        m.setAccessible(true);
+        assertEquals("UNKNOWN", m.invoke(service, jdbc));
+        verify(conn).close();
+    }
+
+    @Test
     void metadataFailure_returnsUnknownNotMysql() throws Exception {
         JdbcTemplate jdbc = mock(JdbcTemplate.class);
         when(jdbc.getDataSource()).thenReturn(null); // 触发 NPE → catch 分支

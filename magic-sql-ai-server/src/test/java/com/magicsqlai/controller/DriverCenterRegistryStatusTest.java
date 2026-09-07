@@ -8,6 +8,7 @@ import com.magicsqlai.enums.DbTypeEnum;
 import com.magicsqlai.mapper.DriverDescriptorMapper;
 import com.magicsqlai.mapper.DriverDownloadTaskMapper;
 import com.magicsqlai.mapper.DriverLibraryMapper;
+import com.magicsqlai.service.impl.DriverCenterServiceImpl;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -26,6 +27,7 @@ import static org.hamcrest.Matchers.matchesPattern;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -48,6 +50,9 @@ class DriverCenterRegistryStatusTest {
 
     @Autowired
     private DriverLibraryMapper libraryMapper;
+
+    @Autowired
+    private DriverCenterServiceImpl driverCenterService;
 
     @Autowired
     private DriverDownloadTaskMapper taskMapper;
@@ -87,6 +92,22 @@ class DriverCenterRegistryStatusTest {
                 .andExpect(jsonPath("$.data.availability").value("BUILT_IN"))
                 .andExpect(jsonPath("$.data.registryRevision").value(expectedRevision()));
 
+        mockMvc.perform(get("/api/drivers/mongodb-native"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.distribution").value("BUNDLED"))
+                .andExpect(jsonPath("$.data.runtimeKind").value("NATIVE"))
+                .andExpect(jsonPath("$.data.registryManaged").value(true))
+                .andExpect(jsonPath("$.data.availability").value("BUILT_IN"))
+                .andExpect(jsonPath("$.data.registryRevision").value(expectedRevision()));
+        mockMvc.perform(get("/api/drivers/mongodb"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.id").value("mongodb-native"))
+                .andExpect(jsonPath("$.data.distribution").value("BUNDLED"))
+                .andExpect(jsonPath("$.data.runtimeKind").value("NATIVE"))
+                .andExpect(jsonPath("$.data.availability").value("BUILT_IN"))
+                .andExpect(jsonPath("$.data.driverClass").value(""))
+                .andExpect(jsonPath("$.data.libraries", hasSize(0)));
+
         mockMvc.perform(get("/api/drivers/iotdb"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.distribution").value("CNB_CURATED"))
@@ -104,6 +125,58 @@ class DriverCenterRegistryStatusTest {
 
         String firstKey = installKeyOf("iotdb");
         assertEquals(firstKey, installKeyOf("iotdb"), "installKey must be stable across reads");
+    }
+
+    @Test
+    void shouldHideAndReconcileHistoricalMongoJdbcDescriptorAndLibrary() throws Exception {
+        DriverDescriptor historical = new DriverDescriptor();
+        historical.setDriverKey("mongodb");
+        historical.setName("MongoDB JDBC");
+        historical.setDescription("Historical MongoDB JDBC driver");
+        historical.setCategory("nosql");
+        historical.setDriverClass("com.mongodb.jdbc.MongoDriver");
+        historical.setSampleUrl("jdbc:mongodb://127.0.0.1:27017/test");
+        historical.setCustom(0);
+        historical.setDisabled(0);
+        descriptorMapper.insert(historical);
+
+        DriverLibrary library = new DriverLibrary();
+        library.setDriverId(historical.getId());
+        library.setName("mongodb-jdbc");
+        library.setType("maven");
+        library.setVersion("2.1.4");
+        library.setSize("");
+        library.setStatus("missing");
+        library.setPath("");
+        library.setMavenCoords("org.mongodb:mongodb-jdbc:2.1.4");
+        library.setFiles("[]");
+        library.setSortOrder(0);
+        libraryMapper.insert(library);
+
+        try {
+            mockMvc.perform(get("/api/drivers").param("includeDisabled", "true"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data[?(@.id == 'mongodb')]", hasSize(0)))
+                    .andExpect(jsonPath("$.data[?(@.driverClass == 'com.mongodb.jdbc.MongoDriver')]", hasSize(0)))
+                    .andExpect(jsonPath("$.data[?(@.id == 'mongodb-native')]", hasSize(1)));
+            assertEquals(1L, descriptorMapper.selectCount(new LambdaQueryWrapper<DriverDescriptor>()
+                    .eq(DriverDescriptor::getDriverKey, "mongodb")),
+                    "list boundary must hide stale metadata without relying on reconciliation");
+
+            driverCenterService.reconcileCatalog();
+
+            assertNull(descriptorMapper.selectById(historical.getId()));
+            assertNull(libraryMapper.selectById(library.getId()));
+            mockMvc.perform(get("/api/drivers/mongodb-native"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.id").value("mongodb-native"))
+                    .andExpect(jsonPath("$.data.runtimeKind").value("NATIVE"))
+                    .andExpect(jsonPath("$.data.driverClass").value(""))
+                    .andExpect(jsonPath("$.data.libraries", hasSize(0)));
+        } finally {
+            libraryMapper.deleteById(library.getId());
+            descriptorMapper.deleteById(historical.getId());
+        }
     }
 
     @Test
@@ -272,7 +345,7 @@ class DriverCenterRegistryStatusTest {
 
     @Test
     void shouldSeedEveryManagedDatabaseRuntimeExceptReservedH2() throws Exception {
-        int expectedCount = Math.toIntExact(java.util.Arrays.stream(DbTypeEnum.values())
+        int expectedCount = Math.toIntExact(DbTypeEnum.getSupportedTypes().stream()
                 .filter(dbType -> dbType != DbTypeEnum.H2)
                 .count());
 

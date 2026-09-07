@@ -23,7 +23,7 @@ const BACKEND_DB_TYPES = [
   'GAUSSDB', 'SUNDB', 'COCKROACHDB', 'REDSHIFT', 'ORACLE', 'DM', 'GBASE8A', 'GBASE8S',
   'DB2', 'INFORMIX', 'SQLSERVER', 'SQLITE', 'H2', 'HIVE', 'CLICKHOUSE', 'DORIS', 'STARROCKS',
   'OCEANBASE', 'OCEANBASE_ORACLE', 'TIDB', 'PRESTO', 'APACHE_KYLIN', 'XUGUDB', 'BIGQUERY',
-  'ELASTICSEARCH', 'TDENGINE', 'MONGODB', 'MONGODB_NATIVE', 'REDIS', 'KAFKA', 'DUCKDB',
+  'ELASTICSEARCH', 'TDENGINE', 'MONGODB_NATIVE', 'REDIS', 'KAFKA', 'DUCKDB',
   'IOTDB', 'CLOUDBERRY', 'SELECTDB', 'KWDB', 'GOLDENDB', 'TDSQL', 'POLARDB', 'GREATSQL',
   'QUESTDB', 'MANTICORE', 'TRINO', 'SPARK', 'YUGABYTEDB', 'ALLOYDB', 'SINGLESTORE',
   'SNOWFLAKE', 'FIREBIRD', 'SYBASE', 'SAP_HANA', 'VERTICA', 'TERADATA', 'EXASOL', 'HIGHGO',
@@ -36,8 +36,8 @@ const BACKEND_DB_TYPES = [
 ] as const
 
 describe('database presentation catalog', () => {
-  it('provides a non-generic stable icon identity for all 99 backend database types', () => {
-    expect(BACKEND_DB_TYPES).toHaveLength(99)
+  it('provides a non-generic stable icon identity for all 98 public canonical database types', () => {
+    expect(BACKEND_DB_TYPES).toHaveLength(98)
 
     for (const dbType of BACKEND_DB_TYPES) {
       const item = resolveDatabasePresentation(dbType)
@@ -56,6 +56,11 @@ describe('database presentation catalog', () => {
     ['Manticore Search', 'MANTICORE', 'manticore'],
     ['Sybase ASE', 'SYBASE', 'sybase'],
     ['SAP HANA', 'SAP_HANA', 'sap-hana'],
+    ['MONGODB', 'MONGODB_NATIVE', 'mongodb'],
+    ['MongoDB', 'MONGODB_NATIVE', 'mongodb'],
+    ['MONGODB_NATIVE', 'MONGODB_NATIVE', 'mongodb'],
+    ['MongoDB Native', 'MONGODB_NATIVE', 'mongodb'],
+    ['MongoDBNative', 'MONGODB_NATIVE', 'mongodb'],
   ])('resolves alias %s to %s', (alias, dbType, iconKey) => {
     const item = resolveDatabasePresentation(alias)
 
@@ -126,7 +131,7 @@ describe('database presentation catalog', () => {
       .toBe(DATABASE_PRESENTATIONS.length)
   })
 
-  it('validates all 99 live backend identities and reports concrete completeness failures', () => {
+  it('validates all 98 public canonical identities and reports concrete completeness failures', () => {
     const complete = validateDatabasePresentationCatalog(BACKEND_DB_TYPES.map(name => ({ name })))
     expect(complete).toEqual({
       complete: true,

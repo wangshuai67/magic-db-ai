@@ -64,6 +64,8 @@ const hoisted = vi.hoisted(() => ({
   setSavedQueryIdMock: vi.fn(),
   persistToLocalStorageMock: vi.fn(),
   createEditorMock: vi.fn(),
+  editorKeyDownHandler: null as ((event: any) => void) | null,
+  updateKeyChildrenMock: vi.fn(),
   setBrowserContextMock: vi.fn(),
   loadDatabasesForConnectionMock: vi.fn().mockResolvedValue([]),
   loadTablesForDatabaseMock: vi.fn().mockResolvedValue([]),
@@ -204,6 +206,10 @@ function makeEditor() {
     onDidChangeModelContent: vi.fn(() => ({ dispose: vi.fn() })),
     onDidChangeModel: vi.fn(() => ({ dispose: vi.fn() })),
     onDidChangeCursorSelection: vi.fn(() => ({ dispose: vi.fn() })),
+    onKeyDown: vi.fn((handler: (event: any) => void) => {
+      hoisted.editorKeyDownHandler = handler
+      return { dispose: vi.fn() }
+    }),
     addCommand: vi.fn(),
     addAction: vi.fn(),
     createDecorationsCollection: vi.fn(() => ({ set: vi.fn(), clear: vi.fn() })),
@@ -357,11 +363,18 @@ vi.mock('../../stores/datasource', () => ({
     getConnectionState: vi.fn(() => ({
       status: 'online',
       tablesMap: { demo: ['orders', 'users'] },
-      viewsMap: {},
+      viewsMap: {
+        demo: ['v_orders', 'v_customers'],
+        'analytics/public': ['v_orders', 'v_daily_revenue'],
+      },
+      objectsMap: {},
       functionsMap: {},
       proceduresMap: {},
       triggersMap: {},
     })),
+    buildObjectsKey: vi.fn((database: string, schema: string | undefined, kind: string) =>
+      `${database}/${schema || ''}/${kind}`
+    ),
     loadDatabasesForConnection: hoisted.loadDatabasesForConnectionMock,
     loadTablesForDatabase: hoisted.loadTablesForDatabaseMock,
     // 切到 PostgreSQL / Oracle 这类需要 schema 的连接时，WorkbenchView 的 immediate watch
@@ -563,6 +576,13 @@ const Passthrough = defineComponent({
   },
 })
 
+const TabPaneStub = defineComponent({
+  name: 'ElTabPane',
+  setup(_, { slots }) {
+    return () => h('div', [slots.label?.(), slots.default?.()])
+  },
+})
+
 // 打开时才渲染默认插槽：工具类弹窗（服务器监控 / 备份 / 数据字典 / 数据生成器）
 // 没有 title，只能靠内部组件是否被渲染来判断 visible 状态
 const DialogStub = defineComponent({
@@ -582,7 +602,11 @@ const ElTreeStub = defineComponent({
   name: 'ElTree',
   props: { data: { type: Array, default: () => [] } },
   setup(props, { slots, expose }) {
-    expose({ store: { nodesMap: treeNodesMap }, filter: vi.fn() })
+    expose({
+      store: { nodesMap: treeNodesMap },
+      filter: vi.fn(),
+      updateKeyChildren: hoisted.updateKeyChildrenMock,
+    })
     return () => h('div', { class: 'el-tree-stub' },
       [...(props.data as any[]), ...extraTreeNodes].map(node =>
         h('div', { class: 'el-tree-node-stub', 'data-node-key': node.id }, [
@@ -615,7 +639,7 @@ function mountWorkbench() {
         ElDropdownItem: Passthrough,
         ElIcon: Passthrough,
         ElTabs: Passthrough,
-        ElTabPane: Passthrough,
+        ElTabPane: TabPaneStub,
         ElScrollbar: Passthrough,
         ElTree: ElTreeStub,
         ElDialog: DialogStub,
@@ -1820,6 +1844,48 @@ describe.each(dialectSchemaCases)(
   },
 )
 
+describe('SQL 编辑器 Ctrl+Enter', () => {
+  it('在编辑器 keydown 阶段阻止 Monaco 插入新行并真实执行当前语句', async () => {
+    await boot()
+    const handler = hoisted.editorKeyDownHandler
+    expect(handler).toEqual(expect.any(Function))
+    const event = {
+      keyCode: 3,
+      ctrlKey: true,
+      shiftKey: false,
+      altKey: false,
+      preventDefault: vi.fn(),
+      stopPropagation: vi.fn(),
+    }
+
+    handler!(event)
+    await flushPromises()
+    await nextTick()
+    await flushPromises()
+
+    expect(event.preventDefault).toHaveBeenCalledOnce()
+    expect(event.stopPropagation).toHaveBeenCalledOnce()
+    expect(hoisted.executeSelectMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        dataSourceId: 1,
+        databaseName: 'demo',
+        sql: 'select 1',
+        offset: 0,
+      }),
+      expect.anything(),
+    )
+  })
+})
+
+describe('编辑器标签提示', () => {
+  it('展示连接、database 与 schema，能区分同名对象标签', async () => {
+    const w = await boot()
+    const label = w.get('.editor-tab-label')
+
+    expect(label.attributes('title')).toBe('SQL 查询 · MYSQL@mysql-main · demo · Schema public')
+  })
+})
+
 describe('folder 节点', () => {
   it('各目录只有「新建 X…」+「刷新」两项，标签按 folderKind 取中文名', async () => {
     const cases = [
@@ -1836,6 +1902,68 @@ describe('folder 节点', () => {
       expect(topLevelLabels(), label).toEqual([expectedFirst, '刷新'])
       disposeWorkbench(w)
     }
+  })
+
+  it('左键视图目录展示该 schema 的真实对象行，不被表清单覆盖', async () => {
+    const pgViewsFolder = {
+      id: 'folder-6-analytics-public-views', name: '视图', nodeKind: 'folder', folderKind: 'views',
+      connId: 6, dbType: 'POSTGRESQL', dbName: 'analytics', schemaName: 'public',
+    }
+    const w = await boot(pgViewsFolder)
+    const row = w.findAll('.tree-row').find(item => item.find('.tree-label').text() === '视图')
+    expect(row).toBeTruthy()
+
+    await row!.trigger('click')
+    await nextTick()
+
+    expect(activeTab.resultState).toMatchObject({
+      breadcrumb: '对象浏览 · public · 视图',
+      subtitle: '共 2 个视图',
+      rows: [
+        { name: 'v_orders', type: '视图' },
+        { name: 'v_daily_revenue', type: '视图' },
+      ],
+    })
+    expect(activeTab.resultState.rows).not.toEqual(expect.arrayContaining([
+      expect.objectContaining({ tableName: 'orders' }),
+    ]))
+    expect(hoisted.updateTabResultUiMock).toHaveBeenCalledWith(
+      activeTab.id,
+      { showDataTab: false, showTableListTab: true },
+    )
+  })
+
+  it('加载更多节点忽略右键菜单，但左键仍追加下一批表', async () => {
+    const loadMoreNode = {
+      id: 'loadmore-1-demo-1', name: '加载更多…', nodeKind: 'loadMore',
+      connId: 1, dbType: 'MYSQL', dbName: 'demo', isLeaf: true,
+    }
+    treeNodesMap['fold-tables-1-demo'] = {
+      loaded: true,
+      data: {
+        id: 'fold-tables-1-demo', name: '表', nodeKind: 'folder', folderKind: 'tables',
+        connId: 1, dbType: 'MYSQL', dbName: 'demo',
+        allTables: ['orders', 'invoices'], tableBatchSize: 1,
+      },
+      childNodes: [
+        { data: { id: 'table-1-demo-orders', name: 'orders', nodeKind: 'table' } },
+        { data: loadMoreNode },
+      ],
+    }
+    const w = await boot(loadMoreNode)
+    const row = w.findAll('.tree-row').find(item => item.find('.tree-label').text() === '加载更多…')
+    expect(row).toBeTruthy()
+
+    await row!.trigger('contextmenu', { clientX: 10, clientY: 10 })
+    await nextTick()
+    expect(document.body.querySelector('.wb-context-menu')).toBeNull()
+
+    await row!.trigger('click')
+    await nextTick()
+    expect(hoisted.updateKeyChildrenMock).toHaveBeenCalledWith(
+      'fold-tables-1-demo',
+      expect.arrayContaining([expect.objectContaining({ name: 'invoices', nodeKind: 'table' })]),
+    )
   })
 
   it('新建 表… → 开建表设计器 tab', async () => {
@@ -2255,20 +2383,34 @@ describe('table 节点 · 关系型（MySQL）', () => {
     expect(activeTab.resultState.breadcrumb).toBe('HR · EMP')
   })
 
-  it('高级导出… → 直接转工具中心，不查数据', async () => {
+  it('高级导出… → 先固定目标表上下文，再转工具中心且不查数据', async () => {
     const w = await boot(nodes.mysqlTable)
     await pick(w, 'orders', '高级导出…')
+    expect(hoisted.setBrowserContextMock).toHaveBeenCalledWith(expect.objectContaining({
+      connectionId: 1,
+      database: 'demo',
+      schemaName: undefined,
+      objectName: 'orders',
+      objectKind: 'table',
+      source: 'tree',
+    }))
     expect(hoisted.requestToolLaunchMock).toHaveBeenCalledWith('big-data-export')
     expect(hoisted.executeSqlMock).not.toHaveBeenCalled()
   })
 
-  it('结果被截断 → 自动转高级导出并警告，不生成半份文件', async () => {
+  it('结果被截断 → 保留原目标上下文后自动转高级导出，不生成半份文件', async () => {
     hoisted.executeSqlMock.mockResolvedValue({
       success: true, sqlType: 'QUERY', columns: ['id'], data: [{ id: 1 }],
       rowCount: 1, totalRows: 5000, truncated: true,
     })
     const w = await boot(nodes.mysqlTable)
     await pick(w, 'orders', '快速导出 CSV')
+    expect(hoisted.setBrowserContextMock).toHaveBeenCalledWith(expect.objectContaining({
+      connectionId: 1,
+      database: 'demo',
+      objectName: 'orders',
+      objectKind: 'table',
+    }))
     expect(hoisted.requestToolLaunchMock).toHaveBeenCalledWith('big-data-export')
     expect(hoisted.exportCsvMock).not.toHaveBeenCalled()
     expect(ElMessage.warning).toHaveBeenCalledWith(expect.stringContaining('已自动转到高级导出'))
@@ -2383,17 +2525,18 @@ describe('table 节点 · 关系型（MySQL）', () => {
     expect(dialogVisible(w, 'ErDiagram')).toBe(true)
   })
 
-  it('数据对比… → 打开对比弹窗', async () => {
+  it('数据对比… → 打开对比弹窗并传入右键表名', async () => {
     const w = await boot(nodes.mysqlTable)
     await pick(w, 'orders', '数据对比…')
     expect(dialogVisible(w, 'DataCompareDialog')).toBe(true)
+    expect(stubProp(w, 'DataCompareDialog', 'initialTableName')).toBe('orders')
   })
 
   it('删除表 → 二次确认后执行 DROP TABLE IF EXISTS', async () => {
     vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as any)
     const w = await boot(nodes.mysqlTable)
     await pick(w, 'orders', '删除表')
-    // DROP 走的是不带库名限定的 quoteIdentifier，靠 databaseName 参数指定库
+    // MySQL 表节点没有 schema，generator 保持原来的裸表名 SQL，由 databaseName 指定库
     expect(hoisted.executeSqlMock).toHaveBeenCalledWith({
       dataSourceId: 1, databaseName: 'demo', schemaName: undefined,
       sql: 'DROP TABLE IF EXISTS `orders`;',
@@ -2421,6 +2564,27 @@ describe('table 节点 · PostgreSQL（CATALOG_THEN_SCHEMA）', () => {
     })
   })
 
+  it('设计表 → 同名不同 schema 不复用，完整表身份一致时才复用', async () => {
+    openTabs.push({
+      id: 'designer-audit-orders', mode: 'designer', connectionId: 6,
+      database: 'analytics', schemaName: 'audit', title: '设计 orders',
+      designerInfo: { designerMode: 'alter', tableName: 'orders' },
+    })
+    const w = await boot(nodes.pgTable)
+
+    await pick(w, 'orders', '设计表')
+    const publicDesigner = createdTabs.at(-1)!
+    expect(publicDesigner).toMatchObject({
+      mode: 'designer', connectionId: 6, database: 'analytics', schemaName: 'public',
+      designerInfo: { designerMode: 'alter', tableName: 'orders' },
+    })
+
+    const createdCount = createdTabs.length
+    await pick(w, 'orders', '设计表')
+    expect(createdTabs).toHaveLength(createdCount)
+    expect(hoisted.switchTabMock).toHaveBeenCalledWith(publicDesigner.id)
+  })
+
   it('重命名 → renameObject 的 databaseName 是库名而不是 schema 名', async () => {
     vi.spyOn(ElMessageBox, 'prompt').mockResolvedValue({ value: 'orders_v2' } as any)
     const w = await boot(nodes.pgTable)
@@ -2429,6 +2593,34 @@ describe('table 节点 · PostgreSQL（CATALOG_THEN_SCHEMA）', () => {
       dataSourceId: 6, databaseName: 'analytics', schemaName: 'public',
       objectType: 'table', oldName: 'orders', newName: 'orders_v2',
     })
+  })
+
+  it('删除表 → 特殊标识符显式限定目标 schema，不命中 source/public 同名表', async () => {
+    vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as any)
+    const targetTable = {
+      ...nodes.pgTable,
+      id: 'tbl-6-analytics-target-special',
+      name: 'same "Table"',
+      tableKey: 'same "Table"',
+      schemaName: 'target "Schema"',
+    }
+    const w = await boot(targetTable)
+    await pick(w, 'same "Table"', '删除表')
+
+    const expectedSql = 'DROP TABLE IF EXISTS "target ""Schema"""."same ""Table""";'
+    expect(ElMessageBox.confirm).toHaveBeenCalledWith(
+      `确定要执行以下删除语句吗？此操作不可恢复。\n\n${expectedSql}`,
+      '删除表',
+      expect.any(Object),
+    )
+    expect(hoisted.executeSqlMock).toHaveBeenCalledWith({
+      dataSourceId: 6,
+      databaseName: 'analytics',
+      schemaName: 'target "Schema"',
+      sql: expectedSql,
+    })
+    expect(hoisted.executeSqlMock.mock.calls[0][0].sql).not.toContain('"source schema".')
+    expect(hoisted.executeSqlMock.mock.calls[0][0].sql).not.toContain('"public".')
   })
 })
 
@@ -2473,24 +2665,89 @@ describe('dbObject 节点 · CATALOG_THEN_SCHEMA（PostgreSQL）', () => {
     expect(editorText).not.toContain('"analytics"."v_orders"')
   })
 
-  it('视图 打开数据 → 跨连接时新建绑定节点上下文的 tab 执行，不发到活动 tab 的连接上', async () => {
+  it('视图 打开数据 → 跨连接时新建绑定完整对象身份的 tab 执行', async () => {
     const w = await boot(nodes.pgView)
     await pick(w, 'v_orders', '打开数据')
     await flushPromises()
     // 活动 tab 是 MySQL（connId 1 / demo）。若原地跑，这段 PG 方言 SQL 会被发到 MySQL 上。
-    // 现在先建一个绑 connId 6 / analytics / public 的 query tab，在该 tab 里执行。
+    // 新 tab 标题含 schema，避免 public/audit 下同名视图互相复用。
     expect(createdTabs.at(-1)).toMatchObject({
       mode: 'query', connectionId: 6, database: 'analytics', schemaName: 'public',
-      title: 'v_orders', sql: 'SELECT *\nFROM "public"."v_orders";',
+      title: 'public.v_orders', sql: 'SELECT *\nFROM "public"."v_orders";',
     })
     expect(hoisted.executeSelectMock).toHaveBeenCalledWith(
       expect.objectContaining({
         dataSourceId: 6,
         databaseName: 'analytics',
+        schemaName: 'public',
         sql: expect.stringContaining('FROM "public"."v_orders"'),
       }),
       expect.anything(),
     )
+  })
+
+  it('视图 打开数据 → 同连接同库也复用绑定 schema 的专用 tab，不污染当前 SQL tab', async () => {
+    const existingViewTab = {
+      id: 'view-query-public', modelUri: 'inmemory://view-query-public', mode: 'query',
+      connectionId: 6, database: 'analytics', schemaName: 'public',
+      title: 'public.v_orders', sql: 'SELECT old_sql', savedSql: 'SELECT old_sql',
+    }
+    Object.assign(activeTab, {
+      connectionId: 6, database: 'analytics', schemaName: 'public',
+      title: '用户查询', sql: 'SELECT keep_me', savedSql: 'SELECT keep_me',
+    })
+    openTabs.push(existingViewTab)
+    const w = await boot(nodes.pgView)
+    const before = createdTabs.length
+
+    await pick(w, 'v_orders', '打开数据')
+    await flushPromises()
+
+    expect(createdTabs).toHaveLength(before)
+    expect(hoisted.switchTabMock).toHaveBeenCalledWith('view-query-public')
+    expect(activeTab).toMatchObject({
+      id: 'view-query-public', connectionId: 6, database: 'analytics', schemaName: 'public',
+      title: 'public.v_orders', sql: 'SELECT *\nFROM "public"."v_orders";',
+    })
+    expect(hoisted.executeSelectMock).toHaveBeenCalledWith(
+      expect.objectContaining({ dataSourceId: 6, databaseName: 'analytics', schemaName: 'public' }),
+      expect.anything(),
+    )
+  })
+
+  it('视图 高级导出 → 把 database/schema/view 身份写入工具启动上下文', async () => {
+    const w = await boot(nodes.pgView)
+    await pick(w, 'v_orders', '高级导出…')
+
+    expect(hoisted.setBrowserContextMock).toHaveBeenCalledWith(expect.objectContaining({
+      connectionId: 6,
+      database: 'analytics',
+      schemaName: 'public',
+      objectName: 'v_orders',
+      objectKind: 'view',
+      source: 'tree',
+    }))
+    expect(hoisted.requestToolLaunchMock).toHaveBeenCalledWith('big-data-export')
+  })
+
+  it('视图 查看 DDL → 同名不同 schema 不复用，完整身份一致时才复用', async () => {
+    openTabs.push({
+      id: 'ddl-audit-view', mode: 'ddl', connectionId: 6, database: 'analytics', schemaName: 'audit',
+      title: '视图 v_orders', objectInfo: { objectKind: 'view', objectName: 'v_orders' },
+    })
+    const w = await boot(nodes.pgView)
+
+    await pick(w, 'v_orders', '查看 DDL')
+    const publicDdlTab = createdTabs.at(-1)!
+    expect(publicDdlTab).toMatchObject({
+      mode: 'ddl', connectionId: 6, database: 'analytics', schemaName: 'public',
+      objectInfo: { objectKind: 'view', objectName: 'v_orders' },
+    })
+
+    const createdCount = createdTabs.length
+    await pick(w, 'v_orders', '查看 DDL')
+    expect(createdTabs).toHaveLength(createdCount)
+    expect(hoisted.switchTabMock).toHaveBeenCalledWith(publicDdlTab.id)
   })
 
   it('视图 查看 DDL → ddl tab 的 database/schemaName 两槽分别落位', async () => {

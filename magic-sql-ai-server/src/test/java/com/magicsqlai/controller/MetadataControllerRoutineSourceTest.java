@@ -53,6 +53,7 @@ class MetadataControllerRoutineSourceTest {
     @MockBean private ToolUsageRecordService toolUsageRecordService;
     @MockBean private CacheManager cacheManager;
     @MockBean private DynamicDataSource dynamicDataSource;
+    @MockBean private com.magicsqlai.service.CassandraSystemSchemaMetadataRouteService cassandraMetadataRouteService;
 
     @Test
     void getRoutineSourceReturnsEditableStateAndReason() throws Exception {

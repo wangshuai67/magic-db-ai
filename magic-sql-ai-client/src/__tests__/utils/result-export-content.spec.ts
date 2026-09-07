@@ -74,6 +74,21 @@ describe('buildCsv（真实 builder）', () => {
     )
     expect(api.buildCsv()).toBe('﻿编号,amount,status,note\n1,1,已支付,中文备注🚀')
   })
+
+  it('危险公式前缀文本加单引号中和，普通负数保持数值格式', () => {
+    const api = setup(
+      { columns, tableName: 'orders' },
+      [
+        { id: 1, amount: -9.5, status: '=1+1', note: '@SUM(A1:A2)' },
+        { id: 2, amount: 3, status: '+cmd', note: '-cmd' },
+      ]
+    )
+    expect(api.buildCsv()).toBe(
+      "﻿编号,amount,status,note\n" +
+      "1,-9.5,'=1+1,'@SUM(A1:A2)\n" +
+      "2,3,'+cmd,'-cmd"
+    )
+  })
 })
 
 describe('buildJson（真实 builder）', () => {
@@ -161,6 +176,20 @@ describe('buildInsertSql（真实 builder）', () => {
     expect(api.buildInsertSql()).toBe(
       'INSERT INTO `users` (`id`, `active`) VALUES (1, TRUE);\n' +
       'INSERT INTO `users` (`id`, `active`) VALUES (2, FALSE);'
+    )
+  })
+
+  it('PostgreSQL 导出布尔值使用 TRUE/FALSE', () => {
+    const api = setup(
+      {
+        columns: [{ prop: 'active', label: 'active' }],
+        tableName: 'users', dbType: 'POSTGRESQL',
+      },
+      [{ active: true }, { active: false }]
+    )
+    expect(api.buildInsertSql()).toBe(
+      'INSERT INTO "users" ("active") VALUES (TRUE);\n' +
+      'INSERT INTO "users" ("active") VALUES (FALSE);'
     )
   })
 

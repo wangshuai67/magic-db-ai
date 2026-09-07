@@ -59,7 +59,7 @@ describe('DataCompareDialog i18n UI 独立分片', () => {
 
   it('组件引用的全部词条均存在，中文 fallback 与 zh 词条逐字一致', () => {
     const keys = referencedKeys(componentSource)
-    expect(keys).toHaveLength(88)
+    expect(keys).toHaveLength(90)
     expect(Object.keys(zh).sort()).toEqual(keys)
     expect(keys.filter(key => !en[key])).toEqual([])
 

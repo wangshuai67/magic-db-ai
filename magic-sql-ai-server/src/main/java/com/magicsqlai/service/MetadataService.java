@@ -29,6 +29,11 @@ public interface MetadataService {
     String getDatabaseVersion(Long dataSourceId) throws SQLException;
 
     /**
+     * 获取 JDBC 驱动报告的数据库产品名与原始产品版本，用于运行时产品识别。
+     */
+    Map<String, String> getDatabaseProduct(Long dataSourceId) throws SQLException;
+
+    /**
      * 获取 Schema 列表（仅对 CATALOG_THEN_SCHEMA 类型数据库有效）
      */
     List<String> getSchemas(Long dataSourceId, String databaseName) throws SQLException;

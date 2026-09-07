@@ -7,6 +7,8 @@ export default {
     targetDatabase: 'Target Database',
     selectDataSource: 'Select data source',
     selectDatabase: 'Select database',
+    selectSourceSchema: 'Select source schema',
+    selectTargetSchema: 'Select target schema',
     statsAdded: 'Added {count} tables',
     statsRemoved: 'Removed {count} tables',
     statsModified: 'Modified {count} tables',

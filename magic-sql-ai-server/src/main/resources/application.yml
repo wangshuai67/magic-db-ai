@@ -37,7 +37,7 @@ spring:
     init:
       # never: 不自动执行 schema.sql/data.sql。
       # 元数据库 schema 由 CoreMetadataSchemaInitializer 在启动时幂等重放 schema.sql 修复
-      # （CREATE ... IF NOT EXISTS，保留用户数据），无需手动切换此开关。
+      # （兼容的 CREATE/ALTER，保留用户数据），无需手动切换此开关。
       mode: never
       encoding: UTF-8
       schema-locations: classpath:schema.sql
@@ -142,6 +142,9 @@ data:
     big-max-rows: ${DATA_EXPORT_BIG_MAX_ROWS:5000000}
     output-dir: ${MAGIC_SQL_AI_EXPORT_DIR:${DATA_EXPORT_OUTPUT_DIR:./data/exports}}
     retention-days: ${DATA_EXPORT_RETENTION_DAYS:7}
+  generator:
+    task-retention-hours: ${DATA_GENERATOR_TASK_RETENTION_HOURS:24}
+    max-tasks: ${DATA_GENERATOR_MAX_TASKS:1000}
 
 # Druid connection pool config (for user data sources)
 datasource:

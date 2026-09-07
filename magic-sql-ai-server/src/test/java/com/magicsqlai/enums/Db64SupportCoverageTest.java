@@ -26,8 +26,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class Db64SupportCoverageTest {
 
-    /** H2 is the only application-classpath type intentionally excluded from Driver Center. */
-    private static final Set<DbTypeEnum> DRIVER_REGISTRY_EXEMPT = EnumSet.of(DbTypeEnum.H2);
+    /** H2 is application-classpath only; MONGODB is a hidden compatibility alias. */
+    private static final Set<DbTypeEnum> DRIVER_REGISTRY_EXEMPT = EnumSet.of(
+            DbTypeEnum.H2, DbTypeEnum.MONGODB);
 
     /**
      * The registry is a curation layer, not a full catalog: it only carries drivers the app
@@ -51,7 +52,7 @@ class Db64SupportCoverageTest {
             DbTypeEnum.NEO4J, DbTypeEnum.ORIENTDB,
             DbTypeEnum.CASSANDRA, DbTypeEnum.DATABEND, DbTypeEnum.DATABRICKS, DbTypeEnum.YASHANDB,
             DbTypeEnum.IRIS, DbTypeEnum.ACCESS, DbTypeEnum.ATHENA,
-            DbTypeEnum.DUCKDB, DbTypeEnum.MONGODB, DbTypeEnum.DB2, DbTypeEnum.INFORMIX,
+            DbTypeEnum.DUCKDB, DbTypeEnum.DB2, DbTypeEnum.INFORMIX,
             DbTypeEnum.PRESTO, DbTypeEnum.APACHE_KYLIN, DbTypeEnum.REDSHIFT, DbTypeEnum.DM,
             DbTypeEnum.KINGBASE, DbTypeEnum.KINGBASE_ES, DbTypeEnum.GBASE8S, DbTypeEnum.XUGUDB,
             DbTypeEnum.BIGQUERY, DbTypeEnum.ELASTICSEARCH, DbTypeEnum.GBASE8A,
@@ -65,12 +66,12 @@ class Db64SupportCoverageTest {
             manifestTypes.add(capability.databaseType());
         }
 
-        Set<String> enumTypes = new TreeSet<>();
-        for (DbTypeEnum dbType : DbTypeEnum.values()) {
-            enumTypes.add(dbType.name());
+        Set<String> supportedTypes = new TreeSet<>();
+        for (DbTypeEnum dbType : DbTypeEnum.getSupportedTypes()) {
+            supportedTypes.add(dbType.name());
         }
 
-        assertEquals(enumTypes, manifestTypes);
+        assertEquals(supportedTypes, manifestTypes);
     }
 
     @Test

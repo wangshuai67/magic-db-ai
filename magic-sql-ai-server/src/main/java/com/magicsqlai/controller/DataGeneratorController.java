@@ -91,4 +91,11 @@ public class DataGeneratorController {
         log.info("[data-generator] cancelTask taskId={}", taskId);
         return Result.success(dataGeneratorService.cancelTask(taskId));
     }
+
+    @DeleteMapping("/tasks/{taskId}")
+    public Result<Void> deleteTask(@PathVariable String taskId) {
+        log.info("[data-generator] deleteTask taskId={}", taskId);
+        dataGeneratorService.deleteTask(taskId);
+        return Result.success();
+    }
 }

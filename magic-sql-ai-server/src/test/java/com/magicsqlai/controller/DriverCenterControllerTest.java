@@ -559,16 +559,16 @@ class DriverCenterControllerTest {
         mockMvc.perform(get("/api/drivers"))
                 .andExpect(status().isOk());
 
-        DriverDescriptor mongodb = descriptorMapper.selectOne(new LambdaQueryWrapper<DriverDescriptor>()
-                .eq(DriverDescriptor::getDriverKey, "mongodb")
+        DriverDescriptor redshift = descriptorMapper.selectOne(new LambdaQueryWrapper<DriverDescriptor>()
+                .eq(DriverDescriptor::getDriverKey, "redshift")
                 .last("LIMIT 1"));
-        assertNotNull(mongodb);
+        assertNotNull(redshift);
         libraryMapper.delete(new LambdaQueryWrapper<DriverLibrary>()
-                .eq(DriverLibrary::getDriverId, mongodb.getId()));
+                .eq(DriverLibrary::getDriverId, redshift.getId()));
 
         DriverLibrary staleLibrary = new DriverLibrary();
-        staleLibrary.setDriverId(mongodb.getId());
-        staleLibrary.setName("MongoDriver");
+        staleLibrary.setDriverId(redshift.getId());
+        staleLibrary.setName("RedshiftDriver");
         staleLibrary.setType("jar");
         staleLibrary.setVersion("");
         staleLibrary.setSize("");
@@ -579,30 +579,32 @@ class DriverCenterControllerTest {
         staleLibrary.setSortOrder(0);
         libraryMapper.insert(staleLibrary);
 
-        mockMvc.perform(get("/api/drivers/mongodb"))
+        mockMvc.perform(get("/api/drivers/redshift"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.libraries[0].type").value("maven"))
-                .andExpect(jsonPath("$.data.libraries[0].mavenCoords").value("org.mongodb:mongodb-jdbc:2.1.4"))
+                .andExpect(jsonPath("$.data.libraries[0].mavenCoords")
+                        .value("com.amazon.redshift:redshift-jdbc42:2.2.7"))
                 .andExpect(jsonPath("$.data.libraries[0].status").value("missing"));
 
         DriverLibrary syncedLibrary = libraryMapper.selectOne(new LambdaQueryWrapper<DriverLibrary>()
-                .eq(DriverLibrary::getDriverId, mongodb.getId())
+                .eq(DriverLibrary::getDriverId, redshift.getId())
                 .last("LIMIT 1"));
         assertNotNull(syncedLibrary);
         assertEquals("maven", syncedLibrary.getType());
-        assertEquals("org.mongodb:mongodb-jdbc:2.1.4", syncedLibrary.getMavenCoords());
+        assertEquals("com.amazon.redshift:redshift-jdbc42:2.2.7", syncedLibrary.getMavenCoords());
 
         syncedLibrary.setType("jar");
         syncedLibrary.setStatus("installed");
-        syncedLibrary.setPath("drivers/mongodb/mongo-driver.jar");
+        syncedLibrary.setPath("drivers/redshift/redshift-driver.jar");
         syncedLibrary.setMavenCoords("");
         libraryMapper.updateById(syncedLibrary);
 
-        mockMvc.perform(get("/api/drivers/mongodb"))
+        mockMvc.perform(get("/api/drivers/redshift"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.libraries[0].type").value("jar"))
                 .andExpect(jsonPath("$.data.libraries[0].status").value("installed"))
-                .andExpect(jsonPath("$.data.libraries[0].path").value("drivers/mongodb/mongo-driver.jar"))
+                .andExpect(jsonPath("$.data.libraries[0].path")
+                        .value("drivers/redshift/redshift-driver.jar"))
                 .andExpect(jsonPath("$.data.libraries[0].mavenCoords").value(""));
     }
 }

@@ -10,8 +10,10 @@ public class DataTransferProfileVO {
     private String name;
     private Long sourceDatasourceId;
     private String sourceDatabase;
+    private String sourceSchemaName;
     private Long targetDatasourceId;
     private String targetDatabase;
+    private String targetSchemaName;
     private String tables;
     private Boolean transferStructure;
     private Boolean transferData;

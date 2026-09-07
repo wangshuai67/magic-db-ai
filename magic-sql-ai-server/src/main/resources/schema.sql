@@ -2,7 +2,7 @@
 CREATE TABLE IF NOT EXISTS data_source (
     id BIGINT AUTO_INCREMENT PRIMARY KEY,
     name VARCHAR(100) NOT NULL COMMENT '连接名称',
-    db_type VARCHAR(20) NOT NULL COMMENT '数据库类型: MYSQL/POSTGRESQL/ORACLE/SQLSERVER/SQLITE',
+    db_type VARCHAR(64) NOT NULL COMMENT '数据库类型 displayName',
     host VARCHAR(200) COMMENT '主机地址',
     port INT COMMENT '端口',
     database_name VARCHAR(100) COMMENT '数据库名',
@@ -27,7 +27,8 @@ CREATE TABLE IF NOT EXISTS data_source (
     update_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
--- 兼容旧库：逐步补充新增列
+-- 兼容旧库：扩容类型 displayName 并逐步补充新增列
+ALTER TABLE data_source ALTER COLUMN db_type VARCHAR(64);
 ALTER TABLE data_source ADD COLUMN IF NOT EXISTS environment VARCHAR(20);
 ALTER TABLE data_source ADD COLUMN IF NOT EXISTS ssh_enabled TINYINT DEFAULT 0;
 ALTER TABLE data_source ADD COLUMN IF NOT EXISTS ssh_host VARCHAR(200);
@@ -134,8 +135,10 @@ CREATE TABLE IF NOT EXISTS data_sync_profile (
     name VARCHAR(100) NOT NULL COMMENT '配置名称',
     source_datasource_id BIGINT NOT NULL,
     source_database VARCHAR(100),
+    source_schema_name VARCHAR(100),
     target_datasource_id BIGINT NOT NULL,
     target_database VARCHAR(100),
+    target_schema_name VARCHAR(100),
     table_names TEXT COMMENT '表名列表(JSON)',
     options TEXT COMMENT '扩展选项(JSON)',
     deleted TINYINT DEFAULT 0,
@@ -143,14 +146,19 @@ CREATE TABLE IF NOT EXISTS data_sync_profile (
     update_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
+ALTER TABLE data_sync_profile ADD COLUMN IF NOT EXISTS source_schema_name VARCHAR(100);
+ALTER TABLE data_sync_profile ADD COLUMN IF NOT EXISTS target_schema_name VARCHAR(100);
+
 -- 数据传输配置
 CREATE TABLE IF NOT EXISTS data_transfer_profile (
     id BIGINT AUTO_INCREMENT PRIMARY KEY,
     name VARCHAR(100) NOT NULL COMMENT '配置名称',
     source_datasource_id BIGINT NOT NULL,
     source_database VARCHAR(100),
+    source_schema_name VARCHAR(100),
     target_datasource_id BIGINT NOT NULL,
     target_database VARCHAR(100),
+    target_schema_name VARCHAR(100),
     tables TEXT COMMENT '表映射配置(JSON)',
     transfer_structure TINYINT DEFAULT 1,
     transfer_data TINYINT DEFAULT 1,
@@ -159,6 +167,8 @@ CREATE TABLE IF NOT EXISTS data_transfer_profile (
     create_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     update_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
+ALTER TABLE data_transfer_profile ADD COLUMN IF NOT EXISTS source_schema_name VARCHAR(100);
+ALTER TABLE data_transfer_profile ADD COLUMN IF NOT EXISTS target_schema_name VARCHAR(100);
 
 -- SQL代码片段
 CREATE TABLE IF NOT EXISTS sql_snippet (

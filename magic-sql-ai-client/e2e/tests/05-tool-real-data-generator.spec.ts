@@ -7,6 +7,9 @@ import {
   prepareToolDataSource,
 } from '../helpers/tools-helpers'
 
+test.skip(!/^(1|true|yes|on)$/i.test(process.env.ENABLE_REAL_DB_TESTS?.trim() || ''), '真实 DB 测试需显式开启')
+test.use({ trace: 'off', screenshot: 'off', video: 'off' })
+
 async function findTreeNode(page: Page, label: string | RegExp): Promise<Locator> {
   const labelElement = page
     .locator('.left-panel .tree-label, .left-panel .el-tree-node__label')
@@ -213,7 +216,7 @@ function buildGeneratorTableDdl(dbType: string) {
 test.describe('真实 DB - 数据生成器加固', () => {
   test('对象树进入、预览零副作用、任务统计、失败统计和刷新恢复均与数据库一致', async ({ page, request }) => {
     test.setTimeout(180_000)
-    const { dsId, name, db } = await prepareToolDataSource(request, 'data-generator-hardening')
+    const { dsId, name, db } = await prepareToolDataSource(request, 'data-generator-hardening', 'Percona Server for MySQL', 'magic_test')
     let tableName = ''
 
     try {

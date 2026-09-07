@@ -73,6 +73,36 @@ describe('current SQL statement target', () => {
     expect(target?.sql).toBe(sql.slice(target!.range.start, target!.range.end))
   })
 
+  it('keeps a PostgreSQL dollar-quoted function body as one current statement', () => {
+    const sql = [
+      'CREATE FUNCTION public.add_one(value integer)',
+      'RETURNS integer',
+      'LANGUAGE plpgsql',
+      'AS $$',
+      'BEGIN',
+      '  RETURN value + 1;',
+      'END;',
+      '$$;',
+      'SELECT 2;',
+    ].join('\n')
+    const target = resolveCurrentSqlStatement(cache(sql, 'POSTGRESQL'), sql.indexOf('END;'))
+
+    expect(target?.sql).toBe([
+      'CREATE FUNCTION public.add_one(value integer)',
+      'RETURNS integer',
+      'LANGUAGE plpgsql',
+      'AS $$',
+      'BEGIN',
+      '  RETURN value + 1;',
+      'END;',
+      '$$',
+    ].join('\n'))
+    expect(target?.terminatorRange).toEqual({
+      start: sql.indexOf('$$;') + 2,
+      end: sql.indexOf('$$;') + 3,
+    })
+  })
+
   it('returns null while the cursor is on a DELIMITER directive gap', () => {
     const sql = 'DELIMITER //\nSELECT 1 //\nDELIMITER ;\nSELECT 2;'
     const target = resolveCurrentSqlStatement(cache(sql, 'MYSQL'), sql.indexOf('DELIMITER ;') + 2)

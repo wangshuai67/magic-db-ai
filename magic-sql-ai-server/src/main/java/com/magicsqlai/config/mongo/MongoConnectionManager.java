@@ -81,16 +81,7 @@ public class MongoConnectionManager {
         String username = config.getUsername();
         String password = config.getPassword();
 
-        // 解析扩展属性
-        String authDatabase = "admin";
-        try {
-            if (config.getProperties() != null && !config.getProperties().isBlank()) {
-                JsonNode props = objectMapper.readTree(config.getProperties());
-                if (props.has("authDatabase")) {
-                    authDatabase = props.get("authDatabase").asText("admin");
-                }
-            }
-        } catch (Exception ignored) {}
+        String authDatabase = resolveAuthDatabase(config);
 
         StringBuilder uri = new StringBuilder("mongodb://");
         if (username != null && !username.isBlank() && password != null && !password.isBlank()) {
@@ -118,6 +109,23 @@ public class MongoConnectionManager {
                 .build();
 
         return MongoClients.create(settings);
+    }
+
+    String resolveAuthDatabase(DataSource config) {
+        try {
+            if (config.getProperties() != null && !config.getProperties().isBlank()) {
+                JsonNode props = objectMapper.readTree(config.getProperties());
+                if (props.has("authDatabase")) {
+                    return props.get("authDatabase").asText("admin");
+                }
+                if (props.has("authenticationDatabase")) {
+                    return props.get("authenticationDatabase").asText("admin");
+                }
+            }
+        } catch (Exception ignored) {
+            // Preserve the historical fail-safe default for malformed optional properties.
+        }
+        return "admin";
     }
 
     private String buildKey(DataSource config) {

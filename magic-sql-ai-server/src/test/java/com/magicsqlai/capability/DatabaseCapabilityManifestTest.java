@@ -23,8 +23,9 @@ class DatabaseCapabilityManifestTest {
                 .map(capability -> DbTypeEnum.valueOf(capability.databaseType()))
                 .collect(Collectors.toSet());
 
-        assertEquals(DbTypeEnum.values().length, capabilities.size());
-        assertEquals(EnumSet.allOf(DbTypeEnum.class), manifestTypes);
+        Set<DbTypeEnum> supportedTypes = EnumSet.copyOf(DbTypeEnum.getSupportedTypes());
+        assertEquals(supportedTypes.size(), capabilities.size());
+        assertEquals(supportedTypes, manifestTypes);
 
         for (DatabaseCapabilityDto capability : capabilities) {
             assertTrue(capability.knownType(), capability.databaseType());
@@ -81,8 +82,8 @@ class DatabaseCapabilityManifestTest {
     }
 
     @Test
-    void keepsRedisAndMongoProfilesExplicitlyFailClosedForSqlOperations() {
-        for (DbTypeEnum dbType : List.of(DbTypeEnum.REDIS, DbTypeEnum.MONGODB_NATIVE)) {
+    void keepsRedisAndMongoProfilesExplicitlyConservative() {
+        for (DbTypeEnum dbType : List.of(DbTypeEnum.REDIS, DbTypeEnum.MONGODB, DbTypeEnum.MONGODB_NATIVE)) {
             DatabaseCapabilityDto capability = DatabaseCapabilityManifest.forType(dbType);
             assertTrue(capability.knownType());
             assertEquals(DatabaseCapabilityDialectFamily.NOSQL, capability.dialectFamily());
@@ -91,12 +92,9 @@ class DatabaseCapabilityManifestTest {
             assertTrue(capability.features().values().stream().allMatch(value -> value.reason().contains(capability.displayName())));
         }
 
-        DatabaseCapabilityDto mongodbJdbc = DatabaseCapabilityManifest.forType(DbTypeEnum.MONGODB);
-        assertEquals(DatabaseCapabilityDialectFamily.GENERIC, mongodbJdbc.dialectFamily());
-        assertFalse(mongodbJdbc.features().tableDataEdit().supported());
-        assertFalse(mongodbJdbc.features().ddl().supported());
-        assertFalse(mongodbJdbc.features().explain().supported());
-        assertTrue(mongodbJdbc.features().exportData().supported());
+        for (String alias : List.of("MONGODB", "MongoDB", "MongoDB Native", "MONGODB_NATIVE", "MongoDBNative")) {
+            assertEquals("MONGODB_NATIVE", DatabaseCapabilityManifest.resolve(alias).databaseType(), alias);
+        }
     }
 
     @Test
@@ -152,8 +150,7 @@ class DatabaseCapabilityManifestTest {
         List<Boolean> readOnlyFeatures = List.of(false, false, true, false, false, true, false, false, false, true);
         for (DbTypeEnum dbType : List.of(
                 DbTypeEnum.SELECTDB, DbTypeEnum.KWDB, DbTypeEnum.IOTDB, DbTypeEnum.QUESTDB,
-                DbTypeEnum.MANTICORE, DbTypeEnum.TRINO, DbTypeEnum.SPARK,
-                DbTypeEnum.NEO4J, DbTypeEnum.ORIENTDB
+                DbTypeEnum.MANTICORE, DbTypeEnum.TRINO, DbTypeEnum.NEO4J, DbTypeEnum.ORIENTDB
         )) {
             DatabaseCapabilityDto capability = DatabaseCapabilityManifest.forType(dbType);
             assertEquals(
@@ -168,6 +165,24 @@ class DatabaseCapabilityManifestTest {
                     dbType.name()
             );
         }
+    }
+
+    @Test
+    void exposesVerifiedFixtureMutationCapabilities() {
+        DatabaseCapabilityDto percona = DatabaseCapabilityManifest.forType(DbTypeEnum.PERCONA);
+        assertTrue(percona.features().tableDataEdit().supported());
+        assertTrue(percona.features().ddl().supported());
+
+        DatabaseCapabilityDto scylla = DatabaseCapabilityManifest.forType(DbTypeEnum.SCYLLADB);
+        assertTrue(scylla.features().tableDataEdit().supported());
+        assertTrue(scylla.features().ddl().supported());
+        assertFalse(scylla.features().transactions().supported());
+        assertFalse(scylla.features().crossDatabase().supported());
+
+        DatabaseCapabilityDto spark = DatabaseCapabilityManifest.forType(DbTypeEnum.SPARK);
+        assertFalse(spark.features().tableDataEdit().supported());
+        assertTrue(spark.features().ddl().supported());
+        assertFalse(spark.features().transactions().supported());
     }
 
     @Test

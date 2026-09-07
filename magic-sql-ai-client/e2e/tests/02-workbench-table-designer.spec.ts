@@ -1,5 +1,5 @@
 import { test, expect, type APIRequestContext, type Page, type Locator } from '../fixtures/authenticated.fixture'
-import { getRelationalDatabases, getDatabaseByType, getActiveDatabases, type DatabaseConfig } from '../config/databases'
+import { getRelationalDatabases, getDatabaseByType, type DatabaseConfig } from '../config/databases'
 import { getDesignerDialect } from '../config/designer-dialects'
 import { selectDataSource } from '../helpers/ui-helpers'
 import {
@@ -24,10 +24,36 @@ import {
 } from '../helpers/designer-helpers'
 
 const TEST_TAG = `[E2E-WB-DESIGNER-${Date.now()}]`
+const MYSQL_TEST_DATABASE = 'testdata'
+const MYSQL_RUN_ID = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`
+const MYSQL_OBJECT_PREFIX = `mdb_e2e_${MYSQL_RUN_ID}_`
+const MYSQL_OWNED_TABLE = /^mdb_e2e_[a-z0-9]+_[a-z0-9_]+$/
+
+type CleanupStep = { label: string; run: () => Promise<unknown> }
+
+function mysqlFixtureTableName(suffix: string): string {
+  const tableName = `${MYSQL_OBJECT_PREFIX}${suffix}`
+  if (!MYSQL_OWNED_TABLE.test(tableName) || tableName.length > 64) {
+    throw new Error(`Invalid MySQL fixture table name: ${tableName}`)
+  }
+  return tableName
+}
+
+function assertMySqlFixtureScope(databaseName: string, tableName: string): void {
+  if (databaseName !== MYSQL_TEST_DATABASE) {
+    throw new Error(`Refusing MySQL fixture write outside ${MYSQL_TEST_DATABASE}: ${databaseName}`)
+  }
+  if (!tableName.startsWith(MYSQL_OBJECT_PREFIX) || !MYSQL_OWNED_TABLE.test(tableName)) {
+    throw new Error(`Refusing MySQL fixture write outside this run: ${tableName}`)
+  }
+}
 
 async function prepareDataSource(request: APIRequestContext) {
-  const db = getDatabaseByType('MySQL') || getActiveDatabases().find(d => d.dbType !== 'Redis' && d.dbType !== 'MongoDB Native')
-  if (!db) throw new Error('No relational database config is available for table designer E2E')
+  const db = getDatabaseByType('MySQL')
+  if (!db) throw new Error('No MySQL database config is available for table designer E2E')
+  if (db.databaseName !== MYSQL_TEST_DATABASE) {
+    throw new Error(`MySQL table designer E2E requires ${MYSQL_TEST_DATABASE}, received ${db.databaseName}`)
+  }
 
   const name = `${TEST_TAG}-${db.dbType}`
   const dsId = await apiCreateDataSource(request, {
@@ -236,7 +262,7 @@ async function openTableContextMenu(page: Page, connName: string, dbName: string
 }
 
 async function createFixtureTable(request: APIRequestContext, dsId: number, databaseName: string, tableName: string) {
-  await forceDropTable(request, dsId, databaseName, tableName)
+  assertMySqlFixtureScope(databaseName, tableName)
   const createResult = await apiExecuteSql(request, {
     dataSourceId: dsId,
     databaseName,
@@ -272,12 +298,22 @@ async function resolvePersistedTableName(
   return actualTableName!
 }
 
-async function expectTableMissing(request: APIRequestContext, dsId: number, databaseName: string, tableName: string) {
+async function expectMySqlTableState(
+  request: APIRequestContext,
+  dsId: number,
+  databaseName: string,
+  tableName: string,
+  present: boolean,
+) {
+  assertMySqlFixtureScope(databaseName, tableName)
   await apiEvictMetadataCache(request, dsId)
   await expect.poll(async () => {
-    const tables = await apiGetTables(request, dsId, databaseName)
-    return tables.map(String)
-  }, { timeout: 15000, message: `Waiting for metadata to remove table ${tableName}` }).not.toContain(tableName)
+    const tables = (await apiGetTables(request, dsId, databaseName)).map(String)
+    return tables.some(name => name.toLowerCase() === tableName.toLowerCase())
+  }, {
+    timeout: 15000,
+    message: `Waiting for metadata to ${present ? 'contain' : 'remove'} table ${tableName}`,
+  }).toBe(present)
 
   const escapeLiteral = (value: string) => value.replace(/'/g, "''")
   const catalogResult = await apiExecuteSql(request, {
@@ -288,7 +324,15 @@ async function expectTableMissing(request: APIRequestContext, dsId: number, data
   expect(catalogResult.success, catalogResult.message || `Failed to verify catalog state for ${tableName}`).toBe(true)
   const firstRow = catalogResult.data?.[0] || {}
   const catalogCount = Number(Object.values(firstRow)[0])
-  expect(catalogCount, `MySQL catalog still contains ${databaseName}.${tableName}`).toBe(0)
+  expect(catalogCount, `Unexpected MySQL catalog state for ${databaseName}.${tableName}`).toBe(present ? 1 : 0)
+}
+
+async function expectTableMissing(request: APIRequestContext, dsId: number, databaseName: string, tableName: string) {
+  await expectMySqlTableState(request, dsId, databaseName, tableName, false)
+}
+
+async function expectTablePresent(request: APIRequestContext, dsId: number, databaseName: string, tableName: string) {
+  await expectMySqlTableState(request, dsId, databaseName, tableName, true)
 }
 
 async function runCleanup(steps: Array<{ label: string; run: () => Promise<unknown> }>) {
@@ -306,7 +350,23 @@ async function runCleanup(steps: Array<{ label: string; run: () => Promise<unkno
   }
 }
 
+async function runMySqlCleanupLifo(steps: CleanupStep[]) {
+  const failures: string[] = []
+  for (const step of [...steps].reverse()) {
+    try {
+      await step.run()
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error)
+      failures.push(`${step.label}: ${detail}`)
+    }
+  }
+  if (failures.length > 0) {
+    throw new Error(`MySQL cleanup failed:\n${failures.join('\n')}`)
+  }
+}
+
 async function forceDropTable(request: APIRequestContext, dsId: number, databaseName: string, tableName: string) {
+  assertMySqlFixtureScope(databaseName, tableName)
   const original = await apiGetSqlSafety(request)
   try {
     await apiUpdateSqlSafety(request, { guardEnabled: false, readOnlyDefault: original.readOnlyDefault })
@@ -346,14 +406,17 @@ async function prepareDataSourceForDb(request: APIRequestContext, db: DatabaseCo
   return { dsId, name }
 }
 
-test.describe.serial('工作台表设计器与表右键高频链路', () => {
+test.describe.serial('MySQL 工作台表设计器与表右键高频链路', () => {
   test('右键表文件夹打开设计器，校验按钮状态，并创建新表', async ({ page, request }) => {
     const { dsId, name, db } = await prepareDataSource(request)
-    const tableName = `e2e_designer_${Date.now()}`
+    const tableName = mysqlFixtureTableName('designer')
+    const cleanupSteps: CleanupStep[] = [
+      { label: 'delete MySQL fixture data source', run: () => apiDeleteDataSource(request, dsId) },
+      { label: 'verify MySQL fixture table is absent', run: () => expectTableMissing(request, dsId, db.databaseName, tableName) },
+      { label: 'drop MySQL fixture table', run: () => forceDropTable(request, dsId, db.databaseName, tableName) },
+    ]
 
     try {
-      await forceDropTable(request, dsId, db.databaseName, tableName)
-
       await openWorkbenchWithDs(page, dsId, name, db.databaseName)
 
       const menu = await openTablesFolderContextMenu(page, name, db.databaseName)
@@ -392,26 +455,34 @@ test.describe.serial('工作台表设计器与表右键高频链路', () => {
       expect(body.success ?? body.data?.success).toBe(true)
 
       await expect(page.locator('.el-message--success').filter({ hasText: 'CREATE 执行成功' }).first()).toBeVisible({ timeout: 15000 })
-      const tables = await apiGetTables(request, dsId, db.databaseName)
-      expect(tables.map(String)).toContain(tableName)
+      await expectTablePresent(request, dsId, db.databaseName, tableName)
     } finally {
-      await runCleanup([
-        { label: 'drop fixture table', run: () => forceDropTable(request, dsId, db.databaseName, tableName) },
-        { label: 'delete fixture data source', run: () => apiDeleteDataSource(request, dsId) },
-      ])
+      await runMySqlCleanupLifo(cleanupSteps)
     }
   })
 
   test('从表右键菜单验证 DDL、打开数据、SQL 查询、设计保存和删除表', async ({ page, request }) => {
     test.slow()
     const { dsId, name, db } = await prepareDataSource(request)
-    const tableName = `e2e_table_ops_${Date.now()}`
-    let originalSafety: { guardEnabled: boolean; readOnlyDefault: boolean } | undefined
+    const tableName = mysqlFixtureTableName('table_ops')
+    const cleanupSteps: CleanupStep[] = [
+      { label: 'delete MySQL fixture data source', run: () => apiDeleteDataSource(request, dsId) },
+    ]
 
     try {
-      originalSafety = await apiGetSqlSafety(request)
+      const originalSafety = await apiGetSqlSafety(request)
+      cleanupSteps.push({
+        label: 'restore SQL safety settings',
+        run: () => apiUpdateSqlSafety(request, originalSafety),
+      })
       await apiUpdateSqlSafety(request, { guardEnabled: true, readOnlyDefault: originalSafety.readOnlyDefault })
+
+      cleanupSteps.push(
+        { label: 'verify MySQL fixture table is absent', run: () => expectTableMissing(request, dsId, db.databaseName, tableName) },
+        { label: 'drop MySQL fixture table', run: () => forceDropTable(request, dsId, db.databaseName, tableName) },
+      )
       await createFixtureTable(request, dsId, db.databaseName, tableName)
+      await expectTablePresent(request, dsId, db.databaseName, tableName)
       await openWorkbenchWithDs(page, dsId, name, db.databaseName)
 
       let menu = await openTableContextMenu(page, name, db.databaseName, tableName)
@@ -477,18 +548,9 @@ test.describe.serial('工作台表设计器与表右键高频链路', () => {
       const dropBody = await dropResponse.json()
       expect(dropBody.success ?? dropBody.data?.success).toBe(false)
       await expect(page.locator('.el-message--error').filter({ hasText: /安全守卫|删除表失败/ }).first()).toBeVisible({ timeout: 15000 })
-      const tablesAfterBlockedDrop = await apiGetTables(request, dsId, db.databaseName)
-      expect(tablesAfterBlockedDrop.map(String)).toContain(tableName)
+      await expectTablePresent(request, dsId, db.databaseName, tableName)
     } finally {
-      await runCleanup([
-        { label: 'drop fixture table', run: () => forceDropTable(request, dsId, db.databaseName, tableName) },
-        { label: 'verify fixture table is absent', run: () => expectTableMissing(request, dsId, db.databaseName, tableName) },
-        ...(originalSafety ? [{
-          label: 'restore SQL safety settings',
-          run: () => apiUpdateSqlSafety(request, originalSafety),
-        }] : []),
-        { label: 'delete fixture data source', run: () => apiDeleteDataSource(request, dsId) },
-      ])
+      await runMySqlCleanupLifo(cleanupSteps)
     }
   })
 })

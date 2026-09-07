@@ -1,5 +1,6 @@
 package com.magicsqlai.service.impl;
 
+import com.magicsqlai.dto.ColumnTypeDTO;
 import com.magicsqlai.dto.ResultFilterRuleDTO;
 import com.magicsqlai.dto.ResultQueryDTO;
 import com.magicsqlai.service.ResultQueryCompiler;
@@ -10,6 +11,10 @@ import org.springframework.jdbc.datasource.DriverManagerDataSource;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
+import java.math.BigDecimal;
+import java.sql.PreparedStatement;
+import java.sql.Types;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -26,7 +31,7 @@ class ResultQueryPreparedExecutionTest {
         DriverManagerDataSource dataSource = new DriverManagerDataSource(
                 "jdbc:h2:mem:result_query_" + System.nanoTime() + ";MODE=MYSQL;DB_CLOSE_DELAY=-1", "sa", "");
         jdbc = new JdbcTemplate(dataSource);
-        jdbc.execute("CREATE TABLE people (id INT PRIMARY KEY, name VARCHAR(100), score INT)");
+        jdbc.execute("CREATE TABLE people (id BIGINT PRIMARY KEY, name VARCHAR(100), score INT)");
         jdbc.update("INSERT INTO people VALUES (?, ?, ?)", 1, "Alice", 90);
         jdbc.update("INSERT INTO people VALUES (?, ?, ?)", 2, "Bob", 70);
         jdbc.update("INSERT INTO people VALUES (?, ?, ?)", 3, "A%_\\' OR 1=1 --", 80);
@@ -73,6 +78,56 @@ class ResultQueryPreparedExecutionTest {
         assertFalse(compiled.pageSql().contains("LIMIT"));
     }
 
+    @Test
+    @SuppressWarnings("unchecked")
+    void preparedQueryReturnsJdbcColumnMetadataAndExecutesMaxBigintFilter() throws Exception {
+        ResultQueryDTO dto = query();
+        dto.setColumnTypes(Map.of("ID", columnType(Types.BIGINT, "BIGINT")));
+        ResultFilterRuleDTO filter = new ResultFilterRuleDTO();
+        filter.setColumn("ID");
+        filter.setOperator("LTE");
+        filter.setValue("9223372036854775807");
+        dto.setFilters(List.of(filter));
+        ResultQueryCompiler.CompileResult compiled = compiler.compile(dto, "H2", false);
+
+        Object queryResult = invoke("executePreparedQuery", compiled.pageSql(), compiled.parameters());
+        Method dataAccessor = queryResult.getClass().getDeclaredMethod("data");
+        Method typesAccessor = queryResult.getClass().getDeclaredMethod("columnTypes");
+        dataAccessor.setAccessible(true);
+        typesAccessor.setAccessible(true);
+        List<Map<String, Object>> rows = (List<Map<String, Object>>) dataAccessor.invoke(queryResult);
+        Map<String, ColumnTypeDTO> columnTypes = (Map<String, ColumnTypeDTO>) typesAccessor.invoke(queryResult);
+
+        assertEquals(3, rows.size());
+        assertEquals(Types.BIGINT, columnTypes.get("ID").getJdbcType());
+        assertEquals(Types.VARCHAR, columnTypes.get("NAME").getJdbcType());
+        assertFalse(columnTypes.get("ID").getTypeName().isBlank());
+    }
+
+    @Test
+    void bindParametersUsesTypedAndLegacySetObjectOverloads() throws Exception {
+        List<Object[]> calls = new ArrayList<>();
+        PreparedStatement statement = (PreparedStatement) Proxy.newProxyInstance(
+                getClass().getClassLoader(),
+                new Class<?>[]{PreparedStatement.class},
+                (proxy, method, args) -> {
+                    if ("setObject".equals(method.getName())) calls.add(args);
+                    return null;
+                });
+        Method bind = SqlExecutorServiceImpl.class.getDeclaredMethod("bindParameters", PreparedStatement.class, List.class);
+        bind.setAccessible(true);
+
+        bind.invoke(null, statement, List.of(
+                new ResultQueryCompiler.BoundParameter(Long.MAX_VALUE, Types.BIGINT),
+                new ResultQueryCompiler.BoundParameter(new BigDecimal("1.2300"), Types.NUMERIC),
+                new ResultQueryCompiler.BoundParameter(10, null)
+        ));
+
+        assertArrayEquals(new Object[]{1, Long.MAX_VALUE, Types.BIGINT}, calls.get(0));
+        assertArrayEquals(new Object[]{2, new BigDecimal("1.2300"), Types.NUMERIC}, calls.get(1));
+        assertArrayEquals(new Object[]{3, 10}, calls.get(2));
+    }
+
     private ResultQueryDTO query() {
         ResultQueryDTO dto = new ResultQueryDTO();
         dto.setDataSourceId(1L);
@@ -81,7 +136,14 @@ class ResultQueryPreparedExecutionTest {
         return dto;
     }
 
-    private Object invoke(String methodName, String sql, List<Object> parameters) throws Exception {
+    private static ColumnTypeDTO columnType(int jdbcType, String typeName) {
+        ColumnTypeDTO type = new ColumnTypeDTO();
+        type.setJdbcType(jdbcType);
+        type.setTypeName(typeName);
+        return type;
+    }
+
+    private Object invoke(String methodName, String sql, List<?> parameters) throws Exception {
         Class<?> optionsType = Class.forName(SqlExecutorServiceImpl.class.getName() + "$ExecutionOptions");
         Field none = optionsType.getDeclaredField("NONE");
         none.setAccessible(true);

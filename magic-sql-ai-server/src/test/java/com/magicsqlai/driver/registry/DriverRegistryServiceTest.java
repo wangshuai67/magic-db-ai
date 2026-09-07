@@ -17,9 +17,19 @@ class DriverRegistryServiceTest {
     void loadsClasspathRegistryAndIndexesBundledDrivers() {
         DriverRegistryService service = new DriverRegistryService(new ObjectMapper());
 
-        assertEquals(16, service.registry().revision());
-        assertEquals(55, service.registry().drivers().size());
+        assertEquals(17, service.registry().revision());
+        assertEquals(54, service.registry().drivers().size());
         assertEquals("mysql", service.findDriver("MYSQL").orElseThrow().id());
+        assertTrue(service.findDriver("MONGODB").isEmpty());
+        assertTrue(service.findDriver("mongodb-jdbc").isEmpty());
+        RegistryDriver mongodbNative = service.findDriver("MONGODB_NATIVE").orElseThrow();
+        assertEquals("mongodb-native", mongodbNative.id());
+        assertEquals("MongoDB", mongodbNative.displayName());
+        assertEquals("BUNDLED", mongodbNative.distribution());
+        assertEquals("NATIVE", mongodbNative.runtimeKind());
+        assertEquals("", mongodbNative.driverClass());
+        assertEquals("", mongodbNative.sampleUrl());
+        assertTrue(mongodbNative.artifactSets() == null || mongodbNative.artifactSets().isEmpty());
         assertEquals("mysql", service.findDriver("SELECTDB").orElseThrow().id());
         assertEquals("mysql", service.findDriver("MANTICORE").orElseThrow().id());
         assertEquals("postgresql", service.findDriver("pgsql").orElseThrow().id());
@@ -144,7 +154,7 @@ class DriverRegistryServiceTest {
 
         assertEquals(19, service.registry().drivers().stream()
                 .filter(driver -> "BUNDLED".equals(driver.distribution())).count());
-        assertEquals(36, service.registry().drivers().stream().filter(RegistryDriver::isCurated).count());
+        assertEquals(35, service.registry().drivers().stream().filter(RegistryDriver::isCurated).count());
         assertTrue(service.findArtifactSet("missing").isEmpty());
     }
 
