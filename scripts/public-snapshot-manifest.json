@@ -183,6 +183,7 @@
       "tests/config_home.py",
       "tests/test_mysql_full.py",
       "tests/test3333.py",
+      "tests/test_native_test_server_runner.py",
       "tests/dedup_check.py",
       "tests/inventory_sql_only.py",
       "tests/scan_chunk.py",

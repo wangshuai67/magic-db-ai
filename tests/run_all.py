@@ -17,8 +17,6 @@ import importlib
 import os
 import sys
 
-import tests.utils as u
-
 
 MODULES = [
     ("00 环境初始化","tests.12_multi_db.test_multi_db"),  # 配置私有多库清单后导入；否则跳过
@@ -37,6 +35,9 @@ MODULES = [
     ("02 执行计划",  "tests.02_workspace.test_explain_plan"),
     ("02 数据表格编辑", "tests.02_workspace.test_table_edit"),
     ("02 Oracle分页方言", "tests.02_workspace.test_oracle_pagination"),
+    ("02 Oracle综合测试", "tests.test_oracle_comprehensive"),
+    ("02 Oracle高级特性", "tests.test_oracle_advanced_features"),
+    ("02 Oracle边界场景", "tests.test_oracle_boundary_scenarios"),
     ("03 数据库列表","tests.03_metadata.test_databases"),
     ("03 表/视图",   "tests.03_metadata.test_tables"),
     ("03 表详情",    "tests.03_metadata.test_table_detail"),
@@ -149,6 +150,8 @@ def main(argv=None, modules=None, critical_modules=None, discover_datasources=Tr
     """运行注册模块并返回进程退出码；导入本模块本身不会连接后端。"""
     raw_args = list(sys.argv[1:] if argv is None else argv)
     env_name, remaining = _configure_environment(raw_args)
+    # tests.utils imports tests.config, so defer it until --env has selected the profile.
+    import tests.utils as u
     if argv is None:
         sys.argv[:] = [sys.argv[0], *remaining]
 

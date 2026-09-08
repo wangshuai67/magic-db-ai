@@ -94,10 +94,18 @@
               </template>
             </el-table-column>
             <el-table-column prop="message" label="消息" min-width="180" show-overflow-tooltip />
-            <el-table-column label="操作" width="110">
+            <el-table-column label="操作" width="170">
               <template #default="{ row }">
                 <el-button size="small" text @click="focusTask(row)">查看</el-button>
                 <el-button v-if="isRunningStatus(row.status)" size="small" text type="danger" @click="cancelTaskFromList(row)">取消</el-button>
+                <el-button
+                  size="small"
+                  text
+                  type="danger"
+                  :aria-label="`删除任务 ${row.taskId}`"
+                  :disabled="isRunningStatus(row.status)"
+                  @click="deleteTaskFromList(row)"
+                >删除</el-button>
               </template>
             </el-table-column>
           </el-table>
@@ -182,6 +190,7 @@ import {
   listGenerateTasks,
   getGenerateTask,
   cancelGenerateTask,
+  deleteGenerateTask,
   type ColumnRule,
   type DataGeneratorTask,
   type DataGeneratorTaskStatus
@@ -618,6 +627,32 @@ async function cancelTaskFromList(task: DataGeneratorTask) {
     }
   } catch (e: any) {
     ElMessage.error(e?.message || '取消任务失败')
+  }
+}
+
+async function deleteTaskFromList(task: DataGeneratorTask) {
+  if (isRunningStatus(task.status)) return
+  try {
+    await ElMessageBox.confirm(
+      `确认删除数据生成任务「${task.tableName || task.taskId}」？`,
+      '删除数据生成任务',
+      {
+        type: 'warning',
+        confirmButtonText: '删除',
+        cancelButtonText: '取消'
+      }
+    )
+    await deleteGenerateTask(task.taskId)
+    taskList.value = taskList.value.filter(item => item.taskId !== task.taskId)
+    if (currentTask.value?.taskId === task.taskId) {
+      stopTaskPolling()
+      currentTask.value = null
+    }
+    ElMessage.success('数据生成任务已删除')
+  } catch (e: any) {
+    if (e !== 'cancel' && e !== 'close') {
+      ElMessage.error(e?.message || '删除数据生成任务失败')
+    }
   }
 }
 

@@ -490,26 +490,32 @@ public class DataGeneratorServiceImpl implements DataGeneratorService {
             .errorSamples(new ArrayList<>())
             .createTime(LocalDateTime.now())
             .build();
-        tasks.put(taskId, task);
+        synchronized (taskLifecycleLock) {
+            pruneTasksLocked(LocalDateTime.now(), true);
+            tasks.put(taskId, task);
+        }
         executor.submit(() -> runGenerateTask(taskId, task));
         return task.vo;
     }
 
     @Override
     public List<DataGeneratorTaskVO> listTasks() {
-        return tasks
-            .values()
-            .stream()
-            .map(task -> task.vo)
-            .sorted(Comparator.comparing(DataGeneratorTaskVO::getCreateTime, Comparator.nullsLast(Comparator.reverseOrder())))
-            .toList();
+        synchronized (taskLifecycleLock) {
+            pruneTasksLocked(LocalDateTime.now(), false);
+            return tasks
+                .values()
+                .stream()
+                .map(task -> task.vo)
+                .sorted(Comparator.comparing(DataGeneratorTaskVO::getCreateTime, Comparator.nullsLast(Comparator.reverseOrder())))
+                .toList();
+        }
     }
 
     @Override
     public DataGeneratorTaskVO getTask(String taskId) {
         GenerationTask task = tasks.get(taskId);
         if (task == null) {
-            throw new BusinessException("Data generator task not found: " + taskId);
+            throw new BusinessException(404, "Data generator task not found: " + taskId);
         }
         return task.vo;
     }
@@ -533,57 +539,128 @@ public class DataGeneratorServiceImpl implements DataGeneratorService {
         return task.vo;
     }
 
+    @Override
+    public void deleteTask(String taskId) {
+        synchronized (taskLifecycleLock) {
+            GenerationTask task = tasks.get(taskId);
+            if (task == null) {
+                throw new BusinessException(404, "Data generator task not found: " + taskId);
+            }
+            if (!TERMINAL_TASK_STATUSES.contains(task.vo.getStatus())) {
+                throw new BusinessException(409, "Active data generator task cannot be deleted");
+            }
+            if (!tasks.remove(taskId, task)) {
+                throw new BusinessException(404, "Data generator task not found: " + taskId);
+            }
+        }
+    }
+
+    private void pruneTasksLocked(LocalDateTime now, boolean reserveSlot) {
+        long retentionHours = Math.max(0, taskRetentionHours);
+        LocalDateTime cutoff = now.minusHours(retentionHours);
+        tasks.forEach((taskId, task) -> {
+            LocalDateTime terminalTime = task.vo.getFinishTime() != null
+                ? task.vo.getFinishTime()
+                : task.vo.getCreateTime();
+            if (
+                TERMINAL_TASK_STATUSES.contains(task.vo.getStatus()) &&
+                terminalTime != null &&
+                !terminalTime.isAfter(cutoff)
+            ) {
+                tasks.remove(taskId, task);
+            }
+        });
+
+        int limit = Math.max(1, maxTasks);
+        int targetSize = reserveSlot ? limit - 1 : limit;
+        while (tasks.size() > targetSize) {
+            Map.Entry<String, GenerationTask> oldestTerminal = tasks
+                .entrySet()
+                .stream()
+                .filter(entry -> TERMINAL_TASK_STATUSES.contains(entry.getValue().vo.getStatus()))
+                .min(Comparator.comparing(
+                    entry -> {
+                        DataGeneratorTaskVO vo = entry.getValue().vo;
+                        return vo.getFinishTime() != null ? vo.getFinishTime() : vo.getCreateTime();
+                    },
+                    Comparator.nullsFirst(Comparator.naturalOrder())
+                ))
+                .orElse(null);
+            if (oldestTerminal == null) {
+                if (reserveSlot) {
+                    throw new BusinessException(409, "Too many active data generator tasks");
+                }
+                return;
+            }
+            tasks.remove(oldestTerminal.getKey(), oldestTerminal.getValue());
+        }
+    }
+
+    private void pruneTasksQuietly() {
+        try {
+            synchronized (taskLifecycleLock) {
+                pruneTasksLocked(LocalDateTime.now(), false);
+            }
+        } catch (Exception e) {
+            log.warn("[data-generator] task retention cleanup failed", e);
+        }
+    }
+
     @PreDestroy
     public void shutdown() {
         executor.shutdownNow();
     }
 
     private void runGenerateTask(String taskId, GenerationTask task) {
-        if (task.cancelled.get() || "CANCELLED".equals(task.vo.getStatus())) {
-            task.vo.setStatus("CANCELLED");
-            task.vo.setProgress(100);
-            task.vo.setMessage("Cancelled");
-            task.vo.setFinishTime(LocalDateTime.now());
-            return;
-        }
-        task.vo.setStatus("RUNNING");
-        task.vo.setStartTime(LocalDateTime.now());
-        task.vo.setMessage("Running");
         try {
-            GenerationResult result = executeInternal(
-                task.request,
-                resultSnapshot -> updateTaskProgress(task, resultSnapshot),
-                task.cancelled::get
-            );
-            task.vo.setInsertedRows(result.insertedRows());
-            task.vo.setFailedRows(result.failedRows());
-            task.vo.setSkippedRows(result.failedRows());
-            task.vo.setErrorSamples(result.errorSamples());
-            task.vo.setProgress(100);
-            task.vo.setStatus(result.failedRows() > 0 ? "PARTIAL_SUCCESS" : "SUCCESS");
-            task.vo.setMessage(result.failedRows() > 0
-                ? "Completed with " + result.failedRows() + " skipped rows"
-                : "Completed");
-            task.vo.setFinishTime(LocalDateTime.now());
-            log.info(
-                "[data-generator] task success taskId={} rowsInserted={} rowsSkipped={}",
-                taskId,
-                result.insertedRows(),
-                result.failedRows()
-            );
-        } catch (CancellationException e) {
-            task.vo.setStatus("CANCELLED");
-            task.vo.setProgress(100);
-            task.vo.setMessage("Cancelled");
-            task.vo.setFinishTime(LocalDateTime.now());
-            log.info("[data-generator] task cancelled taskId={} rowsInserted={}", taskId, task.vo.getInsertedRows());
-        } catch (Exception e) {
-            String message = formatGenerationError(e);
-            task.vo.setStatus("FAILED");
-            task.vo.setMessage(message);
-            task.vo.setErrorMessage(message);
-            task.vo.setFinishTime(LocalDateTime.now());
-            log.error("[data-generator] task failed taskId={}", taskId, e);
+            if (task.cancelled.get() || "CANCELLED".equals(task.vo.getStatus())) {
+                task.vo.setStatus("CANCELLED");
+                task.vo.setProgress(100);
+                task.vo.setMessage("Cancelled");
+                task.vo.setFinishTime(LocalDateTime.now());
+                return;
+            }
+            task.vo.setStatus("RUNNING");
+            task.vo.setStartTime(LocalDateTime.now());
+            task.vo.setMessage("Running");
+            try {
+                GenerationResult result = executeInternal(
+                    task.request,
+                    resultSnapshot -> updateTaskProgress(task, resultSnapshot),
+                    task.cancelled::get
+                );
+                task.vo.setInsertedRows(result.insertedRows());
+                task.vo.setFailedRows(result.failedRows());
+                task.vo.setSkippedRows(result.failedRows());
+                task.vo.setErrorSamples(result.errorSamples());
+                task.vo.setProgress(100);
+                task.vo.setStatus(result.failedRows() > 0 ? "PARTIAL_SUCCESS" : "SUCCESS");
+                task.vo.setMessage(result.failedRows() > 0
+                    ? "Completed with " + result.failedRows() + " skipped rows"
+                    : "Completed");
+                task.vo.setFinishTime(LocalDateTime.now());
+                log.info(
+                    "[data-generator] task success taskId={} rowsInserted={} rowsSkipped={}",
+                    taskId,
+                    result.insertedRows(),
+                    result.failedRows()
+                );
+            } catch (CancellationException e) {
+                task.vo.setStatus("CANCELLED");
+                task.vo.setProgress(100);
+                task.vo.setMessage("Cancelled");
+                task.vo.setFinishTime(LocalDateTime.now());
+                log.info("[data-generator] task cancelled taskId={} rowsInserted={}", taskId, task.vo.getInsertedRows());
+            } catch (Exception e) {
+                String message = formatGenerationError(e);
+                task.vo.setStatus("FAILED");
+                task.vo.setMessage(message);
+                task.vo.setErrorMessage(message);
+                task.vo.setFinishTime(LocalDateTime.now());
+                log.error("[data-generator] task failed taskId={}", taskId, e);
+            }
+        } finally {
+            pruneTasksQuietly();
         }
     }
 

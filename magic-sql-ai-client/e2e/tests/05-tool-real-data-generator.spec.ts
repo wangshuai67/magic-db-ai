@@ -1,4 +1,4 @@
-import { expect, test, type Locator, type Page } from '../fixtures/authenticated.fixture'
+import { expect, test, type APIRequestContext, type Locator, type Page } from '../fixtures/authenticated.fixture'
 import { apiExecuteSelect, apiExecuteSql, apiGetSqlSafety, apiUpdateSqlSafety } from '../helpers/api-helpers'
 import {
   cleanupDataSource,
@@ -112,6 +112,67 @@ async function openAdvancedGeneratorFromTable(page: Page, tableNode: Locator) {
   return dialog
 }
 
+async function waitGeneratorTaskTerminal(request: APIRequestContext, taskId: string) {
+  const terminal = new Set(['SUCCESS', 'PARTIAL_SUCCESS', 'FAILED', 'CANCELLED'])
+  const started = Date.now()
+  while (Date.now() - started < 60_000) {
+    const response = await request.get(`/api/data-generator/tasks/${encodeURIComponent(taskId)}`)
+    expect(response.ok()).toBeTruthy()
+    const body = await response.json()
+    expect(body?.code).toBe(200)
+    if (terminal.has(String(body?.data?.status))) return body.data
+    await new Promise(resolve => setTimeout(resolve, 500))
+  }
+  throw new Error(`Data generator task did not become terminal: ${taskId}`)
+}
+
+async function deleteGeneratorTasksViaUi(
+  page: Page,
+  request: APIRequestContext,
+  connectionName: string,
+  databaseName: string,
+  tableName: string,
+  taskIds: Iterable<string>,
+) {
+  const pendingDeletion: string[] = []
+  for (const taskId of taskIds) {
+    const lookup = await request.get(`/api/data-generator/tasks/${encodeURIComponent(taskId)}`)
+    expect(lookup.ok()).toBeTruthy()
+    const body = await lookup.json()
+    if (body?.code === 404) continue
+    expect(body?.code).toBe(200)
+    if (['PENDING', 'RUNNING'].includes(String(body?.data?.status))) {
+      const cancel = await request.post(`/api/data-generator/tasks/${encodeURIComponent(taskId)}/cancel`)
+      expect(cancel.ok()).toBeTruthy()
+      expect((await cancel.json())?.code).toBe(200)
+      await waitGeneratorTaskTerminal(request, taskId)
+    }
+    pendingDeletion.push(taskId)
+  }
+  if (!pendingDeletion.length) return
+
+  await closeToolDialogs(page)
+  const { tableNode } = await prepareTableNode(page, connectionName, databaseName, tableName)
+  const dialog = await openAdvancedGeneratorFromTable(page, tableNode)
+  for (const taskId of pendingDeletion) {
+    const button = dialog.getByRole('button', { name: `删除任务 ${taskId}`, exact: true })
+    await expect(button).toBeVisible({ timeout: 20_000 })
+    await expect(button).toBeEnabled()
+    await button.click()
+    const box = page.locator('.el-message-box:visible').first()
+    await expect(box).toContainText('删除数据生成任务')
+    const deleteResponsePromise = page.waitForResponse(response => (
+      response.request().method() === 'DELETE'
+      && new URL(response.url()).pathname === `/api/data-generator/tasks/${encodeURIComponent(taskId)}`
+    ), { timeout: 30_000 })
+    await box.getByRole('button', { name: '删除', exact: true }).click()
+    const response = await deleteResponsePromise
+    expect(response.ok()).toBeTruthy()
+    expect((await response.json())?.code).toBe(200)
+    await expect(dialog.getByRole('button', { name: `删除任务 ${taskId}`, exact: true })).toHaveCount(0)
+  }
+}
+
 async function setRule(page: Page, dialog: Locator, columnName: string, label: string, param?: string) {
   const row = dialog.locator('.gen-rules .el-table__row').filter({ hasText: columnName }).first()
   await expect(row).toBeVisible({ timeout: 20_000 })
@@ -217,6 +278,7 @@ test.describe('真实 DB - 数据生成器加固', () => {
   test('对象树进入、预览零副作用、任务统计、失败统计和刷新恢复均与数据库一致', async ({ page, request }) => {
     test.setTimeout(180_000)
     const { dsId, name, db } = await prepareToolDataSource(request, 'data-generator-hardening', 'Percona Server for MySQL', 'magic_test')
+    const createdTaskIds = new Set<string>()
     let tableName = ''
 
     try {
@@ -266,7 +328,15 @@ test.describe('真实 DB - 数据生成器加固', () => {
       expect(Number(before.data[0].total)).toBe(0)
 
       await dialog.getByRole('button', { name: '生成并插入' }).click()
+      const firstCreateResponse = page.waitForResponse(response => (
+        response.request().method() === 'POST'
+        && new URL(response.url()).pathname === '/api/data-generator/tasks'
+      ))
       await page.locator('.el-message-box').getByRole('button', { name: '确定' }).click()
+      const firstCreateBody = await (await firstCreateResponse).json()
+      const firstTaskId = String(firstCreateBody?.data?.taskId || '')
+      expect(firstTaskId).not.toBe('')
+      createdTaskIds.add(firstTaskId)
       await expect(dialog.locator('.gen-task')).toContainText('已完成', { timeout: 60_000 })
       await expect(dialog.locator('.gen-task')).toContainText('5 / 5 行')
 
@@ -293,7 +363,15 @@ test.describe('真实 DB - 数据生成器加固', () => {
       await strategy.click()
       await page.locator('.el-select-dropdown__item:visible').filter({ hasText: '跳过错误行继续' }).last().click()
       await dialog.getByRole('button', { name: '生成并插入' }).click()
+      const secondCreateResponse = page.waitForResponse(response => (
+        response.request().method() === 'POST'
+        && new URL(response.url()).pathname === '/api/data-generator/tasks'
+      ))
       await page.locator('.el-message-box').getByRole('button', { name: '确定' }).click()
+      const secondCreateBody = await (await secondCreateResponse).json()
+      const secondTaskId = String(secondCreateBody?.data?.taskId || '')
+      expect(secondTaskId).not.toBe('')
+      createdTaskIds.add(secondTaskId)
       await expect(dialog.locator('.gen-task')).toContainText('部分完成', { timeout: 60_000 })
       await expect(dialog.locator('.gen-task')).toContainText('跳过 5 行')
       await expect(dialog.locator('.gen-task .task-errors')).toBeVisible()
@@ -316,34 +394,48 @@ test.describe('真实 DB - 数据生成器加固', () => {
       await expect(recoveredDialog.locator('.gen-task-list')).toContainText(tableName)
       await expect(recoveredDialog.locator('.gen-task-list')).toContainText('部分完成')
       await expect(recoveredDialog.locator('.gen-task-list')).toContainText('已完成')
+
+      await deleteGeneratorTasksViaUi(page, request, name, db.databaseName, tableName, createdTaskIds)
+      for (const taskId of createdTaskIds) {
+        const lookup = await request.get(`/api/data-generator/tasks/${encodeURIComponent(taskId)}`)
+        expect(lookup.ok()).toBeTruthy()
+        expect((await lookup.json())?.code).toBe(404)
+      }
+      createdTaskIds.clear()
     } finally {
-      await closeToolDialogs(page)
       try {
-        if (tableName) {
-          const originalSafety = await apiGetSqlSafety(request)
-          try {
-            await apiUpdateSqlSafety(request, {
-              guardEnabled: false,
-              readOnlyDefault: originalSafety.readOnlyDefault,
-            })
-            await apiExecuteSql(request, {
-              dataSourceId: dsId,
-              databaseName: db.databaseName,
-              sql: `DROP TABLE IF EXISTS ${quoteTableIdentifier(tableName, db.dbType)}`,
-            })
-            const cleanupCheck = await apiExecuteSelect(request, {
-              dataSourceId: dsId,
-              databaseName: db.databaseName,
-              sql: buildTableExistsSql(tableName, db.dbType, db.databaseName),
-            })
-            expect(cleanupCheck.success, cleanupCheck.message).toBe(true)
-            expect(Number(cleanupCheck.data[0].total), `Temporary table cleanup failed: ${tableName}`).toBe(0)
-          } finally {
-            await apiUpdateSqlSafety(request, originalSafety)
-          }
+        if (tableName && createdTaskIds.size) {
+          await deleteGeneratorTasksViaUi(page, request, name, db.databaseName, tableName, createdTaskIds)
         }
       } finally {
-        await cleanupDataSource(request, dsId)
+        await closeToolDialogs(page)
+        try {
+          if (tableName) {
+            const originalSafety = await apiGetSqlSafety(request)
+            try {
+              await apiUpdateSqlSafety(request, {
+                guardEnabled: false,
+                readOnlyDefault: originalSafety.readOnlyDefault,
+              })
+              await apiExecuteSql(request, {
+                dataSourceId: dsId,
+                databaseName: db.databaseName,
+                sql: `DROP TABLE IF EXISTS ${quoteTableIdentifier(tableName, db.dbType)}`,
+              })
+              const cleanupCheck = await apiExecuteSelect(request, {
+                dataSourceId: dsId,
+                databaseName: db.databaseName,
+                sql: buildTableExistsSql(tableName, db.dbType, db.databaseName),
+              })
+              expect(cleanupCheck.success, cleanupCheck.message).toBe(true)
+              expect(Number(cleanupCheck.data[0].total), `Temporary table cleanup failed: ${tableName}`).toBe(0)
+            } finally {
+              await apiUpdateSqlSafety(request, originalSafety)
+            }
+          }
+        } finally {
+          await cleanupDataSource(request, dsId)
+        }
       }
     }
   })

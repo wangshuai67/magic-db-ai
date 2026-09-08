@@ -103,3 +103,7 @@ export function cancelGenerateTask(taskId: string) {
     `/data-generator/tasks/${taskId}/cancel`,
   );
 }
+
+export function deleteGenerateTask(taskId: string) {
+  return request.delete<void>(`/data-generator/tasks/${taskId}`);
+}
