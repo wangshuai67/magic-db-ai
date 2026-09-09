@@ -389,7 +389,10 @@ async function applyInitialAction() {
     taskListSection.value?.scrollIntoView({ block: 'start' })
     return
   }
-  if (!selectedTable.value || !rules.value.length || props.initialAction === 'open') return
+  // 不要求 rules 非空：规则推断走外部 AI（/api/ai/infer-generator-rules），
+  // 间歇不可用或返回空时不能挡住快速生成 —— 后端 validateRules 会按表结构
+  // 重新推断并修正规则（2026-09-08 实测空规则也能正确生成）。
+  if (!selectedTable.value || props.initialAction === 'open') return
   if (props.initialAction === 'quick-10') rowCount.value = 10
   if (props.initialAction === 'quick-100') rowCount.value = 100
   if (props.initialAction === 'last-rules' && !restoreLastPlan()) {
@@ -417,6 +420,14 @@ async function connectInitialContext() {
   await onDbChange()
   if (props.initialTable && tableOptions.value.includes(props.initialTable)) {
     selectedTable.value = props.initialTable
+    const quickAction = props.initialAction === 'quick-10' || props.initialAction === 'quick-100'
+    if (quickAction) {
+      // 快捷生成不等 AI 规则推断（外部模型间歇慢/不可用会让确认框迟迟不弹，
+      // 2026-09-08 实测）；后端 validateRules 会按表结构自推。推断结果仅回显。
+      await applyInitialAction()
+      void onTableChange()
+      return
+    }
     await onTableChange()
   }
   await applyInitialAction()

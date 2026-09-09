@@ -34,6 +34,7 @@ const EXPECTED_DATABASE_TYPES = [
   'Presto',
   'Apache Spark',
   'OrientDB',
+  'SQLServer',
 ] as const
 
 function runtimeEnvironmentFor(source: string): NodeJS.ProcessEnv {
@@ -62,17 +63,17 @@ describe('test server inventory loader', () => {
       environment: runtimeEnvironmentFor(source),
     })
 
-    expect(entries).toHaveLength(22)
+    expect(entries).toHaveLength(23)
   })
 
-  it('loads the committed 22-entry strict private inventory in declared order', async () => {
+  it('loads the committed 23-entry strict private inventory in declared order', async () => {
     const source = await readFile(INVENTORY_PATH, 'utf8')
     const entries = await loadTestServerInventory({
       configPath: INVENTORY_PATH,
       environment: runtimeEnvironmentFor(source),
     })
 
-    expect(entries).toHaveLength(22)
+    expect(entries).toHaveLength(23)
     expect(entries.map(entry => entry.dbType)).toEqual(EXPECTED_DATABASE_TYPES)
     expect(entries.some(entry => /\$\{[A-Z_][A-Z0-9_]*\}/.test(entry.password ?? ''))).toBe(false)
     const writable = entries.filter(canWriteTestServerFixture)

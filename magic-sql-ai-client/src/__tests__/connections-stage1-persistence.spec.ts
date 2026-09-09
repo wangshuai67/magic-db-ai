@@ -907,7 +907,11 @@ describe('ConnectionsView 阶段 1 持久化契约', () => {
       connectionsSource.indexOf('onUnmounted(() =>')
     )
 
-    expect(workbenchSource).toMatch(/status: dsStore\.getConnectionState\(Number\(x\.id\)\)\.status,\s+environment: x\.environment/)
+    // 2026-09-08：status 从 connections computed 移除（树数据随状态流转重建会折叠
+    // 已展开连接），改为 toActiveConnection 调用时实时读取；environment 仍透传。
+    expect(workbenchSource).toMatch(/environment: x\.environment/)
+    expect(workbenchSource).toMatch(/status: dsStore\.getConnectionState\(c\.id\)\.status/)
+    expect(workbenchSource).not.toMatch(/status: dsStore\.getConnectionState\(Number\(x\.id\)\)\.status,/)
     expect(importSection).not.toContain('Date.now()')
     expect(importSection).not.toContain('rows.value.unshift')
   })

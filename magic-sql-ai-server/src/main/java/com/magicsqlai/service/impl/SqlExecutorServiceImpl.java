@@ -151,13 +151,31 @@ public class SqlExecutorServiceImpl implements SqlExecutorService {
 
             // Schema-only databases keep the original connection target (for example Oracle SID/service)
             // and switch the selected workspace schema on the established session.
-            if (context.schemaName() != null) {
-                switchSchema(jdbcTemplate, dataSource.getDbType(), context.schemaName());
-            }
-
+            //
+            // 会话级切换（ALTER SESSION SET CURRENT_SCHEMA / USE / SET search_path）必须与
+            // 批内所有语句落在同一物理连接上：Druid 池化下 jdbcTemplate 每次操作借还的连接
+            // 不保证相同，切在连接 A、语句跑在连接 B 时查询会落到连接默认 schema（实测
+            // 2026-09-09：Oracle 导出 SELECT 返回 0 行、表实际在 E2E_TEST）。因此把
+            // 「切换 + 整批执行」固定到 SingleConnectionDataSource 包装的同一连接上。
             boolean stopOnError = Boolean.TRUE.equals(dto.getStopOnError());
             boolean transactional = shouldUseTransaction(dto);
-            BatchExecutionStats stats = executeBatch(jdbcTemplate, dto, statements, stopOnError, transactional, options);
+            final BatchExecutionStats stats;
+            if (context.schemaName() != null) {
+                try (java.sql.Connection pinnedCon = org.springframework.jdbc.datasource.DataSourceUtils
+                        .getConnection(Objects.requireNonNull(jdbcTemplate.getDataSource()))) {
+                    try {
+                        JdbcTemplate pinned = new JdbcTemplate(
+                                new org.springframework.jdbc.datasource.SingleConnectionDataSource(pinnedCon, true));
+                        switchSchema(pinned, dataSource.getDbType(), context.schemaName());
+                        stats = executeBatch(pinned, dto, statements, stopOnError, transactional, options);
+                    } finally {
+                        org.springframework.jdbc.datasource.DataSourceUtils.releaseConnection(
+                                pinnedCon, jdbcTemplate.getDataSource());
+                    }
+                }
+            } else {
+                stats = executeBatch(jdbcTemplate, dto, statements, stopOnError, transactional, options);
+            }
             List<SqlBatchItemVO> batchItems = stats.items();
             int totalRowCount = stats.totalRowCount();
             int totalUpdateCount = stats.totalUpdateCount();
@@ -292,15 +310,30 @@ public class SqlExecutorServiceImpl implements SqlExecutorService {
 
             // Schema-only databases keep the original connection target (for example Oracle SID/service)
             // and switch the selected workspace schema on the established session.
-            if (context.schemaName() != null) {
-                switchSchema(jdbcTemplate, dataSource.getDbType(), context.schemaName());
-            }
-
+            // 与 execute() 主路径同因：会话级切换必须与查询同一物理连接（Druid 池化借还
+            // 不保证同连接，切在 A 查在 B 会落到连接默认 schema —— 2026-09-09 实测）。
             int offset = Math.max(dto.getOffset() == null ? 0 : dto.getOffset(), 0);
+            final boolean pgNeedsSchemaPin = context.schemaName() != null;
             int limit = resolvePageLimit(dto);
             boolean includeTotal = Boolean.TRUE.equals(dto.getIncludeTotal());
-            PaginatedQueryResult page = executePaginatedQuery(
-                    jdbcTemplate, dataSource.getDbType(), sql, offset, limit, options, includeTotal);
+            PaginatedQueryResult page;
+            if (pgNeedsSchemaPin) {
+                try (java.sql.Connection pinnedCon = org.springframework.jdbc.datasource.DataSourceUtils
+                        .getConnection(Objects.requireNonNull(jdbcTemplate.getDataSource()))) {
+                    try {
+                        JdbcTemplate pinned = new JdbcTemplate(
+                                new org.springframework.jdbc.datasource.SingleConnectionDataSource(pinnedCon, true));
+                        switchSchema(pinned, dataSource.getDbType(), context.schemaName());
+                        page = executePaginatedQuery(pinned, dataSource.getDbType(), sql, offset, limit, options, includeTotal);
+                    } finally {
+                        org.springframework.jdbc.datasource.DataSourceUtils.releaseConnection(
+                                pinnedCon, jdbcTemplate.getDataSource());
+                    }
+                }
+            } else {
+                page = executePaginatedQuery(
+                        jdbcTemplate, dataSource.getDbType(), sql, offset, limit, options, includeTotal);
+            }
 
             result.setSuccess(true);
             result.setColumns(page.columns());
@@ -809,11 +842,23 @@ public class SqlExecutorServiceImpl implements SqlExecutorService {
             ExecutionContext context = resolveExecutionContext(
                     dbEnum, dto.getDatabaseName(), dto.getSchemaName());
             JdbcTemplate jdbcTemplate = DynamicDataSource.getJdbcTemplate(decrypted, context.databaseName());
+            final long total;
             if (context.schemaName() != null) {
-                switchSchema(jdbcTemplate, dataSource.getDbType(), context.schemaName());
+                try (java.sql.Connection pinnedCon = org.springframework.jdbc.datasource.DataSourceUtils
+                        .getConnection(Objects.requireNonNull(jdbcTemplate.getDataSource()))) {
+                    try {
+                        JdbcTemplate pinned = new JdbcTemplate(
+                                new org.springframework.jdbc.datasource.SingleConnectionDataSource(pinnedCon, true));
+                        switchSchema(pinned, dataSource.getDbType(), context.schemaName());
+                        total = countQueryRows(pinned, sql, options);
+                    } finally {
+                        org.springframework.jdbc.datasource.DataSourceUtils.releaseConnection(
+                                pinnedCon, jdbcTemplate.getDataSource());
+                    }
+                }
+            } else {
+                total = countQueryRows(jdbcTemplate, sql, options);
             }
-
-            long total = countQueryRows(jdbcTemplate, sql, options);
             vo.setSuccess(true);
             vo.setTotalRows(total);
             // 回退路径按 FALLBACK_COUNT_MAX_ROWS 截断，数到上限就说明真实总数只会更多。

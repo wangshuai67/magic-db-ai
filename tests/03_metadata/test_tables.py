@@ -1,55 +1,19 @@
 """表列表、视图、函数、存储过程、触发器"""
+from tests import config as cfg
 from tests.config import *
 from tests.config import check_mysql_available, get_mysql_ds_id
 from tests.utils import api_get, api_post, ok, fail, skip, run_module, get_module_name
 
 
-def _find_user_db(ds_id):
-    """找到第一个有表的用户库"""
-    data = api_get("/api/metadata/databases", {"dataSourceId": ds_id})
-    sys_dbs = {"information_schema", "performance_schema", "sys", "mysql",
-               "INFORMATION_SCHEMA", "default", "system"}
-    for db in data["data"]:
-        if db in sys_dbs:
-            continue
-        t = api_get("/api/metadata/tables", {"dataSourceId": ds_id, "databaseName": db})
-        if t["data"]:
-            return db
-    return None
-
-
 def _ensure_test_db(ds_id):
-    """确保存在一个测试库（含表），返回库名"""
-    db = _find_user_db(ds_id)
-    if db:
-        return db
-    # 创建测试库
-    TEST_DB = "test_auto_created"
-    try:
-        api_post("/api/sql/execute", {
-            "dataSourceId": ds_id,
-            "databaseName": "mysql",
-            "sql": f"CREATE DATABASE IF NOT EXISTS {TEST_DB}"
-        })
-    except Exception:
-        try:
-            api_post("/api/sql/execute", {
-                "dataSourceId": ds_id,
-                "databaseName": "information_schema",
-                "sql": f"CREATE DATABASE IF NOT EXISTS {TEST_DB}"
-            })
-        except Exception:
-            return None
-    # 创建测试表
-    try:
-        api_post("/api/sql/execute", {
-            "dataSourceId": ds_id,
-            "databaseName": TEST_DB,
-            "sql": f"CREATE TABLE IF NOT EXISTS _test_table (id INT PRIMARY KEY AUTO_INCREMENT, name VARCHAR(50))"
-        })
-    except Exception:
-        pass
-    return TEST_DB
+    """只使用显式配置的测试库；绝不创建数据库或固定名兜底表。"""
+    db = cfg.MYSQL_DB
+    if not db:
+        return None
+    tables = api_get("/api/metadata/tables", {
+        "dataSourceId": ds_id, "databaseName": db,
+    }).get("data") or []
+    return db if tables else None
 
 
 def _scalar(ds_id, db, sql):

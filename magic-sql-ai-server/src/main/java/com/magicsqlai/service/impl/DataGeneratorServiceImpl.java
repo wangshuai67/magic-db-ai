@@ -728,6 +728,18 @@ public class DataGeneratorServiceImpl implements DataGeneratorService {
             .stream()
             .filter(r -> !"SKIP".equals(r.getRuleType()))
             .toList();
+        if (activeRules.isEmpty()) {
+            // 前端未传规则（快速生成直进，或 AI 推断不可用）时，validateRules 返回空
+            // 会让任务「SUCCESS 但插入 0 行」——静默无效操作（2026-09-08 实测
+            // totalRows=10/insertedRows=0）。回退服务端 inferRules 按表结构自推：
+            // 自增列 SKIP、外键列 FK_REFERENCE、其余按类型推断。
+            List<DataGeneratorDTO.ColumnRule> inferred = inferRules(
+                dto.getDataSourceId(), dto.getDatabaseName(), dto.getSchemaName(), dto.getTableName());
+            activeRules = inferred.stream()
+                .filter(r -> !"SKIP".equals(r.getRuleType()))
+                .toList();
+            validatedRules = inferred;
+        }
         if (activeRules.isEmpty()) return new GenerationResult(0, 0, List.of());
 
         String cols = activeRules

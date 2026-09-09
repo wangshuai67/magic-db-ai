@@ -744,8 +744,15 @@ async function scrollTreeNodeIntoView(node: Locator, message: string, timeout = 
   await expect(node, `${message}（节点仍被搜索过滤）`).not.toHaveClass(/\bis-hidden\b/, { timeout })
   const row = node.locator(':scope > .el-tree-node__content > .tree-row').first()
   await expect(row, message).toBeVisible({ timeout })
-  await row.scrollIntoViewIfNeeded()
-  await expect(row, `${message}（滚动后仍不在 viewport）`).toBeInViewport({ timeout })
+  // 对象树库列表是渐进渲染的：单次 scrollIntoViewIfNeeded 滚到位后，
+  // 后续插入的兄弟节点会把目标顶出 viewport（SQLServer 14 个库时实测必现，
+  // MySQL 几十个库时更极端）。滚动+断言必须整体重试到树渲染稳定为止；
+  // 内层滚动用短超时（默认 actionTimeout 15s 会让单次失败吃满整个重试预算，
+  // 30s 只够 2 轮），让 toPass 在总预算内多轮滚动。
+  await expect(async () => {
+    await row.scrollIntoViewIfNeeded({ timeout: 5_000 })
+    await expect(row).toBeInViewport({ timeout: 2_000 })
+  }, `${message}（滚动后仍不在 viewport）`).toPass({ timeout })
 }
 
 async function loadTableBatchesUntilVisible(
@@ -1821,8 +1828,13 @@ for (const dbType of ['MySQL', 'PostgreSQL', 'Oracle', 'SQLServer'] as const) {
 
         await selectInFormItem(transferDialog, '目标数据源', fixture.connectionName)
         await selectInFormItem(transferDialog, '目标数据库', new RegExp(`^${fixture.databaseName}$`))
-        // 这个弹窗没有「目标 Schema」表单项（DataTransferDTO 也没有该字段），
-        // 目标表落在连接的默认 schema —— 夹具建表用的就是默认 schema，所以一致。
+        // PostgreSQL 系目标库必须选「目标 Schema」（DataTransferDialog 的 canNext0：
+        // targetSchemaRequired 覆盖 POSTGRESQL 全家族；preview 与目标表清单都按 schema 拉）。
+        // SQLServer 虽也是 CATALOG_THEN_SCHEMA，但不在该组件的 required 名单里，无此表单约束。
+        const transferSchemaItem = transferDialog.locator('.el-form-item').filter({ hasText: '目标 Schema' }).first()
+        if (await transferSchemaItem.isVisible().catch(() => false)) {
+          await selectInFormItem(transferDialog, '目标 Schema', new RegExp(`^${fixture.defaultSchema}$`, 'i'))
+        }
 
         // 「下一步」触发 /api/data-transfer/preview 拉表清单，冷缓存下不快
         await transferDialog.getByRole('button', { name: '下一步' }).click()
@@ -1908,6 +1920,12 @@ for (const dbType of ['MySQL', 'PostgreSQL', 'Oracle', 'SQLServer'] as const) {
 
       await selectInFormItem(compareDialog, '目标数据源', fixture.connectionName)
       await selectInFormItem(compareDialog, '目标数据库', new RegExp(`^${fixture.databaseName}$`))
+      // 与数据同步段同理：CATALOG_THEN_SCHEMA（PG/SQLServer）的 canCompare 还要求
+      // 「目标 Schema」，不选「开始对比」一直 disabled（DataCompareDialog 363 行）。
+      const compareSchemaItem = compareDialog.locator('.el-form-item').filter({ hasText: '目标 Schema' }).first()
+      if (await compareSchemaItem.isVisible().catch(() => false)) {
+        await selectInFormItem(compareDialog, '目标 Schema', new RegExp(`^${fixture.defaultSchema}$`, 'i'))
+      }
       await selectInFormItem(compareDialog, '对比表', expectedName(dbType, fixture.customerTable))
 
       const dcBtn = compareDialog.getByRole('button', { name: '开始对比' })

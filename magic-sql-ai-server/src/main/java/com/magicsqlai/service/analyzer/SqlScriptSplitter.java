@@ -38,6 +38,16 @@ public class SqlScriptSplitter {
             "^\\s*(DECLARE|BEGIN|CREATE\\s+(OR\\s+REPLACE\\s+)?(EDITIONABLE\\s+|NONEDITIONABLE\\s+)?"
                     + "(PROCEDURE|FUNCTION|TRIGGER|PACKAGE|TYPE))\\b",
             Pattern.CASE_INSENSITIVE);
+    /** 语句首部判定（跳过前导空白与行/块注释后匹配），用于 T-SQL 批级语义分派 */
+    private static final Pattern MERGE_STATEMENT = Pattern.compile(
+            "^(?:\\s|--[^\\n]*\\n|/\\*[\\s\\S]*?\\*/)*MERGE\\b", Pattern.CASE_INSENSITIVE);
+    private static final Pattern BEGIN_TRANSACTION = Pattern.compile(
+            "^(?:\\s|--[^\\n]*\\n|/\\*[\\s\\S]*?\\*/)*BEGIN\\s+TRAN(SACTION)?\\b", Pattern.CASE_INSENSITIVE);
+    private static final Pattern TRANSACTION_END = Pattern.compile(
+            "^(?:\\s|--[^\\n]*\\n|/\\*[\\s\\S]*?\\*/)*(COMMIT|ROLLBACK)(\\s+(WORK|TRAN(SACTION)?))?\\b",
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern DECLARE_STATEMENT = Pattern.compile(
+            "^(?:\\s|--[^\\n]*\\n|/\\*[\\s\\S]*?\\*/)*DECLARE\\b", Pattern.CASE_INSENSITIVE);
 
     /**
      * 按方言把脚本切成单条语句。
@@ -68,7 +78,51 @@ public class SqlScriptSplitter {
                 && ROUTINE_HEADER.matcher(t).find() && t.toUpperCase(Locale.ROOT).contains("BEGIN")) {
             return List.of(t);
         }
-        return scanSplit(upper, t);
+        List<String> statements = scanSplit(upper, t);
+        return isGoBatchDialect(upper) ? mergeTSqlBatchScopedStatements(statements) : statements;
+    }
+
+    /**
+     * T-SQL 批级作用域语句合并（仅 SQL Server / Sybase 方言）。
+     *
+     * <p>拆分器默认按分号逐条下发（对标 Navicat/DBeaver 的多语句行为），但 T-SQL 有一类
+     * 构造的语义绑定在<b>批</b>上，逐条独立执行必然失败（2026-09-08 SQLServer 真实执行发现，
+     * 见 docs/sqlserver-real-execution-report-2026-09-08.md）：
+     * <ul>
+     *   <li>{@code DECLARE @v ...}：表变量/局部变量在批结束时释放，后续语句独立执行时
+     *       {@code Must declare the scalar variable "@v"} / 表变量不存在；</li>
+     *   <li>{@code BEGIN TRANSACTION ... COMMIT/ROLLBACK}：显式事务被拆散后提交/回滚语义失效。</li>
+     * </ul>
+     * 规则（GO 已经是批边界，段内不再细分）：
+     * <ul>
+     *   <li>遇到 {@code DECLARE} 起始的语句：从该句起合并到列表末尾（用户写 DECLARE 即整批意图）；</li>
+     *   <li>遇到 {@code BEGIN TRAN(SACTION)} 起始的语句：合并到最近一条 {@code COMMIT}/{@code ROLLBACK}
+     *       （含），其后语句恢复独立；未闭合则合并到末尾。</li>
+     * </ul>
+     */
+    private List<String> mergeTSqlBatchScopedStatements(List<String> statements) {
+        List<String> merged = new ArrayList<>(statements.size());
+        for (int i = 0; i < statements.size(); i++) {
+            String stmt = statements.get(i);
+            if (DECLARE_STATEMENT.matcher(stmt).find()) {
+                merged.add(String.join(";\n", statements.subList(i, statements.size())));
+                return merged;
+            }
+            if (BEGIN_TRANSACTION.matcher(stmt).find()) {
+                int end = statements.size() - 1;
+                for (int j = i + 1; j < statements.size(); j++) {
+                    if (TRANSACTION_END.matcher(statements.get(j)).find()) {
+                        end = j;
+                        break;
+                    }
+                }
+                merged.add(String.join(";\n", statements.subList(i, end + 1)));
+                i = end;
+                continue;
+            }
+            merged.add(stmt);
+        }
+        return merged;
     }
 
     private boolean stripsUnsupportedDelimiterDirectives(String upperDbType) {
@@ -319,6 +373,12 @@ public class SqlScriptSplitter {
                         buf.append(c);
                         continue;
                     }
+                    // SQL Server 的 MERGE 语法要求以分号终止；拆分时丢掉结尾分号会让
+                    // 单独下发的 MERGE 报 errorCode=10713。切分前把分号还给 MERGE 语句，
+                    // 其它语句维持无分号形态（既有行为与既有测试断言不变）。
+                    if (goDialect && MERGE_STATEMENT.matcher(buf).find()) {
+                        buf.append(c);
+                    }
                     flush(out, buf);
                     statementStarted = false;
                     continue;
@@ -329,6 +389,10 @@ public class SqlScriptSplitter {
             if (!lastLine) buf.append('\n');
         }
 
+        // 脚本末尾无分号收尾的 MERGE 同样需要补终止分号（原因见分号切分处的注释）
+        if (goDialect && MERGE_STATEMENT.matcher(buf).find()) {
+            buf.append(';');
+        }
         flush(out, buf);
         return out;
     }

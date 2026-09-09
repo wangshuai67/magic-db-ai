@@ -17,17 +17,20 @@
   14. 导出 INSERT SQL
 """
 import sys, os
+import uuid
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..'))
 
-from tests.config import BASE_URL, MYSQL_DS_ID, MYSQL_DB, check_mysql_available
-from tests.utils import api_post, api_put, assert_exec_success, ok, fail, skip, run_module, get_module_name
+from tests import config as cfg
+from tests.config import BASE_URL, MYSQL_DB, check_mysql_available, get_mysql_ds_id
+from tests.utils import api_get, api_post, api_put, assert_exec_success, ok, fail, skip, run_module, get_module_name
 import requests
 import time
 
-# 测试配置
+# 每次进程生成唯一对象名；所有远端写入均限定在显式配置的测试库。
+RUN_ID = uuid.uuid4().hex[:10]
 TEST_DB = MYSQL_DB
-TEST_TABLE = "wb_edit_test"
-DS_ID = MYSQL_DS_ID
+TEST_TABLE = f"mdb_e2e_{RUN_ID}_wb_edit"
+DS_ID = None
 
 def exec_sql(sql, db=TEST_DB):
     """执行 SQL 并校验内层 success，返回内层 data 对象。
@@ -45,46 +48,42 @@ def query(sql, db=TEST_DB):
     # exec_sql 已经校验过内层 success，这里直接取 data
     return res.get("data", []) or []
 
-_ORIGINAL_GUARD = None
+_ORIGINAL_SAFETY = None
 
 
 def _disable_safety_guard():
-    """临时关闭 SQL 安全守卫（记录原状态供恢复）"""
-    global _ORIGINAL_GUARD
-    try:
-        from tests.utils import api_get
-        safety = api_get("/api/settings/sql-safety").get("data", {})
-        _ORIGINAL_GUARD = safety.get("guardEnabled", False)
-        api_put("/api/settings/sql-safety", {"guardEnabled": False})
-    except Exception:
-        pass
+    """临时关闭 SQL 安全守卫，并保留完整原状态供严格恢复。"""
+    global _ORIGINAL_SAFETY
+    safety = api_get("/api/settings/sql-safety").get("data") or {}
+    assert isinstance(safety.get("guardEnabled"), bool), f"SQL 安全设置结构异常: {safety!r}"
+    _ORIGINAL_SAFETY = safety
+    api_put("/api/settings/sql-safety", {
+        "guardEnabled": False,
+        "readOnlyDefault": bool(safety.get("readOnlyDefault", False)),
+    })
+    current = api_get("/api/settings/sql-safety").get("data") or {}
+    assert current.get("guardEnabled") is False, f"SQL 安全守卫未关闭: {current!r}"
 
 
 def _enable_safety_guard():
-    """恢复 SQL 安全守卫到原来的状态"""
-    try:
-        api_put("/api/settings/sql-safety", {"guardEnabled": bool(_ORIGINAL_GUARD)})
-    except Exception:
-        pass
+    """恢复 SQL 安全守卫到原状态并核验。"""
+    if _ORIGINAL_SAFETY is None:
+        return
+    api_put("/api/settings/sql-safety", {
+        "guardEnabled": _ORIGINAL_SAFETY["guardEnabled"],
+        "readOnlyDefault": bool(_ORIGINAL_SAFETY.get("readOnlyDefault", False)),
+    })
+    current = api_get("/api/settings/sql-safety").get("data") or {}
+    assert current.get("guardEnabled") is _ORIGINAL_SAFETY["guardEnabled"], \
+        f"SQL 安全守卫恢复失败: {current!r}"
+
 
 def setup_module():
-    """初始化：创建测试表并插入数据"""
-    # 临时关闭安全守卫以允许 DROP TABLE
+    """在显式配置库中创建本轮唯一测试表并插入数据。"""
+    assert TEST_DB, "MAGIC_TEST_MYSQL_DATABASE 未配置"
     _disable_safety_guard()
-    # 确保测试数据库存在
-    try:
-        api_post("/api/sql/execute", {
-            "dataSourceId": DS_ID,
-            "databaseName": "mysql",
-            "sql": f"CREATE DATABASE IF NOT EXISTS {TEST_DB}"
-        })
-    except Exception:
-        pass
-    # 清理旧表
-    exec_sql(f"DROP TABLE IF EXISTS {TEST_TABLE}")
-    # 创建表（含日期/JSON/NOT NULL 列用于异常测试）
     exec_sql(f"""
-        CREATE TABLE {TEST_TABLE} (
+        CREATE TABLE `{TEST_TABLE}` (
             id INT PRIMARY KEY AUTO_INCREMENT,
             name VARCHAR(50) NOT NULL,
             email VARCHAR(100),
@@ -96,21 +95,29 @@ def setup_module():
             status TINYINT(1) DEFAULT 1
         )
     """)
-    # 插入初始数据
     exec_sql(f"""
-        INSERT INTO {TEST_TABLE} (name, email, age, city, birthday, extra, status) VALUES
+        INSERT INTO `{TEST_TABLE}` (name, email, age, city, birthday, extra, status) VALUES
         ('张三', 'zhangsan@test.com', 25, '上海', '1990-01-15', '{{\"role\": \"admin\"}}', 1),
         ('李四', 'lisi@test.com', 30, '北京', '1985-06-20', NULL, 0),
         ('王五', 'wangwu@test.com', 28, NULL, NULL, '{{}}', 1)
     """)
 
+
 def teardown_module():
-    """清理测试表"""
+    """按 LIFO 清理唯一测试表、核验 catalog，并恢复安全设置。"""
+    cleanup_errors = []
     try:
-        exec_sql(f"DROP TABLE IF EXISTS {TEST_TABLE}")
-    except Exception:
-        pass
-    _enable_safety_guard()
+        exec_sql(f"DROP TABLE IF EXISTS `{TEST_TABLE}`")
+        assert not query(f"SHOW TABLES LIKE '{TEST_TABLE}'"), \
+            f"清理后表仍在 catalog: {TEST_DB}.{TEST_TABLE}"
+    except Exception as exc:
+        cleanup_errors.append(f"删除/核验测试表失败: {exc}")
+    try:
+        _enable_safety_guard()
+    except Exception as exc:
+        cleanup_errors.append(f"恢复 SQL 安全守卫失败: {exc}")
+    if cleanup_errors:
+        raise AssertionError("; ".join(cleanup_errors))
 
 # ==================== 工具函数（模拟前端行为） ====================
 
@@ -837,12 +844,14 @@ def test_27_boolean_column():
 
 def test_all():
     """运行全部测试"""
+    global DS_ID
     if not check_mysql_available():
         for i in range(1, 28):
             skip(f"数据表格编辑测试-{i:02d}", "MySQL 服务器不可达")
         return
-    setup_module()
+    DS_ID = get_mysql_ds_id()
     try:
+        setup_module()
         test_01_edit_mode_toggle()
         test_02_insert_row()
         test_03_cell_edit_existing_row()

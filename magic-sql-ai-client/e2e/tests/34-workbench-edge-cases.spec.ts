@@ -149,7 +149,7 @@ test.describe('工作台 - 边界情况与错误处理', () => {
     await executeSql(page)
 
     // 验证错误提示出现
-    const errorCard = page.locator('.result-code-wrap.is-error').first()
+    const errorCard = page.locator('.result-code-card.is-error').first()
     await expect(errorCard).toBeVisible({ timeout: 10000 })
 
     // 验证错误图标
@@ -171,7 +171,7 @@ test.describe('工作台 - 边界情况与错误处理', () => {
     await setEditorSql(page, 'SELECT * FROM non_existent_table_xyz')
     await executeSql(page)
 
-    const errorCard = page.locator('.result-code-wrap.is-error').first()
+    const errorCard = page.locator('.result-code-card.is-error').first()
     await expect(errorCard).toBeVisible({ timeout: 10000 })
 
     const errorText = await errorCard.textContent()
@@ -375,12 +375,13 @@ test.describe('工作台 - 边界情况与错误处理', () => {
     await setEditorSql(page, longSql)
     await executeSql(page)
 
-    // 验证能正常执行
-    await expect(page.locator('.ag-root-wrapper').first()).toBeVisible({ timeout: 10000 })
-
-    // 验证列数正确
-    const headers = page.locator('.ag-header-cell')
-    expect(await headers.count()).toBe(100)
+    // AG Grid 会虚拟化横向列，DOM 中不会同时存在 100 个表头。
+    // 首列和滚动到最右后的末列都能渲染，才证明超长列集可用。
+    const resultGrid = page.locator('.result-grid-wrap')
+    await expect(resultGrid.locator('.ag-header-cell[col-id="col0"]')).toBeVisible({ timeout: 10000 })
+    const horizontalScroll = resultGrid.locator('.ag-body-horizontal-scroll-viewport')
+    await horizontalScroll.evaluate((el) => { el.scrollLeft = el.scrollWidth })
+    await expect(resultGrid.locator('.ag-header-cell[col-id="col99"]')).toBeVisible({ timeout: 10000 })
   })
 
   test('列名包含特殊字符 - 空格、中文、符号', async ({ page, request }) => {
@@ -407,12 +408,14 @@ test.describe('工作台 - 边界情况与错误处理', () => {
       await setEditorSql(page, `SELECT * FROM \`${specialTable}\``)
       await executeSql(page)
 
-      // 验证列名正确显示
-      const headers = page.locator('.ag-header-cell-text')
-      await expect(headers).toHaveText(['user id', '用户名称', 'email@address'], { useInnerText: true })
+      // 只检查结果网格；控制台状态网格也使用 AG Grid。
+      const headers = page.locator('.result-grid-wrap .ag-header-cell-text')
+      for (const expected of ['user id', '用户名称', 'email@address']) {
+        await expect(headers.filter({ hasText: expected })).toHaveCount(1)
+      }
 
       // 验证数据正确显示
-      await expect(page.locator('.ag-center-cols-container')).toContainText('张三')
+      await expect(page.locator('.result-grid-wrap .ag-center-cols-container')).toContainText('张三')
 
     } finally {
       await apiExecuteSql(request, {
@@ -430,18 +433,18 @@ test.describe('工作台 - 边界情况与错误处理', () => {
     await executeSql(page)
 
     // 验证有结果
-    await expect(page.locator('.ag-row').first()).toBeVisible()
+    await expect(page.locator('.result-grid-wrap .ag-row').first()).toBeVisible()
 
     // 切换数据库（如果有多个可用）
     const dbSelect = page.locator('.sql-db-select').first()
     await dbSelect.click()
     await page.waitForTimeout(300)
 
-    const options = page.locator('.el-select-dropdown__item')
+    const options = page.locator('.el-select-dropdown:visible .el-select-dropdown__item')
     const optionCount = await options.count()
 
     if (optionCount > 1) {
-      // 选择第二个数据库
+      // 选择当前可见下拉中的第二个数据库
       await options.nth(1).click()
       await page.waitForTimeout(1000)
 
@@ -464,11 +467,11 @@ test.describe('工作台 - 边界情况与错误处理', () => {
     await executeSql(page)
 
     // 右键复制单元格（验证上下文菜单存在）
-    const cell = page.locator('.ag-row[row-index="0"] .ag-cell[col-id="text_field"]').first()
+    const cell = page.locator('.result-grid-wrap .ag-row[row-index="0"] .ag-cell[col-id="text_field"]').first()
     await cell.click({ button: 'right' })
     await page.waitForTimeout(500)
 
-    // 验证没有崩溃，UI 仍然响应
-    await expect(page.locator('.ag-root-wrapper')).toBeVisible()
+    // 验证没有崩溃，结果网格仍然响应
+    await expect(page.locator('.result-grid-wrap .ag-root-wrapper')).toBeVisible()
   })
 })

@@ -70,8 +70,10 @@ def test_all():
             result = _select(oracle_id, probe, 4, 3)["data"]
             assert result.get("success"), f"执行失败: {result.get('message')}"
             values = [list(row.values())[0] for row in result.get("data", [])]
-            assert values == [5, 6, 7], f"翻页结果应为 [5,6,7]，实际 {values}"
-            ok("Oracle 翻页 offset 语义", f"values={values}")
+            # Oracle 返回的是字符串类型，需要转换为整数比较
+            values_int = [int(v) if isinstance(v, str) else v for v in values]
+            assert values_int == [5, 6, 7], f"翻页结果应为 [5,6,7]，实际 {values_int}"
+            ok("Oracle 翻页 offset 语义", f"values={values_int}")
         except Exception as e:
             fail("Oracle 翻页 offset 语义", e, mod)
 

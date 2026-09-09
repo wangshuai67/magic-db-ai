@@ -1,34 +1,86 @@
 """数据工具执行流程测试（同步执行、数据对比脚本、数据迁移执行）— 全流程真实验证
 
-对比/同步跨数据源场景：源 = 本地 MySQL(testdata)，目标 = 第二台 MySQL(默认 DS id=2 / test_magic_db)，
-可通过环境变量 MAGIC_TEST_COMPARE_DS_ID / MAGIC_TEST_COMPARE_DB 覆盖。
+跨数据源 DDL/DML 只在调用方显式提供真实测试授权、源配置、目标数据源和目标库时运行。
 """
 import os
 import time
-from tests.config import *
-from tests.config import check_mysql_available, check_datasource_available
-from tests.utils import api_get, api_post, api_put, ok, fail, skip, run_module, get_module_name
+import uuid
+from tests.config import check_datasource_available
+from tests.utils import (
+    api_get, api_post, api_put, assert_exec_success, fail, get_module_name,
+    ok, run_module, skip,
+)
 
-TARGET_DS_ID = int(os.environ.get("MAGIC_TEST_COMPARE_DS_ID", "2"))
-TARGET_DB = os.environ.get("MAGIC_TEST_COMPARE_DB", "test_magic_db")
-LOCAL_DB = "testdata"
+_TRUTHY = {"1", "true", "yes", "on"}
+_COMPARE_DS_ID_RAW = os.environ.get("MAGIC_TEST_COMPARE_DS_ID", "").strip()
+try:
+    TARGET_DS_ID = int(_COMPARE_DS_ID_RAW) if _COMPARE_DS_ID_RAW else None
+except ValueError:
+    TARGET_DS_ID = None
+TARGET_DB = os.environ.get("MAGIC_TEST_COMPARE_DB", "").strip()
+_SOURCE_DS_ID_RAW = os.environ.get("MAGIC_TEST_MYSQL_DS_ID", "").strip()
+try:
+    SOURCE_DS_ID = int(_SOURCE_DS_ID_RAW) if _SOURCE_DS_ID_RAW else None
+except ValueError:
+    SOURCE_DS_ID = None
+LOCAL_DB = os.environ.get("MAGIC_TEST_MYSQL_DATABASE", "").strip()
 
-CMP_TABLE = "_cmp_t"
-COPY_TABLE = "_cmp_t_copy"
+_CASE_NAMES = (
+    "同步-生成脚本验证", "同步-执行脚本", "数据对比-生成脚本", "数据迁移-预览验证",
+    "数据对比-单表验证", "数据对比-批量验证", "数据对比-执行脚本", "数据迁移-执行",
+    "数据对比-进度查询", "数据迁移-进度查询",
+)
+
+_RUN_SUFFIX = uuid.uuid4().hex[:10]
+CMP_TABLE = f"_cmp_t_{_RUN_SUFFIX}"
+COPY_TABLE = f"_cmp_t_copy_{_RUN_SUFFIX}"
+SYNC_TABLE = f"_sync_t_{_RUN_SUFFIX}"
 
 _cmp_scripts = []         # 用例 3 生成，用例 7 执行
 _transfer_task_id = None  # 用例 8 生成，用例 10 轮询
+_owned_tables = []
+
+
+def _preflight_reason():
+    if os.environ.get("ENABLE_REAL_DB_TESTS", "").strip().lower() not in _TRUTHY:
+        return "[ENV] 真实 DB 测试需显式设置 ENABLE_REAL_DB_TESTS=1/true/yes/on"
+    if SOURCE_DS_ID is None:
+        return "需显式设置 MAGIC_TEST_MYSQL_DS_ID（源数据源）"
+    if not LOCAL_DB:
+        return "需显式设置 MAGIC_TEST_MYSQL_DATABASE（源数据库）"
+    if TARGET_DS_ID is None:
+        return "需显式设置有效 MAGIC_TEST_COMPARE_DS_ID（目标数据源）"
+    if not TARGET_DB:
+        return "需显式设置 MAGIC_TEST_COMPARE_DB（目标数据库）"
+    if TARGET_DS_ID == SOURCE_DS_ID and TARGET_DB == LOCAL_DB:
+        return "目标数据源/数据库必须与源不同"
+    if not check_datasource_available(SOURCE_DS_ID):
+        return f"源数据源 {SOURCE_DS_ID} 不可达"
+    if not check_datasource_available(TARGET_DS_ID):
+        return f"对比目标数据源 {TARGET_DS_ID} 不可达"
+    return ""
+
+
+def _verify_databases():
+    source_dbs = api_get("/api/metadata/databases", {
+        "dataSourceId": SOURCE_DS_ID,
+    }).get("data")
+    target_dbs = api_get("/api/metadata/databases", {
+        "dataSourceId": TARGET_DS_ID,
+    }).get("data")
+    if not isinstance(source_dbs, list) or not isinstance(target_dbs, list):
+        raise AssertionError(f"数据库列表响应结构异常: source={source_dbs!r}, target={target_dbs!r}")
+    if LOCAL_DB not in source_dbs:
+        raise AssertionError(f"源数据库 {LOCAL_DB!r} 不存在于数据源 {SOURCE_DS_ID}")
+    if TARGET_DB not in target_dbs:
+        raise AssertionError(f"目标数据库 {TARGET_DB!r} 不存在于数据源 {TARGET_DS_ID}")
 
 
 def _sql(ds_id, db, sql):
-    """执行 SQL 并校验业务 success 字段（信封 code=200 不代表 SQL 执行成功）"""
-    resp = api_post("/api/sql/execute", {
+    """执行 SQL 并严格校验内层业务结果。"""
+    return assert_exec_success(api_post("/api/sql/execute", {
         "dataSourceId": ds_id, "databaseName": db, "sql": sql,
-    })
-    payload = resp.get("data") or {}
-    if isinstance(payload, dict) and payload.get("success") is False:
-        raise AssertionError(f"SQL 执行失败: {sql[:60]} -> {payload.get('message')}")
-    return payload
+    }))
 
 
 def _fetch_rows(ds_id, db, table):
@@ -36,70 +88,91 @@ def _fetch_rows(ds_id, db, table):
     return [(r.get("id"), r.get("v")) for r in (payload.get("data") or [])]
 
 
-def _disable_guard():
-    """临时关闭 SQL 安全守卫（允许 DROP），返回 (safety, original) 供恢复"""
-    safety = api_get("/api/settings/sql-safety").get("data", {})
-    original = safety.get("guardEnabled", False)
-    if original is True:
+def _read_safety():
+    safety = api_get("/api/settings/sql-safety").get("data")
+    if not isinstance(safety, dict) or not isinstance(safety.get("guardEnabled"), bool):
+        raise AssertionError(f"SQL 安全设置结构异常: {safety!r}")
+    if not isinstance(safety.get("readOnlyDefault"), bool):
+        raise AssertionError(f"SQL 安全设置结构异常: {safety!r}")
+    return safety
+
+
+def _disable_guard(safety):
+    """临时关闭 SQL 安全守卫并回读核验；原状态由调用方持有。"""
+    if safety["guardEnabled"]:
         api_put("/api/settings/sql-safety", {
             "guardEnabled": False,
-            "readOnlyDefault": safety.get("readOnlyDefault", False),
+            "readOnlyDefault": safety["readOnlyDefault"],
         })
-    return safety, original
+        current = _read_safety()
+        if current["guardEnabled"] is not False:
+            raise AssertionError(f"SQL 安全守卫未关闭: {current!r}")
+    return safety
 
 
-def _restore_guard(safety, original):
-    if original is True:
-        api_put("/api/settings/sql-safety", {
-            "guardEnabled": True,
-            "readOnlyDefault": safety.get("readOnlyDefault", False),
-        })
+def _restore_guard(safety):
+    if safety is None:
+        return
+    api_put("/api/settings/sql-safety", {
+        "guardEnabled": safety["guardEnabled"],
+        "readOnlyDefault": safety["readOnlyDefault"],
+    })
+    current = _read_safety()
+    for key in ("guardEnabled", "readOnlyDefault"):
+        if current[key] is not safety[key]:
+            raise AssertionError(f"SQL 安全设置恢复失败: {current!r}")
+
+
+def _create_table(ds_id, db, table, ddl):
+    _sql(ds_id, db, ddl)
+    _owned_tables.append((ds_id, db, table))
 
 
 def _setup_env():
-    """在源/目标两库各建一张数据有差异的同名表：源 (1,a),(2,b)；目标 (1,a),(3,c)"""
+    """在源/目标两库各建一张数据有差异的随机表。"""
     ddl = f"CREATE TABLE `{CMP_TABLE}` (id INT PRIMARY KEY, v VARCHAR(20))"
-    for ds_id, db in ((MYSQL_DS_ID, LOCAL_DB), (TARGET_DS_ID, TARGET_DB)):
-        _sql(ds_id, db, f"DROP TABLE IF EXISTS `{CMP_TABLE}`")
-        _sql(ds_id, db, ddl)
-    _sql(MYSQL_DS_ID, LOCAL_DB, f"INSERT INTO `{CMP_TABLE}` VALUES (1, 'a'), (2, 'b')")
+    for ds_id, db in ((SOURCE_DS_ID, LOCAL_DB), (TARGET_DS_ID, TARGET_DB)):
+        _create_table(ds_id, db, CMP_TABLE, ddl)
+    _sql(SOURCE_DS_ID, LOCAL_DB, f"INSERT INTO `{CMP_TABLE}` VALUES (1, 'a'), (2, 'b')")
     _sql(TARGET_DS_ID, TARGET_DB, f"INSERT INTO `{CMP_TABLE}` VALUES (1, 'a'), (3, 'c')")
 
 
-def _teardown_env():
-    try:
-        safety, original = _disable_guard()
+def _drop_tables(entries):
+    errors = []
+    for ds_id, db, table in entries:
         try:
-            for ds_id, db, table in (
-                (MYSQL_DS_ID, LOCAL_DB, COPY_TABLE),
-                (MYSQL_DS_ID, LOCAL_DB, CMP_TABLE),
-                (TARGET_DS_ID, TARGET_DB, CMP_TABLE),
-            ):
-                try:
-                    _sql(ds_id, db, f"DROP TABLE IF EXISTS `{table}`")
-                except Exception:
-                    pass
-        finally:
-            _restore_guard(safety, original)
-    except Exception:
-        pass
+            _sql(ds_id, db, f"DROP TABLE IF EXISTS `{table}`")
+        except Exception as exc:
+            errors.append(f"{ds_id}/{db}/{table}: {exc}")
+    return errors
+
+
+def _teardown_env():
+    return _drop_tables(dict.fromkeys(reversed(_owned_tables)))
 
 
 def test_all():
     global _cmp_scripts, _transfer_task_id
     mod = get_module_name()
+    _cmp_scripts = []
+    _transfer_task_id = None
+    _owned_tables.clear()
 
-    if not check_mysql_available():
-        for name in ["同步-生成脚本验证", "同步-执行脚本", "数据对比-生成脚本", "数据迁移-预览验证",
-                     "数据对比-单表验证", "数据对比-批量验证", "数据对比-执行脚本", "数据迁移-执行",
-                     "数据对比-进度查询", "数据迁移-进度查询"]:
-            skip(name, "MySQL 服务器不可达")
+    reason = _preflight_reason()
+    if reason:
+        for name in _CASE_NAMES:
+            skip(name, reason)
+        return
+    try:
+        _verify_databases()
+    except Exception as exc:
+        fail("预检", exc, mod)
         return
 
-    # 本地源表（同步/迁移用例使用）
+    # 源库表（同步/迁移用例使用）
     try:
         tables = api_get("/api/metadata/tables", {
-            "dataSourceId": MYSQL_DS_ID, "databaseName": LOCAL_DB,
+            "dataSourceId": SOURCE_DS_ID, "databaseName": LOCAL_DB,
         }).get("data", [])
         first_table = next((t for t in tables if not t.startswith("_cmp")), tables[0] if tables else None)
     except Exception as e:
@@ -109,12 +182,13 @@ def test_all():
     # 对比目标数据源（跨库对比/同步前置）
     target_ok = check_datasource_available(TARGET_DS_ID)
 
-    # 环境准备：真实差异数据（DROP 需临时关闭安全守卫）
+    # 进入写路径前先记录全局状态；最终无论准备是否成功都严格恢复。
     env_ready = False
     guard_ctx = None
     if target_ok:
         try:
-            guard_ctx = _disable_guard()
+            guard_ctx = _read_safety()
+            _disable_guard(guard_ctx)
             _setup_env()
             env_ready = True
         except Exception as e:
@@ -129,7 +203,7 @@ def test_all():
         else:
             try:
                 data = api_post("/api/sync/scripts", {
-                    "sourceDataSourceId": MYSQL_DS_ID,
+                    "sourceDataSourceId": SOURCE_DS_ID,
                     "sourceDatabaseName": LOCAL_DB,
                     "targetDataSourceId": TARGET_DS_ID,
                     "targetDatabaseName": TARGET_DB,
@@ -145,26 +219,27 @@ def test_all():
         if not target_ok:
             skip("同步-执行脚本", f"对比目标数据源 {TARGET_DS_ID} 不可达")
         else:
-            sync_table = "_sync_t"
             try:
-                _sql(MYSQL_DS_ID, LOCAL_DB, f"DROP TABLE IF EXISTS `{sync_table}`")
-                _sql(TARGET_DS_ID, TARGET_DB, f"DROP TABLE IF EXISTS `{sync_table}`")
-                _sql(MYSQL_DS_ID, LOCAL_DB,
-                     f"CREATE TABLE `{sync_table}` (id INT PRIMARY KEY, note VARCHAR(20))")
+                _create_table(
+                    SOURCE_DS_ID, LOCAL_DB, SYNC_TABLE,
+                    f"CREATE TABLE `{SYNC_TABLE}` (id INT PRIMARY KEY, note VARCHAR(20))",
+                )
                 # DDL 后刷新元数据缓存（等价用户点“刷新”），否则元数据接口读到旧缓存
-                api_post("/api/metadata/cache/evict", params={"dataSourceId": MYSQL_DS_ID})
+                api_post("/api/metadata/cache/evict", params={"dataSourceId": SOURCE_DS_ID})
                 api_post("/api/metadata/cache/evict", params={"dataSourceId": TARGET_DS_ID})
                 data = api_post("/api/sync/scripts", {
-                    "sourceDataSourceId": MYSQL_DS_ID,
+                    "sourceDataSourceId": SOURCE_DS_ID,
                     "sourceDatabaseName": LOCAL_DB,
                     "targetDataSourceId": TARGET_DS_ID,
                     "targetDatabaseName": TARGET_DB,
-                    "tableNames": [sync_table],
+                    "tableNames": [SYNC_TABLE],
                 })
                 items = (data["data"] or {}).get("scripts") or []
                 scripts = [it["sql"] for it in items if isinstance(it, dict) and it.get("sql")]
                 assert scripts, "目标缺少表但结构同步脚本为空"
                 assert any("CREATE" in s.upper() for s in scripts), f"脚本不含建表语句: {scripts[:2]}"
+                # 目标已由“缺表才生成 CREATE”证明不存在；执行前登记，覆盖写后验证失败的清理路径。
+                _owned_tables.append((TARGET_DS_ID, TARGET_DB, SYNC_TABLE))
                 result = api_post("/api/sync/execute", {
                     "targetDataSourceId": TARGET_DS_ID,
                     "targetDatabaseName": TARGET_DB,
@@ -172,16 +247,10 @@ def test_all():
                 }).get("data") or {}
                 assert result.get("failed", 0) == 0, f"脚本执行存在失败: {result}"
                 # 地面真值验证：目标库必须能查到该表
-                _sql(TARGET_DS_ID, TARGET_DB, f"SELECT COUNT(*) AS c FROM `{sync_table}`")
+                _sql(TARGET_DS_ID, TARGET_DB, f"SELECT COUNT(*) AS c FROM `{SYNC_TABLE}`")
                 ok("同步-执行脚本", f"{len(scripts)} 条脚本执行成功, 目标表已创建")
             except Exception as e:
                 fail("同步-执行脚本", e, mod)
-            finally:
-                try:
-                    _sql(MYSQL_DS_ID, LOCAL_DB, f"DROP TABLE IF EXISTS `{sync_table}`")
-                    _sql(TARGET_DS_ID, TARGET_DB, f"DROP TABLE IF EXISTS `{sync_table}`")
-                except Exception:
-                    pass
 
         # 3. 数据对比-生成脚本（真实差异，必须生成非空 DML 脚本）
         if not env_ready:
@@ -189,14 +258,14 @@ def test_all():
         else:
             try:
                 cmp_data = api_post("/api/data-compare/compare", {
-                    "sourceDataSourceId": MYSQL_DS_ID,
+                    "sourceDataSourceId": SOURCE_DS_ID,
                     "sourceDatabaseName": LOCAL_DB,
                     "targetDataSourceId": TARGET_DS_ID,
                     "targetDatabaseName": TARGET_DB,
                     "tableName": CMP_TABLE,
                 })["data"]
                 data = api_post("/api/data-compare/scripts", {
-                    "sourceDataSourceId": MYSQL_DS_ID,
+                    "sourceDataSourceId": SOURCE_DS_ID,
                     "sourceDatabaseName": LOCAL_DB,
                     "targetDataSourceId": TARGET_DS_ID,
                     "targetDatabaseName": TARGET_DB,
@@ -219,9 +288,9 @@ def test_all():
         else:
             try:
                 data = api_post("/api/data-transfer/preview", {
-                    "sourceDataSourceId": MYSQL_DS_ID,
+                    "sourceDataSourceId": SOURCE_DS_ID,
                     "sourceDatabaseName": LOCAL_DB,
-                    "targetDataSourceId": MYSQL_DS_ID,
+                    "targetDataSourceId": SOURCE_DS_ID,
                     "targetDatabaseName": LOCAL_DB,
                     "tables": [{
                         "sourceTableName": first_table,
@@ -243,7 +312,7 @@ def test_all():
         else:
             try:
                 result = api_post("/api/data-compare/compare", {
-                    "sourceDataSourceId": MYSQL_DS_ID,
+                    "sourceDataSourceId": SOURCE_DS_ID,
                     "sourceDatabaseName": LOCAL_DB,
                     "targetDataSourceId": TARGET_DS_ID,
                     "targetDatabaseName": TARGET_DB,
@@ -262,7 +331,7 @@ def test_all():
         else:
             try:
                 data = api_post("/api/data-compare/compare-batch", {
-                    "sourceDataSourceId": MYSQL_DS_ID,
+                    "sourceDataSourceId": SOURCE_DS_ID,
                     "sourceDatabaseName": LOCAL_DB,
                     "targetDataSourceId": TARGET_DS_ID,
                     "targetDatabaseName": TARGET_DB,
@@ -292,23 +361,23 @@ def test_all():
                 })
                 result = data.get("data") or {}
                 assert result.get("failed", 0) == 0, f"脚本执行存在失败: {result}"
-                src_rows = _fetch_rows(MYSQL_DS_ID, LOCAL_DB, CMP_TABLE)
+                src_rows = _fetch_rows(SOURCE_DS_ID, LOCAL_DB, CMP_TABLE)
                 tgt_rows = _fetch_rows(TARGET_DS_ID, TARGET_DB, CMP_TABLE)
                 assert src_rows == tgt_rows, f"执行后数据未收敛: 源={src_rows} 目标={tgt_rows}"
                 ok("数据对比-执行脚本", f"执行后两边 {len(tgt_rows)} 行一致")
             except Exception as e:
                 fail("数据对比-执行脚本", e, mod)
 
-        # 8. 数据迁移-执行（同库复制表，验证目标表真实创建）
+        # 8. 数据迁移-执行（预览并确认随机目标不存在后才执行）
         src_table = CMP_TABLE if env_ready else first_table
         if not src_table:
             skip("数据迁移-执行", "源库无表")
         else:
             try:
-                data = api_post("/api/data-transfer/execute", {
-                    "sourceDataSourceId": MYSQL_DS_ID,
+                transfer_payload = {
+                    "sourceDataSourceId": SOURCE_DS_ID,
                     "sourceDatabaseName": LOCAL_DB,
-                    "targetDataSourceId": MYSQL_DS_ID,
+                    "targetDataSourceId": SOURCE_DS_ID,
                     "targetDatabaseName": LOCAL_DB,
                     "tables": [{
                         "sourceTableName": src_table,
@@ -317,7 +386,18 @@ def test_all():
                     }],
                     "transferStructure": True,
                     "transferData": False,
-                })
+                }
+                preview_data = api_post("/api/data-transfer/preview", transfer_payload).get("data")
+                preview_tables = preview_data.get("tables") if isinstance(preview_data, dict) else None
+                assert isinstance(preview_tables, list) and len(preview_tables) == 1, \
+                    f"迁移预览结构异常: {preview_data!r}"
+                preview = preview_tables[0]
+                assert preview.get("sourceTableName") == src_table, f"迁移预览源表异常: {preview!r}"
+                assert preview.get("targetTableName") == COPY_TABLE, f"迁移预览目标表异常: {preview!r}"
+                assert preview.get("existsInTarget") is False, f"随机目标表已存在，拒绝覆盖: {COPY_TABLE}"
+                # 精确预览已证明目标不存在；执行前登记，覆盖异步创建后轮询失败的清理路径。
+                _owned_tables.append((SOURCE_DS_ID, LOCAL_DB, COPY_TABLE))
+                data = api_post("/api/data-transfer/execute", transfer_payload)
                 result = data.get("data") or {}
                 _transfer_task_id = result.get("taskId") if isinstance(result, dict) else None
                 assert _transfer_task_id, f"迁移执行未返回 taskId: {result}"
@@ -325,16 +405,16 @@ def test_all():
                 created = False
                 for _ in range(15):
                     try:
-                        _sql(MYSQL_DS_ID, LOCAL_DB, f"SELECT COUNT(*) AS c FROM `{COPY_TABLE}`")
+                        _sql(SOURCE_DS_ID, LOCAL_DB, f"SELECT COUNT(*) AS c FROM `{COPY_TABLE}`")
                         created = True
                         break
                     except Exception:
                         time.sleep(1)
                 assert created, f"迁移执行后目标表 {COPY_TABLE} 未创建"
                 # 显式刷新元数据缓存后，对象树接口必须能看到新表
-                api_post("/api/metadata/cache/evict", params={"dataSourceId": MYSQL_DS_ID})
+                api_post("/api/metadata/cache/evict", params={"dataSourceId": SOURCE_DS_ID})
                 tbls = api_get("/api/metadata/tables", {
-                    "dataSourceId": MYSQL_DS_ID, "databaseName": LOCAL_DB,
+                    "dataSourceId": SOURCE_DS_ID, "databaseName": LOCAL_DB,
                 }).get("data", [])
                 assert COPY_TABLE in tbls, f"缓存刷新后对象树接口仍无 {COPY_TABLE}"
                 ok("数据迁移-执行", f"taskId={_transfer_task_id}, 目标表已创建")
@@ -384,12 +464,19 @@ def test_all():
             except Exception as e:
                 fail("数据迁移-进度查询", e, mod)
     finally:
-        _teardown_env()
+        cleanup_errors = []
         if guard_ctx:
             try:
-                _restore_guard(*guard_ctx)
-            except Exception:
-                pass
+                _disable_guard(_read_safety())
+            except Exception as exc:
+                cleanup_errors.append(f"清理前关闭 SQL 守卫: {exc}")
+            cleanup_errors.extend(_teardown_env())
+            try:
+                _restore_guard(guard_ctx)
+            except Exception as exc:
+                cleanup_errors.append(f"SQL 安全设置: {exc}")
+        if cleanup_errors:
+            fail("环境清理", "; ".join(cleanup_errors), mod)
 
 
 if __name__ == "__main__":

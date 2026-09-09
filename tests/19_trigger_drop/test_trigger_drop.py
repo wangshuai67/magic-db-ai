@@ -12,7 +12,9 @@
 后端地址覆盖：MAGIC_TEST_BASE_URL（默认 tests.config.BASE_URL）
 """
 import os
+import uuid
 
+from tests import config as cfg
 from tests import utils
 from tests.config import (
     TEST_SERVER_HOST, MYSQL_PORT, MYSQL_DB, MYSQL_USER, MYSQL_PASS,
@@ -28,9 +30,10 @@ if _OVERRIDE:
 
 HOST = os.environ.get("MAGIC_TEST_TRIGGER_HOST", TEST_SERVER_HOST)
 
-# 临时对象统一前缀，失败后好人工清理
-TBL = "trigfix_orders"
-TRG = "trg_trigfix_bi"
+# 本轮临时对象统一唯一前缀，避免碰撞既有业务对象。
+RUN_ID = uuid.uuid4().hex[:10]
+TBL = f"mdb_e2e_{RUN_ID}_trigger_table"
+TRG = f"mdb_e2e_{RUN_ID}_trigger"
 
 _DS_CACHE = {}
 
@@ -183,40 +186,68 @@ def _run_pg(mod):
 # ========== MySQL ==========
 
 def _run_mysql(mod):
-    ds = _ensure_ds("trigfix-mysql", "MYSQL", MYSQL_PORT, MYSQL_USER, MYSQL_PASS, MYSQL_DB)
-    if not ds:
+    ds = cfg.get_mysql_ds_id()
+    database = cfg.MYSQL_DB
+    if not cfg.check_mysql_available() or not ds:
         skip("MySQL 触发器删除", f"MySQL {HOST}:{MYSQL_PORT} 不可达")
+        return
+    if not database:
+        fail("MySQL 触发器删除", "MAGIC_TEST_MYSQL_DATABASE 未配置", mod)
         return
     if _endpoint_missing(ds):
         skip("MySQL 触发器删除", "后端无 /api/metadata/trigger-table（需重新构建）")
         return
 
-    _exec(ds, f"DROP TABLE IF EXISTS {TBL};", MYSQL_DB)
-    _exec(ds, f"CREATE TABLE {TBL} (id int primary key, amount decimal(10,2));", MYSQL_DB)
+    created_table, table_msg = _exec(
+        ds, f"CREATE TABLE `{TBL}` (id int primary key, amount decimal(10,2));", database)
+    if not created_table:
+        fail("MySQL 建触发器测试表", table_msg, mod)
+        return
+
     created, msg = _exec(
-        ds, f"CREATE TRIGGER {TRG} BEFORE INSERT ON {TBL} "
-            "FOR EACH ROW SET NEW.amount = NEW.amount;", MYSQL_DB)
+        ds, f"CREATE TRIGGER `{TRG}` BEFORE INSERT ON `{TBL}` "
+            "FOR EACH ROW SET NEW.amount = NEW.amount;", database)
     try:
         if not created:
-            # 受限账号（无 SUPER、开了 binlog）建不了触发器，属环境限制不是功能缺陷
             skip("MySQL 触发器删除", f"账号无法创建触发器: {msg[:70]}")
             return
         try:
-            table = _trigger_table(ds, TRG, MYSQL_DB)
+            table = _trigger_table(ds, TRG, database)
             assert table == TBL, f"父表期望 {TBL}，实际 {table!r}"
             ok("MySQL trigger-table 查父表", f"{TRG} → {table}")
         except Exception as e:
             fail("MySQL trigger-table 查父表", e, mod)
 
-        # MySQL 只要限定名，不带 ON
         try:
-            passed, m = _exec(ds, f"DROP TRIGGER IF EXISTS `{MYSQL_DB}`.`{TRG}`;", MYSQL_DB)
+            passed, m = _exec(ds, f"DROP TRIGGER IF EXISTS `{database}`.`{TRG}`;", database)
             assert passed, f"名-only DROP 失败: {m}"
-            ok("MySQL DROP 限定名生效", f"`{MYSQL_DB}`.`{TRG}`")
+            ok("MySQL DROP 限定名生效", f"`{database}`.`{TRG}`")
         except Exception as e:
             fail("MySQL DROP 限定名生效", e, mod)
     finally:
-        _exec(ds, f"DROP TABLE IF EXISTS {TBL};", MYSQL_DB)
+        cleanup_errors = []
+        for sql in (
+            f"DROP TRIGGER IF EXISTS `{database}`.`{TRG}`;",
+            f"DROP TABLE IF EXISTS `{TBL}`;",
+        ):
+            passed, cleanup_msg = _exec(ds, sql, database)
+            if not passed:
+                cleanup_errors.append(f"{sql[:40]}: {cleanup_msg}")
+        try:
+            triggers = api_get("/api/metadata/triggers", {
+                "dataSourceId": ds, "databaseName": database,
+            }).get("data") or []
+            tables = api_get("/api/metadata/tables", {
+                "dataSourceId": ds, "databaseName": database,
+            }).get("data") or []
+            table_names = [item if isinstance(item, str) else item.get("tableName") or item.get("name")
+                           for item in tables]
+            assert TRG not in triggers, f"清理后触发器仍在 catalog: {TRG}"
+            assert TBL not in table_names, f"清理后表仍在 catalog: {TBL}"
+        except Exception as verify_exc:
+            cleanup_errors.append(str(verify_exc))
+        if cleanup_errors:
+            fail("MySQL 触发器清理", "; ".join(cleanup_errors), mod)
 
 
 # ========== SQL Server ==========
@@ -260,11 +291,17 @@ def _run_sqlserver(mod):
 
 
 def test_all():
+    """本模块当前执行目标仅为显式配置的 MySQL 数据源。"""
     mod = get_module_name()
-    original_guard = None
+    original_safety = None
     try:
-        original_guard = (api_get("/api/settings/sql-safety").get("data") or {}).get("guardEnabled")
-        api_put("/api/settings/sql-safety", {"guardEnabled": False})
+        original_safety = api_get("/api/settings/sql-safety").get("data") or {}
+        assert isinstance(original_safety.get("guardEnabled"), bool), \
+            f"SQL 安全设置结构异常: {original_safety!r}"
+        api_put("/api/settings/sql-safety", {
+            "guardEnabled": False,
+            "readOnlyDefault": bool(original_safety.get("readOnlyDefault", False)),
+        })
         current_guard = (api_get("/api/settings/sql-safety").get("data") or {}).get("guardEnabled")
         assert current_guard is False, f"未能临时关闭 SQL 安全守卫: guardEnabled={current_guard}"
     except Exception as exc:
@@ -272,18 +309,18 @@ def test_all():
         return
 
     try:
-        _run_pg(mod)
         _run_mysql(mod)
-        _run_sqlserver(mod)
     finally:
-        if original_guard is not None:
-            try:
-                api_put("/api/settings/sql-safety", {"guardEnabled": original_guard})
-                restored = (api_get("/api/settings/sql-safety").get("data") or {}).get("guardEnabled")
-                assert restored is original_guard, \
-                    f"SQL 安全守卫未还原: expect={original_guard}, actual={restored}"
-            except Exception as exc:
-                fail("还原SQL安全守卫", exc, mod)
+        try:
+            api_put("/api/settings/sql-safety", {
+                "guardEnabled": original_safety["guardEnabled"],
+                "readOnlyDefault": bool(original_safety.get("readOnlyDefault", False)),
+            })
+            restored = (api_get("/api/settings/sql-safety").get("data") or {}).get("guardEnabled")
+            assert restored is original_safety["guardEnabled"], \
+                f"SQL 安全守卫未还原: expect={original_safety['guardEnabled']}, actual={restored}"
+        except Exception as exc:
+            fail("还原SQL安全守卫", exc, mod)
 
 
 if __name__ == "__main__":

@@ -9,14 +9,16 @@ SQLITE_DS_ID = 1          # 内置「演示：SQLite 示例库」
 def test_all():
     mod = get_module_name()
 
-    # 用例 1、2 依赖内置 SQLite 示例库(id=1)。该数据源不是每台机器都有（H2 元数据库重建后会丢），
-    # 缺它时应按环境跳过而不是记 FAIL——否则报告里会出现「数据源不存在」这种与被测契约无关的假红。
-    # 同库的 07_backup/test_backup_sqlite.py 已用同一判定。
-    if check_datasource_available(SQLITE_DS_ID):
+    # 用例 1、2 优先依赖内置 SQLite 示例库(id=1)。先核对 dbType，避免 office 环境
+    # 恰好把 id=1 分配给 MySQL 时仍带 databaseName=main，导致无关的权限失败。
+    selected = _find_queryable_datasource()
+    if selected is None:
+        skip("SQL执行响应结构", f"内置 SQLite 示例库(id={SQLITE_DS_ID})不可用，且无可用查询数据源")
+        skip("分页响应结构", f"内置 SQLite 示例库(id={SQLITE_DS_ID})不可用，且无可用查询数据源")
+    elif str(selected.get("dbType", "")).strip().upper() == "SQLITE":
         _sqlite_structure_cases(mod)
     else:
-        skip("SQL执行响应结构", f"内置 SQLite 示例库(id={SQLITE_DS_ID})不可用")
-        skip("分页响应结构", f"内置 SQLite 示例库(id={SQLITE_DS_ID})不可用")
+        _query_structure_cases(mod, selected["id"], selected["databaseName"])
 
     # 3. 统一响应包装验证（所有 API 应返回 code/message/data）
     try:
@@ -59,6 +61,63 @@ def test_all():
             fail("数据源响应结构", "列表为空", mod)
     except Exception as e:
         fail("数据源响应结构", e, mod)
+
+
+def _find_queryable_datasource():
+    """优先返回确认为 SQLite 的演示库，否则返回可用 JDBC 数据源。"""
+    response = api_get("/api/datasource/list")
+    items = response.get("data") or []
+    sqlite = next(
+        (item for item in items
+         if item.get("id") == SQLITE_DS_ID
+         and str(item.get("dbType", "")).upper() == "SQLITE"),
+        None,
+    )
+    if sqlite and check_datasource_available(SQLITE_DS_ID):
+        return sqlite
+
+    for item in items:
+        data_source_id = item.get("id")
+        # Native/non-JDBC sources do not implement /api/sql/execute.
+        if not data_source_id or not item.get("driverClass") or not item.get("databaseName"):
+            continue
+        if check_datasource_available(data_source_id):
+            return item
+    return None
+
+
+def _query_structure_cases(mod, data_source_id, database_name):
+    """用可用 JDBC 数据源验证 SQL 响应 envelope；仅使用只读查询。"""
+    try:
+        data = api_post("/api/sql/execute", {
+            "dataSourceId": data_source_id,
+            "databaseName": database_name,
+            "sql": "SELECT 1 AS col1, 'test' AS col2",
+        })
+        result = data["data"]
+        assert isinstance(result, dict), "SQL 执行 data 应为对象"
+        assert isinstance(result.get("data"), list), "data 应为列表"
+        assert isinstance(result.get("columns"), list), "columns 应为列表"
+        assert len(result["data"]) == 1, f"行数不符: {len(result['data'])}"
+        assert len(result["columns"]) == 2, f"列数不符: {len(result['columns'])}"
+        ok("SQL执行响应结构", f"dataSourceId={data_source_id}, rows=1")
+    except Exception as e:
+        fail("SQL执行响应结构", e, mod)
+
+    try:
+        data = api_post("/api/sql/execute", {
+            "dataSourceId": data_source_id,
+            "databaseName": database_name,
+            "sql": "SELECT 1 AS n UNION ALL SELECT 2 UNION ALL SELECT 3",
+            "offset": 0,
+            "limit": 2,
+        })
+        result = data["data"]
+        assert isinstance(result, dict), "分页响应 data 应为对象"
+        assert "totalRows" in result or "rowCount" in result, "分页响应缺少总数"
+        ok("分页响应结构", f"dataSourceId={data_source_id}")
+    except Exception as e:
+        fail("分页响应结构", e, mod)
 
 
 def _sqlite_structure_cases(mod):

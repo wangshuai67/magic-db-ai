@@ -1,6 +1,9 @@
 """DDL 导出（单表/对象/全库）"""
+import uuid
+
+from tests import config as cfg
 from tests.config import *
-from tests.config import check_mysql_available
+from tests.config import check_mysql_available, get_mysql_ds_id
 from tests.utils import (
     api_get, api_post, assert_exec_success, ok, fail, skip, run_module, get_module_name,
 )
@@ -32,17 +35,17 @@ def test_all():
         skip("对象 DDL", "MySQL 服务器不可达")
         return
 
-    dbs = api_get("/api/metadata/databases", {"dataSourceId": MYSQL_DS_ID})["data"]
-    sys_dbs = {"information_schema", "performance_schema", "sys", "mysql"}
-    db = next((d for d in dbs if d not in sys_dbs), None)
+    ds_id = get_mysql_ds_id()
+    dbs = api_get("/api/metadata/databases", {"dataSourceId": ds_id})["data"]
+    db = cfg.MYSQL_DB if cfg.MYSQL_DB in dbs else None
 
     # 1. 单表 DDL
     if db:
-        table = _find_table(MYSQL_DS_ID, db)
+        table = _find_table(ds_id, db)
         if table:
             try:
                 data = api_get("/api/metadata/ddl/table", {
-                    "dataSourceId": MYSQL_DS_ID, "databaseName": db, "tableName": table,
+                    "dataSourceId": ds_id, "databaseName": db, "tableName": table,
                 })
                 ddl = data["data"]
                 assert ddl and len(str(ddl)) > 0
@@ -50,15 +53,15 @@ def test_all():
             except Exception as e:
                 fail("单表 DDL", e, mod)
         else:
-            skip("单表 DDL", "无表")
+            skip("单表 DDL", "配置库无表")
     else:
-        skip("单表 DDL", "无用户库")
+        skip("单表 DDL", "显式配置的 MySQL 测试库不存在")
 
     # 2. 全库 DDL
     if db:
         try:
             data = api_get("/api/metadata/ddl/database", {
-                "dataSourceId": MYSQL_DS_ID, "databaseName": db,
+                "dataSourceId": ds_id, "databaseName": db,
             })
             ddl = data["data"]
             assert ddl and len(str(ddl)) > 0, "全库 DDL 内容为空"
@@ -66,15 +69,17 @@ def test_all():
         except Exception as e:
             fail("全库 DDL", e, mod)
     else:
-        skip("全库 DDL", "无用户库")
+        skip("全库 DDL", "显式配置的 MySQL 测试库不存在")
 
-    # 3. 对象 DDL（真实创建视图 -> 导出 -> 断言内容 -> 清理）
-    view_db = db or "mysql"
-    view_name = "_test_ddl_export_view"
+    # 3. 对象 DDL（唯一视图 -> 导出 -> 清理 -> catalog 零残留）
+    if not db:
+        skip("对象 DDL", "显式配置的 MySQL 测试库不存在")
+        return
+    view_name = f"mdb_e2e_{uuid.uuid4().hex[:10]}_ddl_view"
     try:
-        _exec_sql(MYSQL_DS_ID, view_db, f"CREATE OR REPLACE VIEW {view_name} AS SELECT 1 AS id")
+        _exec_sql(ds_id, db, f"CREATE VIEW `{view_name}` AS SELECT 1 AS id")
         data = api_get("/api/metadata/ddl/object", {
-            "dataSourceId": MYSQL_DS_ID, "databaseName": view_db,
+            "dataSourceId": ds_id, "databaseName": db,
             "objectKind": "VIEW", "objectName": view_name,
         })
         ddl = str(data["data"] or "")
@@ -84,9 +89,13 @@ def test_all():
         fail("对象 DDL", e, mod)
     finally:
         try:
-            _exec_sql(MYSQL_DS_ID, view_db, f"DROP VIEW IF EXISTS {view_name}")
-        except Exception:
-            pass
+            _exec_sql(ds_id, db, f"DROP VIEW IF EXISTS `{view_name}`")
+            views = api_get("/api/metadata/views", {
+                "dataSourceId": ds_id, "databaseName": db,
+            }).get("data") or []
+            assert view_name not in views, f"清理后视图仍在 catalog: {view_name}"
+        except Exception as cleanup_exc:
+            fail("对象 DDL 清理", cleanup_exc, mod)
 
 
 if __name__ == "__main__":

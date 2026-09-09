@@ -1,4 +1,4 @@
-﻿"""
+"""
 测试 routine-source 端点（存储过程/函数源码查看）
 
 覆盖：
@@ -10,12 +10,14 @@
 """
 import sys
 import os
+import uuid
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
+from tests import config as cfg
 from tests.utils import (
-    api_get, api_post, ok, fail, skip, env_skip,
-    assert_success, assert_data, assert_fields
+    api_get, api_post, api_put, ok, fail, skip, env_skip,
+    assert_success, assert_data, assert_exec_success, assert_fields
 )
 from tests.config import (
     MYSQL_DS_ID, MYSQL_HOST, MYSQL_PORT, MYSQL_DB,
@@ -110,43 +112,84 @@ def _test_sqlserver_editable_source():
 
 
 def _test_mysql_readonly_source():
-    """MySQL 存储过程源码只读，且 DEFINER 应被剥离"""
+    """MySQL 存储过程源码只读，且 DEFINER 应被剥离。"""
     name = "MySQL 只读源码 + DEFINER 清理"
+    ds_id = cfg.get_mysql_ds_id()
+    database = cfg.MYSQL_DB
 
-    if not _check_datasource_reachable(MYSQL_DS_ID, "MySQL", MYSQL_HOST, MYSQL_PORT):
+    if not _check_datasource_reachable(ds_id, "MySQL", MYSQL_HOST, MYSQL_PORT):
+        return
+    if not database:
+        fail(name, "MAGIC_TEST_MYSQL_DATABASE 未配置", "03_metadata")
         return
 
-    try:
-        # 需要提前在测试数据库创建带 DEFINER 的存储过程
-        # CREATE DEFINER=`root`@`localhost` PROCEDURE test_proc() BEGIN SELECT 1; END;
-        result = api_get("/api/metadata/routine-source", params={
-            "dataSourceId": MYSQL_DS_ID,
-            "databaseName": MYSQL_DB or "testdata",
-            "objectKind": "procedure",
-            "objectName": "test_proc"  # 或其他已存在的存储过程
-        })
+    routine_name = f"mdb_e2e_{uuid.uuid4().hex[:10]}_proc"
+    original_safety = None
 
+    def execute(sql):
+        response = api_post("/api/sql/execute", {
+            "dataSourceId": ds_id,
+            "databaseName": database,
+            "sql": sql,
+        })
+        return assert_exec_success(response, f"routine SQL ({sql[:40]})")
+
+    try:
+        original_safety = assert_data(api_get("/api/settings/sql-safety"), "SQL安全设置")
+        assert isinstance(original_safety.get("guardEnabled"), bool), \
+            f"SQL安全设置结构异常: {original_safety!r}"
+        api_put("/api/settings/sql-safety", {
+            "guardEnabled": False,
+            "readOnlyDefault": bool(original_safety.get("readOnlyDefault", False)),
+        })
+        execute(f"CREATE PROCEDURE `{routine_name}`() BEGIN SELECT 1 AS result; END")
+
+        result = api_get("/api/metadata/routine-source", params={
+            "dataSourceId": ds_id,
+            "databaseName": database,
+            "objectKind": "procedure",
+            "objectName": routine_name,
+        })
         assert_success(result)
         data = assert_data(result, name)
         assert_fields(data, ["source", "editable", "readOnlyReason", "dbType"], name)
-
         assert data["dbType"] == "MYSQL", f"{name}: dbType 应为 MYSQL"
         assert data["editable"] is False, f"{name}: MySQL 存储过程应为只读"
         assert "只读" in data["readOnlyReason"], f"{name}: readOnlyReason 应包含'只读'"
 
         source = data["source"]
-        assert len(source) > 0, f"{name}: source 不应为空"
-        assert "CREATE" in source.upper(), f"{name}: source 应包含 CREATE"
-
-        # 关键验证：DEFINER 应被剥离
+        assert len(source) > 0 and "CREATE" in source.upper(), f"{name}: source 内容异常"
         import re
         definer_pattern = r'DEFINER\s*=\s*`[^`]+`@`[^`]+`'
-        if re.search(definer_pattern, source, re.IGNORECASE):
-            raise AssertionError(f"{name}: source 仍包含 DEFINER 子句，未被清理")
-
+        assert not re.search(definer_pattern, source, re.IGNORECASE), \
+            f"{name}: source 仍包含 DEFINER 子句，未被清理"
         ok(name, f"editable=False, DEFINER 已清理, source length={len(source)}")
     except Exception as e:
         fail(name, e, "03_metadata")
+    finally:
+        cleanup_errors = []
+        if original_safety is not None:
+            try:
+                execute(f"DROP PROCEDURE IF EXISTS `{routine_name}`")
+                rows = execute(
+                    "SELECT ROUTINE_NAME FROM information_schema.ROUTINES "
+                    f"WHERE ROUTINE_SCHEMA = '{database}' AND ROUTINE_NAME = '{routine_name}'"
+                ).get("data") or []
+                assert not rows, f"清理后过程仍在 catalog: {database}.{routine_name}"
+            except Exception as cleanup_exc:
+                cleanup_errors.append(f"过程清理失败: {cleanup_exc}")
+            try:
+                api_put("/api/settings/sql-safety", {
+                    "guardEnabled": original_safety["guardEnabled"],
+                    "readOnlyDefault": bool(original_safety.get("readOnlyDefault", False)),
+                })
+                restored = assert_data(api_get("/api/settings/sql-safety"), "恢复后SQL安全设置")
+                assert restored.get("guardEnabled") is original_safety["guardEnabled"], \
+                    f"SQL安全守卫恢复失败: {restored!r}"
+            except Exception as restore_exc:
+                cleanup_errors.append(f"SQL安全守卫恢复失败: {restore_exc}")
+        if cleanup_errors:
+            fail(f"{name}-清理", "; ".join(cleanup_errors), "03_metadata")
 
 
 def _test_postgres_readonly_source():

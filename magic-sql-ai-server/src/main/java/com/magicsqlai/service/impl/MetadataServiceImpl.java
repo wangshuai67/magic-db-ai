@@ -1400,9 +1400,27 @@ public class MetadataServiceImpl implements MetadataService {
             return "EXEC sp_rename '" + schema + "." + oldName.replace("'", "''") + "', '" + newName.replace("'", "''") + "'";
         }
 
-        // Oracle, DM, GBase8s, Informix
-        if (dbType.contains("ORACLE") || dbType.contains("DM")
-                || dbType.contains("GBASE8S") || dbType.contains("INFORMIX")) {
+        // Oracle, DM：RENAME 语句不支持 schema 限定名（ORA-03001 未实施的功能，
+        // 2026-09-08 XE 实测），跨 schema 重命名必须走 ALTER TABLE schema.old RENAME TO new。
+        // schema 只认 schemaName —— Oracle 的 databaseName 是 service/SID 不是用户，
+        // 拿它兜底会拼出 "XE"."t" 这类无效限定；schemaName 缺省时退回裸 RENAME
+        // （作用于登录用户的默认 schema）。DM 兼容该语法；
+        // GBase8s / Informix 维持原 RENAME 形式（各自的 rename 语义未实库验证）。
+        if (dbType.contains("ORACLE") || dbType.contains("DM")) {
+            String qOld = quoteName(oldName, dbType);
+            String qNeu = quoteName(newName, dbType);
+            if (schemaName != null && !schemaName.isEmpty()) {
+                String schema = quoteName(schemaName, dbType);
+                if (isView) {
+                    // 视图改名没有 ALTER 形式，只能 RENAME 裸名：作用对象是连接默认
+                    // schema，跨 schema 的视图重命名是 Oracle 本身的语法限制。
+                    return "RENAME " + qOld + " TO " + qNeu;
+                }
+                return "ALTER TABLE " + schema + "." + qOld + " RENAME TO " + qNeu;
+            }
+            return "RENAME " + qOld + " TO " + qNeu;
+        }
+        if (dbType.contains("GBASE8S") || dbType.contains("INFORMIX")) {
             String qOld = quoteName(oldName, dbType);
             String qNeu = quoteName(newName, dbType);
             return "RENAME " + qOld + " TO " + qNeu;

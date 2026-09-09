@@ -65,7 +65,11 @@ function buildDialect(db: typeof testDbs[number]): DbDialect {
     return {
       dbType: 'Oracle',
       config: db,
-      getDatabaseName: () => db.username.toUpperCase(),
+      // Oracle 的树节点是 schema：用专用 E2E_TEST 而不是登录用户的 SYSTEM——
+      // SYSTEM 自带几百张系统表，对象树分批渲染下夹具表排在后面批次，
+      // 搜索只过滤已加载节点，会 20s 找不到表（2026-09-08 实测）。
+      // E2E_TEST 表少一页装得下，建表/清理由 execute 的 databaseName 切上下文完成。
+      getDatabaseName: () => 'E2E_TEST',
       getSchemaName: () => undefined,
       quoteId: (id) => `"${id}"`,
       normalizeId: (id) => id.toUpperCase(),
@@ -288,7 +292,13 @@ for (const db of testDbs) {
         await clickContextMenuPath(page, ['删除表'])
         const confirmBox = page.locator('.el-message-box').last()
         await expect(confirmBox).toBeVisible({ timeout: 10_000 })
-        await expect(confirmBox).toContainText(`确定要删除表 "${dialect.normalizeId(tableName)}"`)
+        // 确认弹窗文案按方言分叉：MySQL 风格是「确定要删除表 "xxx"」；
+        // SQLServer / Oracle 的 DROP 带方言守卫（IF OBJECT_ID / PL/SQL 包装），
+        // 弹窗显示「确定要执行以下删除语句吗」+ 完整方言化语句。两种都算正确确认。
+        const confirmText = db.dbType === 'SQLServer' || db.dbType === 'Oracle'
+          ? /确定要执行以下删除语句[\s\S]*(DROP TABLE|EXECUTE IMMEDIATE)/
+          : `确定要删除表 "${dialect.normalizeId(tableName)}"`
+        await expect(confirmBox).toContainText(confirmText)
         const [dropResponse] = await Promise.all([
           page.waitForResponse(
             (res) =>
@@ -333,9 +343,16 @@ for (const db of testDbs) {
   })
 }
 
-// 声明不在测试范围内的方言
-for (const db of activeDbs.filter((d) => !testDbs.includes(d) && (d.dbType === 'Oracle' || d.dbType === 'SQLServer'))) {
-  test.describe(`对象树表节点右键菜单 - ${db.dbType} [SKIPPED]`, () => {
+// 声明不在测试范围内的方言。按 dbType 去重：单方言运行时（如只启用 Oracle），
+// 另一方言的 Test 与 Test-Clean 两个槽位都不在 testDbs 里，不去重会生成
+// 两个同名 describe，Playwright 直接报 duplicate test title 拒绝收集。
+const skippedDialects = [...new Set(
+  activeDbs
+    .filter((d) => !testDbs.includes(d) && (d.dbType === 'Oracle' || d.dbType === 'SQLServer'))
+    .map((d) => d.dbType),
+)]
+for (const dbType of skippedDialects) {
+  test.describe(`对象树表节点右键菜单 - ${dbType} [SKIPPED]`, () => {
     test.skip('环境变量 E2E_TREE_MENU_DB_TYPES 未包含此方言或无 -Clean 配置', () => {})
   })
 }

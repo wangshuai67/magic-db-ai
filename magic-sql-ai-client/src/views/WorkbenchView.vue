@@ -1325,7 +1325,7 @@ type WorkbenchConn = {
   name: string
   dbType: string
   host: string
-  status: 'online' | 'warning' | 'offline' | 'unknown'
+  status?: 'online' | 'warning' | 'offline' | 'unknown'
   environment?: 'TEST' | 'SIT' | 'DEV' | 'UAT' | 'STAGING' | 'PROD'
 }
 
@@ -2342,6 +2342,12 @@ function revealOutputPanel() {
 const dsStore = useDataSourceStore()
 const connections = computed(() => {
   if (!dsStore.dataSourceList.length) return []
+  // 注意不要在这里读取 getConnectionState().status：状态是响应式的，任何连接的
+  // 状态流转（点击展开触发 lazy load 的 loading→online 等）都会让本 computed
+  // 重算 → navTreeData 生成新数组 → el-tree 的 :data 引用变化触发整树重建，
+  // 用户已展开的其他连接全部被折叠（2026-09-08 用户实测报告）。
+  // 连接状态点的 class 由模板直接调 getConnStatus() 自行建立响应式依赖，
+  // 不经过树数据。当前也没有任何消费方读取 connections.value[].status。
   return dsStore.dataSourceList
     .filter(x => typeof x.id === 'number')
     .map(x => ({
@@ -2352,7 +2358,6 @@ const connections = computed(() => {
       port: x.port || 0,
       databaseName: x.databaseName || '',
       username: x.username || '',
-      status: dsStore.getConnectionState(Number(x.id)).status,
       environment: x.environment
     }))
 })
@@ -9643,6 +9648,7 @@ async function runCtx(item: CtxMenuItem) {
         'tool-server-monitor-slow': 'slow',
         'tool-server-monitor-variables': 'variables'
       }
+      setBrowserContextFromNode(data)
       serverMonitorInitialAction.value = actionByMenu[item.action] || 'open'
       toolServerMonitorVisible.value = true
       break
@@ -9669,6 +9675,9 @@ async function runCtx(item: CtxMenuItem) {
         'tool-data-dictionary-export-markdown': 'export-markdown',
         'tool-data-dictionary-copy': 'copy'
       }
+      // 与生成器同模式：弹窗 initialTable/initialDatabase 取自 browserContext，
+      // 右键进入前必须写入右键目标（2026-09-08 实测：不设则字典打开后表为空）
+      setBrowserContextFromNode(data)
       dataDictionaryInitialAction.value = actionByMenu[item.action] || 'open'
       toolDataDictionaryVisible.value = true
       break
@@ -9698,6 +9707,10 @@ async function runCtx(item: CtxMenuItem) {
         'tool-data-generator-last-rules': 'last-rules',
         'tool-data-generator-tasks': 'tasks'
       }
+      // 必须先把右键目标写入 browserContext：弹窗的 initialTable/initialDatabase/
+      // initialSchemaName 全部取自它。漏掉时（2026-09-08 实测）表下拉为空，
+      // applyInitialAction 静默返回，用户视角「快速生成点了没反应」。
+      setBrowserContextFromNode(data)
       dataGeneratorInitialAction.value = actionByMenu[item.action] || 'open'
       toolDataGeneratorVisible.value = true
       break
@@ -9720,7 +9733,14 @@ function openTableDesigner(mode: 'create' | 'alter', node?: NavNode) {
     return
   }
   const dbName = node?.dbName ?? node?.parentDbName ?? selectedWorkbenchDb.value ?? ''
-  const schemaName = node?.schemaName
+  // SCHEMA_ONLY 方言（Oracle/DM）树上的「库」节点就是 schema：节点的 schemaName 为空，
+  // dbName 才是 schema 名。不兜底会让设计器 DDL 不带 schema 限定，CREATE 落到
+  // 连接默认 schema（如 Oracle 的 SYSTEM），REFERENCES 再报 ORA-00942（2026-09-08 实测）。
+  let schemaName = node?.schemaName
+  if (!schemaName && node && (node.nodeKind === 'database' || node.nodeKind === 'folder')
+      && node.dbName && getSchemaStrategy(node.dbType || '') === 'SCHEMA_ONLY') {
+    schemaName = node.dbName
+  }
   const tableName = mode === 'alter' && node ? (node.tableKey ?? node.name) : undefined
 
   if (mode === 'alter' && tableName) {
@@ -11226,7 +11246,9 @@ function toActiveConnection(c: WorkbenchConn) {
     name: c.name,
     dbType: c.dbType,
     host: c.host,
-    status: c.status,
+    // 连接状态在调用时实时读取（事件处理器内求值，不进入树数据的响应式依赖）；
+    // connections computed 已不再携带 status —— 那会让 navTreeData 随状态流转重建
+    status: dsStore.getConnectionState(c.id).status,
     environment: inferEnvironment(c)
   }
 }
@@ -11266,7 +11288,8 @@ function setBrowserContextFromNode(node: NavNode) {
     connectionName: c.name,
     dbType: c.dbType,
     host: c.host,
-    status: c.status,
+    // 调用时实时读取连接状态（事件处理器内求值），connections computed 不再携带 status
+    status: dsStore.getConnectionState(c.id).status,
     environment: inferEnvironment(c),
     database,
     schemaName,

@@ -66,9 +66,9 @@ async function prepareTestEnv(request: APIRequestContext): Promise<TestContext> 
     )`,
   })
 
-  // 插入 20 行测试数据
+  // 插入 203 行，覆盖已加载、当前页和全量三种导出范围。
   const values: string[] = []
-  for (let i = 1; i <= 20; i++) {
+  for (let i = 1; i <= 203; i++) {
     values.push(`(${i}, 'Product${i}', ${10.50 + i}, ${i * 10}, 'Category${i % 3 + 1}')`)
   }
 
@@ -143,12 +143,18 @@ async function downloadAndRead(download: Download): Promise<string> {
 }
 
 async function clickExportOption(page: Page, optionText: string): Promise<Download> {
-  const exportBtn = page.locator('.result-data-toolbar button').filter({ hasText: '导出' }).first()
+  const exportBtn = page.locator('.result-data-toolbar button[aria-label="导出"]').first()
   await exportBtn.click()
   await page.waitForTimeout(300)
 
   const downloadPromise = page.waitForEvent('download', { timeout: 30000 })
   await page.locator('.el-dropdown-menu:visible .el-dropdown-menu__item').filter({ hasText: optionText }).first().click()
+
+  if (optionText.startsWith('全量导出')) {
+    const fullExportDialog = page.locator('.el-message-box:visible').filter({ hasText: '全量导出' }).first()
+    await expect(fullExportDialog).toBeVisible({ timeout: 5000 })
+    await fullExportDialog.getByRole('button', { name: '完成后自动下载' }).click()
+  }
 
   return await downloadPromise
 }
@@ -178,8 +184,8 @@ test.describe('工作台 - 导出功能验证', () => {
     const download = await clickExportOption(page, '导出已加载数据(.csv)')
     const content = await downloadAndRead(download)
 
-    // 验证 CSV 格式
-    const lines = content.split('\n').filter(l => l.trim())
+    // Windows 下载使用 CRLF，解析时统一去掉行尾回车。
+    const lines = content.trimEnd().split(/\r?\n/).filter(l => l.trim())
     expect(lines.length).toBeGreaterThanOrEqual(6) // 表头 + 5 行数据
 
     // 验证表头
@@ -315,27 +321,24 @@ test.describe('工作台 - 导出功能验证', () => {
     await setEditorSql(page, `SELECT id, product_name FROM \`${ctx.tableName}\` ORDER BY id`)
     await executeSql(page)
 
-    // 设置每页 5 条
-    const pageSizeSelect = page.locator('.result-page-size').first()
-    await pageSizeSelect.click()
-    await page.locator('.el-select-dropdown__item').filter({ hasText: '100/页' }).first().click()
-    await page.waitForTimeout(500)
+    const [pageResponse] = await Promise.all([
+      page.waitForResponse(res => res.url().includes('/api/sql/execute/select') && res.request().method() === 'POST', { timeout: 30000 }),
+      page.locator('.result-data-pager button.btn-next').click(),
+    ])
+    const pagePayload = JSON.parse(pageResponse.request().postData() || '{}')
+    expect(pagePayload.offset).toBe(100)
+    expect(pagePayload.limit).toBe(100)
+    await expect(page.locator('.result-grid-wrap')).toContainText('Product101')
 
-    // 跳转到第 2 页
-    const pageInput = page.locator('.el-pagination .el-pagination__jump input').first()
-    await pageInput.fill('2')
-    await page.keyboard.press('Enter')
-    await page.waitForTimeout(1000)
-
-    // 导出当前页
     const download = await clickExportOption(page, '导出当前页(.csv)')
     const content = await downloadAndRead(download)
+    const lines = content.trimEnd().split(/\r?\n/).filter(l => l.trim())
 
-    const lines = content.split('\n').filter(l => l.trim())
-
-    // 验证导出的是第 2 页的数据（假设每页 100 条，则第 2 页应该是空的或没有数据）
-    // 由于我们只有 20 行数据，第 2 页应该没有数据或者是根据实际分页设置
-    // 这里需要根据实际情况调整断言
+    expect(lines).toHaveLength(101)
+    expect(content).toContain('Product101')
+    expect(content).toContain('Product200')
+    expect(content).not.toContain('Product100\r\n')
+    expect(content).not.toContain('Product201')
   })
 
   test('全量导出 - 验证导出所有数据', async ({ page }) => {
@@ -343,26 +346,14 @@ test.describe('工作台 - 导出功能验证', () => {
     await setEditorSql(page, `SELECT id, product_name FROM \`${ctx.tableName}\` ORDER BY id`)
     await executeSql(page)
 
-    // 设置每页只显示 5 条（但全量导出应该导出全部 20 条）
-    const pageSizeSelect = page.locator('.result-page-size').first()
-    await pageSizeSelect.click()
-    await page.locator('.el-select-dropdown__item').filter({ hasText: '100/页' }).first().click()
-    await page.waitForTimeout(500)
-
     const download = await clickExportOption(page, '全量导出(.csv)')
     const content = await downloadAndRead(download)
+    const lines = content.trimEnd().split(/\r?\n/).filter(l => l.trim())
 
-    const lines = content.split('\n').filter(l => l.trim())
-
-    // 验证导出了全部 20 行数据（加表头共 21 行）
-    expect(lines.length).toBe(21)
-
-    // 验证包含第一行和最后一行
+    expect(lines).toHaveLength(204)
     expect(content).toContain('Product1')
-    expect(content).toContain('Product20')
-
-    // 验证 id 从 1 到 20
-    for (let i = 1; i <= 20; i++) {
+    expect(content).toContain('Product203')
+    for (let i = 1; i <= 203; i++) {
       expect(content).toContain(`Product${i}`)
     }
   })
@@ -372,39 +363,31 @@ test.describe('工作台 - 导出功能验证', () => {
     await setEditorSql(page, `SELECT id, product_name FROM \`${ctx.tableName}\` WHERE id > 9999`)
     await executeSql(page)
 
-    const exportBtn = page.locator('.result-data-toolbar button').filter({ hasText: '导出' }).first()
+    const exportBtn = page.locator('.result-data-toolbar button[aria-label="导出"]').first()
     await exportBtn.click()
     await page.waitForTimeout(300)
 
-    // 尝试导出空结果
     const menuItem = page.locator('.el-dropdown-menu:visible .el-dropdown-menu__item').filter({ hasText: '导出已加载数据(.csv)' }).first()
-
-    // 验证是否有提示或能正常导出空文件
     const downloadPromise = page.waitForEvent('download', { timeout: 5000 }).catch(() => null)
     await menuItem.click()
-
     const download = await downloadPromise
 
     if (download) {
       const content = await downloadAndRead(download)
-      const lines = content.split('\n').filter(l => l.trim())
-
-      // 空结果应该只有表头
+      const lines = content.trimEnd().split(/\r?\n/).filter(l => l.trim())
       expect(lines.length).toBeLessThanOrEqual(1)
     } else {
-      // 如果没有下载，应该有提示消息
       const message = page.locator('.el-message').first()
       await expect(message).toBeVisible({ timeout: 5000 })
     }
   })
 
-  test('导出特殊字符数据 - 验证转义', async ({ page, request }) => {
-    // 插入包含特殊字符的数据
+  test('导出特殊字符和 Unicode 数据 - 验证编码与转义', async ({ page, request }) => {
     await apiExecuteSql(request, {
       dataSourceId: ctx.dsId,
       databaseName: ctx.dbName,
       sql: `INSERT INTO \`${ctx.tableName}\` (id, product_name, price, quantity, category)
-            VALUES (999, 'Product "Special", with comma', 99.99, 1, 'Test,Category')`,
+            VALUES (999, '中文😀 "Special", with comma', 99.99, 1, '测试,Category')`,
     })
 
     await openWorkbench(page, ctx)
@@ -414,15 +397,13 @@ test.describe('工作台 - 导出功能验证', () => {
     const download = await clickExportOption(page, '导出已加载数据(.csv)')
     const content = await downloadAndRead(download)
 
-    // 验证特殊字符被正确转义
     expect(content).toContain('999')
-    expect(content).toContain('Special')
+    expect(content).toContain('中文😀')
+    expect(content).toContain('测试,Category')
 
-    // CSV 应该用引号包裹包含逗号的字段
-    const lines = content.split('\n').filter(l => l.trim())
+    const lines = content.trimEnd().split(/\r?\n/).filter(l => l.trim())
     const dataLine = lines[1]
-
-    // 验证至少包含引号（用于转义）
-    expect(dataLine).toMatch(/["']/)
+    expect(dataLine).toContain('""Special""')
+    expect(dataLine).toMatch(/^999,"中文😀 ""Special"", with comma","测试,Category"$/)
   })
 })

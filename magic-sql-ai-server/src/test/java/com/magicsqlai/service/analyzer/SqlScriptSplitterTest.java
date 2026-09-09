@@ -185,4 +185,90 @@ class SqlScriptSplitterTest {
             assertTrue(out.stream().anyMatch(s -> s.contains("/")));
         }
     }
+
+    @Nested
+    @DisplayName("T-SQL 批级语义：MERGE 终止分号与批作用域合并（2026-09-08 SQLServer 真实执行缺陷）")
+    class TSqlBatchSemantics {
+        @Test
+        void mergeStatementKeepsTerminatingSemicolon() {
+            // SQL Server 的 MERGE 语法要求以分号终止，拆分时丢分号会报 errorCode=10713
+            String sql = "MERGE INTO t AS tgt USING s ON tgt.id = s.id\n"
+                    + "WHEN MATCHED THEN UPDATE SET tgt.v = s.v\n"
+                    + "WHEN NOT MATCHED THEN INSERT (id, v) VALUES (s.id, s.v);";
+            List<String> out = split("SQLSERVER", sql);
+            assertEquals(1, out.size());
+            assertTrue(out.get(0).trim().endsWith(";"), "MERGE 语句必须保留终止分号");
+        }
+
+        @Test
+        void mergeWithoutTrailingSemicolonGetsOne() {
+            String sql = "MERGE INTO t AS tgt USING s ON tgt.id = s.id WHEN MATCHED THEN UPDATE SET tgt.v = s.v";
+            List<String> out = split("SQLSERVER", sql);
+            assertEquals(1, out.size());
+            assertTrue(out.get(0).trim().endsWith(";"));
+        }
+
+        @Test
+        void mergeAfterLeadingCommentStillKeepsSemicolon() {
+            String sql = "-- 同步目标表\n/* 批注释 */ MERGE INTO t AS tgt USING s ON tgt.id = s.id WHEN MATCHED THEN UPDATE SET tgt.v = s.v;";
+            List<String> out = split("SQLSERVER", sql);
+            assertEquals(1, out.size());
+            assertTrue(out.get(0).trim().endsWith(";"));
+        }
+
+        @Test
+        void nonMergeStatementsKeepSemicolonStripped() {
+            // 既有行为：普通语句切分后不带分号（不能因 MERGE 修复改变）
+            assertEquals(List.of("SELECT 1", "SELECT 2"), split("SQLSERVER", "SELECT 1; SELECT 2"));
+        }
+
+        @Test
+        void declareMergesWithFollowingStatementsIntoOneBatch() {
+            // 表变量/局部变量是批级作用域：DECLARE 后整段必须一批下发，否则
+            // "Must declare the scalar variable" / 表变量不存在
+            String sql = "DECLARE @t TABLE (name NVARCHAR(50));\n"
+                    + "INSERT INTO @t SELECT name FROM dbo.users;\n"
+                    + "SELECT * FROM @t;";
+            List<String> out = split("SQLSERVER", sql);
+            assertEquals(1, out.size());
+            assertTrue(out.get(0).contains("DECLARE @t"));
+            assertTrue(out.get(0).contains("INSERT INTO @t"));
+            assertTrue(out.get(0).contains("SELECT * FROM @t"));
+        }
+
+        @Test
+        void explicitTransactionMergesThroughCommit() {
+            String sql = "BEGIN TRANSACTION;\n"
+                    + "INSERT INTO dbo.users (name) VALUES (N'tx');\n"
+                    + "COMMIT TRANSACTION;\n"
+                    + "SELECT 1;";
+            List<String> out = split("SQLSERVER", sql);
+            assertEquals(2, out.size());
+            assertTrue(out.get(0).contains("BEGIN TRANSACTION"));
+            assertTrue(out.get(0).contains("COMMIT TRANSACTION"));
+            assertEquals("SELECT 1", out.get(1));
+        }
+
+        @Test
+        void rollbackAlsoClosesMergedTransactionBatch() {
+            String sql = "BEGIN TRAN;\nINSERT INTO t VALUES (1);\nROLLBACK;\nSELECT 2;";
+            List<String> out = split("SQLSERVER", sql);
+            assertEquals(2, out.size());
+            assertTrue(out.get(0).contains("ROLLBACK"));
+        }
+
+        @Test
+        void batchScopedMergingNotAppliedToMysql() {
+            // 合批规则仅 T-SQL：MySQL 的普通多语句行为不变
+            assertEquals(2, split("MYSQL", "SELECT 1; SELECT 2").size());
+        }
+
+        @Test
+        void statementsAfterGoSegmentRemainIndependent() {
+            // GO 是批边界：GO 前后的语句不被合批规则跨段吞并
+            String sql = "CREATE TABLE #a (id INT)\nGO\nSELECT 1; SELECT 2";
+            List<String> out = split("SQLSERVER", sql);
+            assertEquals(3, out.size());
+        }
+    }
 }

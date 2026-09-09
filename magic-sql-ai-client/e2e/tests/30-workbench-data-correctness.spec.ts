@@ -67,9 +67,9 @@ async function prepareTestEnv(request: APIRequestContext): Promise<TestContext> 
     )`,
   })
 
-  // 插入测试数据（100 行，用于分页测试）
+  // 插入 203 行，覆盖两个完整分页和不足一页的尾页。
   const values: string[] = []
-  for (let i = 1; i <= 100; i++) {
+  for (let i = 1; i <= 203; i++) {
     values.push(`('User${i}', ${20 + (i % 50)}, ${50 + (i % 50)}, '${i % 2 === 0 ? 'active' : 'inactive'}')`)
   }
 
@@ -149,19 +149,21 @@ async function executeSql(page: Page) {
 }
 
 async function getCellValue(page: Page, rowIndex: number, colId: string): Promise<string> {
-  const cell = page.locator(`.ag-row[row-index="${rowIndex}"] .ag-cell[col-id="${colId}"]`).first()
+  const cell = page.locator(`.result-grid-wrap .ag-row[row-index="${rowIndex}"] .ag-cell[col-id="${colId}"]`).first()
   await expect(cell).toBeVisible({ timeout: 5000 })
   return (await cell.textContent()) || ''
 }
 
 async function getAllVisibleRowsData(page: Page, columns: string[]): Promise<Record<string, string>[]> {
   const rows: Record<string, string>[] = []
-  const rowCount = await page.locator('.ag-row').count()
+  const renderedRows = page.locator('.result-grid-wrap .ag-center-cols-container .ag-row')
+  const rowCount = await renderedRows.count()
 
   for (let i = 0; i < rowCount; i++) {
+    const renderedRow = renderedRows.nth(i)
     const row: Record<string, string> = {}
     for (const col of columns) {
-      row[col] = await getCellValue(page, i, col)
+      row[col] = (await renderedRow.locator(`.ag-cell[col-id="${col}"]`).textContent()) || ''
     }
     rows.push(row)
   }
@@ -212,17 +214,10 @@ test.describe('工作台 - 数据正确性验证', () => {
   test('分页数据完整性验证 - 翻页后数据变化', async ({ page }) => {
     await openWorkbench(page, ctx)
 
-    // 设置每页 10 条
     await setEditorSql(page, `SELECT id, name FROM \`${ctx.tableName}\` ORDER BY id`)
     await executeSql(page)
 
-    // 修改每页条数为 10
-    const pageSizeSelect = page.locator('.result-page-size').first()
-    await pageSizeSelect.click()
-    await page.locator('.el-select-dropdown__item').filter({ hasText: '100/页' }).first().click()
-    await page.waitForTimeout(500)
-
-    // 记录第 1 页的前 3 行数据
+    // 默认每页 100 条，记录第 1 页的前 3 行数据
     const page1Row1 = await getCellValue(page, 0, 'id')
     const page1Row2 = await getCellValue(page, 1, 'id')
     const page1Row3 = await getCellValue(page, 2, 'id')
@@ -231,17 +226,17 @@ test.describe('工作台 - 数据正确性验证', () => {
     expect(page1Row2).toBe('2')
     expect(page1Row3).toBe('3')
 
-    // 切换到第 2 页
-    await page.locator('.el-pagination button.btn-next').first().click()
-    await page.waitForTimeout(1000)
+    // 切换到第 2 页，并确认请求了 offset=100 的下一页。
+    const [pageResponse] = await Promise.all([
+      page.waitForResponse(res => res.url().includes('/api/sql/execute/select') && res.request().method() === 'POST', { timeout: 30000 }),
+      page.locator('.result-data-pager button.btn-next').click(),
+    ])
+    const pagePayload = JSON.parse(pageResponse.request().postData() || '{}')
+    expect(pagePayload.offset).toBe(100)
+    expect(pagePayload.limit).toBe(100)
 
-    // 验证第 2 页的数据不同（如果有第 2 页）
-    const page2Rows = await page.locator('.ag-row').count()
-    if (page2Rows > 0) {
-      const page2Row1 = await getCellValue(page, 0, 'id')
-      // 第 2 页第一行应该是 id = 101 或更大（取决于每页条数）
-      expect(parseInt(page2Row1)).toBeGreaterThan(parseInt(page1Row3))
-    }
+    const page2Row1 = await getCellValue(page, 0, 'id')
+    expect(page2Row1).toBe('101')
   })
 
   test('排序结果正确性验证 - 升序降序', async ({ page }) => {
@@ -288,18 +283,15 @@ test.describe('工作台 - 数据正确性验证', () => {
     await setEditorSql(page, `SELECT id, name, status FROM \`${ctx.tableName}\` LIMIT 50`)
     await executeSql(page)
 
-    // 在客户端筛选框输入 "active"
+    // 使用不会同时命中 active 的关键词，验证客户端筛选后的实际渲染行。
     const filterInput = page.locator('.result-filter input[type="text"]').first()
-    await filterInput.fill('active')
+    await filterInput.fill('inactive')
     await page.waitForTimeout(800)
 
-    // 获取所有可见行
     const visibleRows = await getAllVisibleRowsData(page, ['id', 'name', 'status'])
-
-    // 验证所有行的 status 都包含 "active"
     expect(visibleRows.length).toBeGreaterThan(0)
     for (const row of visibleRows) {
-      expect(row.status.toLowerCase()).toContain('active')
+      expect(row.status.toLowerCase()).toBe('inactive')
     }
 
     // 清空筛选
@@ -307,7 +299,7 @@ test.describe('工作台 - 数据正确性验证', () => {
     await page.waitForTimeout(500)
 
     // 验证行数恢复
-    const allRows = await page.locator('.ag-row').count()
+    const allRows = await page.locator('.result-grid-wrap .ag-row').count()
     expect(allRows).toBeGreaterThan(visibleRows.length)
   })
 

@@ -200,7 +200,7 @@ class MetadataServiceRenameSqlTest {
         assertEquals("EXEC sp_rename '[dbo].o''t', 'n''t'", onlySql());
     }
 
-    // ── Oracle / DM：RENAME ... TO ───────────────────────────────────────────
+    // ── Oracle / DM：schema 缺省走裸 RENAME，带 schema 走 ALTER TABLE ────────
 
     @Test
     void oracle_generatesRenameTo() throws Exception {
@@ -210,10 +210,27 @@ class MetadataServiceRenameSqlTest {
     }
 
     @Test
-    void oracle_ignoresSchemaName() throws Exception {
-        // Oracle 的 RENAME 语法本身不支持 schema 限定（跨 schema 需 ALTER TABLE ... RENAME），
-        // 当前实现直接丢弃 schemaName，锁定该现状
+    void oracle_usesSchemaQualifiedName() throws Exception {
+        // Oracle 的 RENAME 语法不支持 schema 限定名（ORA-03001，2026-09-08 XE 实测）；
+        // 带 schemaName 时必须生成 ALTER TABLE schema.old RENAME TO new 才能跨 schema 生效。
         rename("ORACLE", null, "hr", "orders", "orders_bak", "table");
+
+        assertEquals("ALTER TABLE \"hr\".\"orders\" RENAME TO \"orders_bak\"", onlySql());
+    }
+
+    @Test
+    void oracle_ignoresDatabaseNameAsSchema() throws Exception {
+        // databaseName 是 service/SID（如 XE）不是用户名，不能拿它兜底当 schema，
+        // 否则拼出 "XE"."t" 这类无效限定；缺 schemaName 时退回裸 RENAME。
+        rename("ORACLE", "XE", null, "orders", "orders_bak", "table");
+
+        assertEquals("RENAME \"orders\" TO \"orders_bak\"", onlySql());
+    }
+
+    @Test
+    void oracle_viewRenameStaysBareRename() throws Exception {
+        // 视图改名没有 ALTER 形式，带 schema 也只能裸 RENAME（作用登录用户默认 schema）
+        rename("ORACLE", null, "hr", "orders", "orders_bak", "view");
 
         assertEquals("RENAME \"orders\" TO \"orders_bak\"", onlySql());
     }

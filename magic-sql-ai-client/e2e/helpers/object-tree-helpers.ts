@@ -155,13 +155,19 @@ export async function expectTreeContextMenuInvariant(
 export async function expandTreeNode(page: Page, target: ObjectTreeNodeTarget, timeout = 20_000): Promise<Locator> {
   const node = treeNode(page, target)
   await expect(node, `对象树节点不可见: ${String(target.name)}`).toBeVisible({ timeout })
-  const expanded = await node.evaluate(element => element.classList.contains('is-expanded')).catch(() => false)
-  if (!expanded) {
-    const switcher = node.locator(':scope > .el-tree-node__content .el-tree-node__expand-icon').first()
-    await expect(switcher, `对象树节点不可展开: ${String(target.name)}`).toBeVisible({ timeout })
-    await switcher.click()
-  }
-  await expect(node).toHaveClass(/is-expanded/, { timeout })
+  // 点击箭头存在落空竞争（Oracle XE 偶发首次点击不生效；2026-09-08 SQLServer 实测
+  // 折叠节点同样预置 children 容器，「容器是否存在」不能判定点击是否生效）。
+  // 因此保留原版单次点击语义：每轮重试 = 重新执行「读状态 → 必要时点一次 → 验证」，
+  // 点击前用 is-expanded class 快照判断，class 翻转后绝不再点，避免二次点击折叠。
+  await expect(async () => {
+    const expandedBefore = await node.evaluate(element => element.classList.contains('is-expanded')).catch(() => false)
+    if (!expandedBefore) {
+      const switcher = node.locator(':scope > .el-tree-node__content .el-tree-node__expand-icon').first()
+      await expect(switcher).toBeVisible({ timeout: 5_000 })
+      await switcher.click({ timeout: 5_000 })
+    }
+    await expect(node).toHaveClass(/is-expanded/, { timeout: 5_000 })
+  }, `对象树节点不可展开: ${String(target.name)}`).toPass({ timeout })
   await expect(node.locator(':scope > .el-tree-node__content .el-tree-node__loading-icon')).toHaveCount(0, { timeout })
   return node
 }

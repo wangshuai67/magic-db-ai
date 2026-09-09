@@ -676,3 +676,90 @@ def get_module_name():
     if mod and mod.__name__:
         return mod.__name__.split(".")[-2] if "." in mod.__name__ else mod.__name__
     return "unknown"
+
+
+def ensure_test_datasource(name, db_type, host, port, database, username, password, skip_reason="数据源不可用"):
+    """
+    确保测试数据源存在并可连接，返回数据源 ID。
+
+    如果数据源不存在则创建，如果连接失败则抛出 pytest.skip。
+    用于需要特定数据库连接的测试模块。
+
+    Args:
+        name: 数据源名称
+        db_type: 数据库类型（如 "SQLServer", "MySQL"）
+        host: 主机地址
+        port: 端口
+        database: 数据库名
+        username: 用户名
+        password: 密码
+        skip_reason: 跳过测试时的原因说明
+
+    Returns:
+        int: 数据源 ID
+
+    Raises:
+        pytest.skip: 当数据源无法连接时
+    """
+    import pytest
+
+    # 检查 TCP 连通性
+    from . import config as _cfg
+    ok_tcp, err = _cfg.check_tcp(host, port)
+    if not ok_tcp:
+        pytest.skip(f"{skip_reason} — TCP 探测失败: {err}")
+
+    # 查找已存在的数据源
+    try:
+        list_result = api_get("/api/datasource/list")
+        datasources = list_result.get("data", [])
+        for ds in datasources:
+            if (ds.get("name") == name or
+                (ds.get("dbType") == db_type and
+                 ds.get("host") == host and
+                 ds.get("port") == port and
+                 ds.get("databaseName") == database)):
+                ds_id = ds["id"]
+                # 测试连接
+                test_result = api_post(f"/api/datasource/{ds_id}/test")
+                if test_result.get("data") is True:
+                    return ds_id
+                else:
+                    # 连接失败，删除后重建
+                    api_delete(f"/api/datasource/{ds_id}")
+                    break
+    except Exception as e:
+        # 查询失败不影响创建流程
+        pass
+
+    # 创建新数据源
+    try:
+        create_body = {
+            "name": name,
+            "dbType": db_type,
+            "host": host,
+            "port": port,
+            "databaseName": database,
+            "username": username,
+            "password": password
+        }
+        create_result = api_post("/api/datasource", create_body)
+        ds_id = create_result.get("data", {}).get("id")
+
+        if not ds_id:
+            pytest.skip(f"{skip_reason} — 创建数据源失败")
+
+        # 测试连接
+        test_result = api_post(f"/api/datasource/{ds_id}/test")
+        if test_result.get("data") is not True:
+            msg = test_result.get("message", "连接测试失败")
+            pytest.skip(f"{skip_reason} — {msg}")
+
+        return ds_id
+
+    except ApiError as e:
+        if e.is_env:
+            pytest.skip(f"{skip_reason} — {e.env_reason}")
+        pytest.skip(f"{skip_reason} — {str(e)}")
+    except Exception as e:
+        pytest.skip(f"{skip_reason} — {str(e)}")

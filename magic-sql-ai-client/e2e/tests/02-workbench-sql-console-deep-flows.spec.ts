@@ -355,20 +355,30 @@ for (const db of getRelationalDatabases()) {
       const pager = page.locator('.result-data-pager')
       await expect(pager).toBeVisible({ timeout: 20000 })
 
-      // 改每页 100 条：offset 归零、limit 跟着变
+      // 改每页 500 条：必须发起新请求，offset 归零、limit 跟着变。
+      // 默认页大小本来就是 100，重复选择 100 不会触发 Element Plus 的 change 事件。
       await page.locator('.result-page-size .el-select__wrapper, .result-page-size .el-input__wrapper').first().click()
-      const option = page.locator('.el-select-dropdown__item').filter({ hasText: /^100\// }).last()
-      await expect(option).toBeVisible({ timeout: 15000 })
+      const option500 = page.locator('.el-select-dropdown:visible .el-select-dropdown__item').filter({ hasText: /^500\// }).first()
+      await expect(option500).toBeVisible({ timeout: 15000 })
       const [sizeRes] = await Promise.all([
         page.waitForResponse(r => isSelectCall(r.url()) && r.request().method() === 'POST', { timeout: 60000 }),
-        option.click(),
+        option500.click(),
       ])
       const sizePayload = JSON.parse(sizeRes.request().postData() || '{}')
-      expect(sizePayload.limit).toBe(100)
+      expect(sizePayload.limit).toBe(500)
       expect(sizePayload.offset).toBe(0)
       await expect(page.locator('.result .result-grid-wrap')).toContainText('row_0001', { timeout: 20000 })
 
-      // 翻到第 2 页：offset 必须是 100，且能看到第 101 行
+      // 改回 100 条后再翻到第 2 页：offset 必须是 100，且能看到第 101 行。
+      await page.locator('.result-page-size .el-select__wrapper, .result-page-size .el-input__wrapper').first().click()
+      const option100 = page.locator('.el-select-dropdown:visible .el-select-dropdown__item').filter({ hasText: /^100\// }).first()
+      const [resetRes] = await Promise.all([
+        page.waitForResponse(r => isSelectCall(r.url()) && r.request().method() === 'POST', { timeout: 60000 }),
+        option100.click(),
+      ])
+      const resetPayload = JSON.parse(resetRes.request().postData() || '{}')
+      expect(resetPayload.limit).toBe(100)
+      expect(resetPayload.offset).toBe(0)
       const page2 = pager.locator('.el-pager li.number').filter({ hasText: /^2$/ }).first()
       await expect(page2).toBeVisible({ timeout: 15000 })
       const [pageRes] = await Promise.all([

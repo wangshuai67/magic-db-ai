@@ -115,10 +115,12 @@ def test_all():
         return
 
     try:
-        database_name, tables = _find_user_db_with_tables(cfg.MYSQL_DS_ID)
-        assert database_name and tables, "未找到有表的用户库"
+        database_name = cfg.MYSQL_DB
+        assert database_name, "MAGIC_TEST_MYSQL_DATABASE 未配置"
+        tables = _list_table_names(cfg.MYSQL_DS_ID, database_name)
+        assert tables, f"配置库 {database_name!r} 中没有源表"
         source_table = tables[0]
-        target_table = f"{source_table}_transfer_{uuid.uuid4().hex[:8]}"
+        target_table = f"mdb_e2e_{uuid.uuid4().hex[:10]}_transfer"
         ok("数据迁移-源表发现", f"{database_name}.{source_table}")
     except Exception as exc:
         fail("数据迁移-源表发现", exc, mod)

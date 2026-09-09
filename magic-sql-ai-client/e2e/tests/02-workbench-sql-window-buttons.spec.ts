@@ -294,11 +294,12 @@ test.describe('SQL 窗口 - 执行控制按钮', () => {
     }
   })
 
-  test('停止按钮在执行中出现', async ({ page, request }) => {
+  test('停止按钮在执行中出现', async ({ page, request, errorMonitor }) => {
     const db = pickDb()
     if (!db) test.skip()
     const { dsId, name } = await prepareDataSource(request, db.dbType)
     test.slow()
+    errorMonitor.allowRequestFailure(/\/api\/sql\/execute\/select(?:\?.*)?$/, /(?:ERR_ABORTED|aborted|cancelled|canceled)/i)
     try {
       await openWorkspace(page)
       await selectDataSource(page, name)
@@ -388,6 +389,13 @@ test.describe('SQL 窗口 - 编辑器工具按钮', () => {
     test.slow()
     try {
       await openWorkspace(page)
+      await selectDataSource(page, name)
+      const dbSelect = page.locator('.sql-db-select').first()
+      await dbSelect.click()
+      const dbOption = page.locator('.el-select-dropdown:visible .el-select-dropdown__item').filter({ hasText: db.databaseName }).first()
+      await expect(dbOption).toBeVisible({ timeout: 10000 })
+      await dbOption.click()
+      await expect(dbSelect).toContainText(db.databaseName, { timeout: 10000 })
       await typeSqlInEditor(page, 'SELECT 1')
       await page.waitForTimeout(300)
 

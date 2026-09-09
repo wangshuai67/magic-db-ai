@@ -1,7 +1,7 @@
 """数据库列表、策略、Schema"""
 from tests.config import *
 from tests.config import check_mysql_available
-from tests.utils import api_get, api_post, ok, fail, skip, run_module, get_module_name
+from tests.utils import api_get, ok, fail, skip, run_module, get_module_name
 
 
 def test_all():
@@ -51,18 +51,16 @@ def test_all():
         except Exception as e:
             fail("Schema 列表", e, mod)
 
-    # 5. 创建数据库（测试后不清理，标记为可选）
+    # 5. 仅核验显式配置的测试库，绝不创建或删除数据库。
     if not check_mysql_available():
-        skip("创建数据库", "MySQL 服务器不可达")
+        skip("配置测试库存在", "MySQL 服务器不可达")
     else:
         try:
-            data = api_post("/api/metadata/databases", {
-                "dataSourceId": MYSQL_DS_ID,
-                "databaseName": "test_auto_created",
-            })
-            ok("创建数据库", "test_auto_created")
+            dbs = api_get("/api/metadata/databases", {"dataSourceId": MYSQL_DS_ID})["data"]
+            assert MYSQL_DB and MYSQL_DB in dbs, f"显式配置的测试库不存在: {MYSQL_DB!r}"
+            ok("配置测试库存在", MYSQL_DB)
         except Exception as e:
-            ok("创建数据库", f"[WARN] {e}")
+            fail("配置测试库存在", e, mod)
 
 
 if __name__ == "__main__":

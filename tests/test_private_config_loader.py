@@ -116,6 +116,31 @@ print(json.dumps({
             self.assertEqual([], remaining)
             self.assertNotIn("ENABLE_REAL_DB_TESTS", os.environ)
 
+    def test_runner_applies_env_before_importing_test_utils(self):
+        code = (
+            "import json, sys\n"
+            "from unittest.mock import patch\n"
+            "import tests.run_all as runner\n"
+            "with patch.object(runner, 'load_test_module', return_value=(object(), lambda: None)):\n"
+            "    runner.main(argv=['--env', 'local'], modules=[], discover_datasources=False, write_report=False)\n"
+            "import tests.config as cfg\n"
+            "print(json.dumps({'profile': cfg._ENV, 'utils_loaded': 'tests.utils' in sys.modules}))\n"
+        )
+        env = {
+            key: value
+            for key, value in os.environ.items()
+            if not key.startswith("MAGIC_TEST_")
+            and key not in {"MAGIC_DB_PRIVATE_ROOT", "ENABLE_REAL_DB_TESTS"}
+        }
+        env["PYTHONPATH"] = str(REPO_ROOT)
+        completed = subprocess.run(
+            [sys.executable, "-c", code], cwd=REPO_ROOT, env=env,
+            text=True, encoding="utf-8", capture_output=True, check=True,
+        )
+        result = json.loads(completed.stdout.strip().splitlines()[-1])
+        self.assertEqual("local", result["profile"])
+        self.assertTrue(result["utils_loaded"])
+
     def test_local_profile_reads_in_repo_overlay(self):
         """local 是唯一允许把 overlay 放在仓库内的 profile。
 

@@ -14,6 +14,7 @@ ai_streaming = importlib.import_module("tests.04_ai.test_ai_streaming")
 design_stream = importlib.import_module("tests.04_ai.test_design_table_stream")
 data_transfer = importlib.import_module("tests.05_data_tools.test_data_transfer")
 data_transfer_real = importlib.import_module("tests.05_data_tools.test_data_transfer_real")
+data_tools_execute = importlib.import_module("tests.05_data_tools.test_data_tools_execute")
 backup = importlib.import_module("tests.07_backup.test_backup")
 
 
@@ -226,6 +227,41 @@ class DataTransferContractTest(unittest.TestCase):
             "databaseName": "demo",
             "sql": "SHOW TABLES LIKE 'copy'",
         }, api_post.call_args_list[0].args[1])
+
+    def test_execute_suite_uses_unique_owned_fixture_names(self):
+        names = {
+            data_tools_execute.CMP_TABLE,
+            data_tools_execute.COPY_TABLE,
+            data_tools_execute.SYNC_TABLE,
+        }
+        self.assertEqual(3, len(names))
+        self.assertTrue(all(name.startswith("_") and len(name) > len("_cmp_t") for name in names))
+        self.assertNotIn("_cmp_t", names)
+        self.assertNotIn("_cmp_t_copy", names)
+        self.assertNotIn("_sync_t", names)
+
+    def test_execute_suite_rejects_malformed_sql_result(self):
+        with patch.object(data_tools_execute, "api_post", return_value={"code": 200, "data": {}}):
+            with self.assertRaisesRegex(AssertionError, "内层 success"):
+                data_tools_execute._sql(31, "demo", "CREATE TABLE t(id INT)")
+
+    def test_execute_suite_cleanup_attempts_each_owned_table(self):
+        entries = [(31, "source", "a"), (32, "target", "b")]
+        with patch.object(data_tools_execute, "_sql", side_effect=[RuntimeError("first"), {}]) as sql:
+            errors = data_tools_execute._drop_tables(entries)
+        self.assertEqual(2, sql.call_count)
+        self.assertEqual(1, len(errors))
+        self.assertIn("31/source/a", errors[0])
+
+    def test_execute_suite_deduplicates_registered_cleanup_targets(self):
+        entries = [(31, "source", "a"), (31, "source", "a")]
+        data_tools_execute._owned_tables[:] = entries
+        try:
+            with patch.object(data_tools_execute, "_sql", return_value={}) as sql:
+                data_tools_execute._teardown_env()
+            self.assertEqual(1, sql.call_count)
+        finally:
+            data_tools_execute._owned_tables.clear()
 
 
 class BackupContractTest(unittest.TestCase):
