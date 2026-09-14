@@ -520,6 +520,22 @@ const isWorkspace = computed(() => route.path === '/workspace')
 const statusContext = computed(() => wb.browserContext || wb.executionContext)
 const themeLabel = computed(() => accountThemeOptions.value.find(item => item.value === ui.themeMode)?.label || translateOr('layout.themeAuto', '跟随系统'))
 const accentLabel = computed(() => accountAccentOptions.value.find(item => item.value === ui.accentColor)?.label || translateOr('layout.accentBlue', '蓝色'))
+
+// 连接中心是布局级弹窗。工作台内切换连接只更新 query，导航完成后关闭弹窗，
+// 避免旧的连接列表遮挡已经切换的工作台上下文。
+watch(
+  () => [route.path, route.query.connectionId] as const,
+  ([path, connectionId], [previousPath, previousConnectionId]) => {
+    if (
+      showConnections.value &&
+      path === '/workspace' &&
+      (path !== previousPath || connectionId !== previousConnectionId)
+    ) {
+      showConnections.value = false
+    }
+  }
+)
+
 const passwordRules = computed<FormRules>(() => ({
   currentPassword: [
     {

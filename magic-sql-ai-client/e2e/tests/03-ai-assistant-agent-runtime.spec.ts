@@ -89,7 +89,7 @@ async function openAiComposer(page: Page) {
   if (!(await chip.isVisible().catch(() => false))) {
     const dock = page.locator('.ai-floating-dock').first()
     await expect(dock).toBeVisible({ timeout: 15000 })
-    await dock.click()
+    await dock.locator('[data-testid="ai-dock-button"]').first().click()
     const dockMenu = page.locator('.ai-dock-modal-mask').first()
     await expect(dockMenu).toBeVisible({ timeout: 10000 })
     await dockMenu.locator('.ai-dock-entry').filter({ hasText: 'AI SQL 助手' }).first().click()
@@ -97,14 +97,19 @@ async function openAiComposer(page: Page) {
   await expect(chip).toBeVisible({ timeout: 10000 })
 }
 
-async function chooseModeAction(page: Page, mode: 'Ask' | 'Agent', action: string) {
+// 2026-09-10 改版对齐：模式项为 .ai-mode-option（智能/执行/草稿/工具），
+// 旧 Ask → 草稿模式、旧 Agent → 工具模式；选模式菜单保持打开，选动作才关闭。
+async function chooseModeAction(page: Page, mode: '草稿模式' | '工具模式' | '智能模式' | '执行模式', action: string) {
   await openAiComposer(page)
   await page.locator('.ai-composer-chip').first().click()
-  const popover = page.locator('.ai-mode-popover').first()
+  let popover = page.locator('.ai-mode-popover').first()
   await expect(popover).toBeVisible({ timeout: 10000 })
-  await popover.locator('.ai-mode-tab').filter({ hasText: mode }).click()
-  await popover.locator('.ai-action-item').filter({ hasText: action }).click()
-  await expect(popover).toBeHidden({ timeout: 10000 })
+  await popover.locator('.ai-mode-option').filter({ hasText: mode }).first().click()
+  // 模式切换重渲染弹层，旧引用会脱离文档，必须重新查询
+  popover = page.locator('.ai-mode-popover').first()
+  await expect(popover).toBeVisible({ timeout: 10000 })
+  await popover.locator('.ai-action-item').filter({ hasText: action }).first().click()
+  await expect(page.locator('.ai-mode-popover').first()).toBeHidden({ timeout: 10000 })
 }
 
 async function sendPrompt(page: Page, prompt: string) {
@@ -114,7 +119,7 @@ async function sendPrompt(page: Page, prompt: string) {
 }
 
 async function sendAgentQuery(page: Page, prompt: string) {
-  await chooseModeAction(page, 'Agent', '查询数据')
+  await chooseModeAction(page, '工具模式', '查询数据')
   await sendPrompt(page, prompt)
 }
 
@@ -237,10 +242,14 @@ test.describe('AI 助手 Agent Runtime - mock 路由与状态机', () => {
 
     await expect.poll(() => captured.length).toBe(1)
     expect(captured[0].prompt).toBe('统计今天订单数量')
-    expect(captured[0].context).toMatchObject({
-      databaseName: null,
-      schemaName: null,
-    })
+    // 环境里有连接时上下文带当前库名（string），没有则为 null——两种都合法，
+    // 不能假设空环境（2026-09-10 基线环境残留连接后此断言误红）
+    expect(
+      captured[0].context.databaseName === null || typeof captured[0].context.databaseName === 'string'
+    ).toBe(true)
+    expect(
+      captured[0].context.schemaName === null || typeof captured[0].context.schemaName === 'string'
+    ).toBe(true)
     expect(
       captured[0].context.dataSourceId === null
       || (
@@ -257,7 +266,7 @@ test.describe('AI 助手 Agent Runtime - mock 路由与状态机', () => {
     await expect(page.locator('.ai-msg.ai').last()).toContainText('查询完成：共有 42 条订单。')
   })
 
-  test('Agent · 生成但不执行回落 Ask generate SSE，且不请求 agent runs', async ({ page }) => {
+  test('草稿模式 · 生成 SQL 只生成不执行（回落 generate SSE），且不请求 agent runs', async ({ page }) => {
     const generatePayloads: Array<Record<string, unknown>> = []
     let agentRunCount = 0
     await page.route('**/api/ai/agent/runs', async (route) => {
@@ -284,7 +293,7 @@ test.describe('AI 助手 Agent Runtime - mock 路由与状态机', () => {
     })
 
     await prepareWorkspace(page)
-    await chooseModeAction(page, 'Agent', '生成但不执行')
+    await chooseModeAction(page, '草稿模式', '生成 SQL')
     await sendPrompt(page, '生成一条 users 查询')
 
     await expect.poll(() => generatePayloads.length).toBe(1)
@@ -293,7 +302,7 @@ test.describe('AI 助手 Agent Runtime - mock 路由与状态机', () => {
     await expect(page.locator('.ai-msg.ai').last()).toContainText('SELECT id FROM users')
   })
 
-  test('Ask 模式下 /agent 命令强制进入 Agent Runtime 并剥离命令前缀', async ({ page }) => {
+  test('智能模式（默认）下 /agent 命令强制进入 Agent Runtime 并剥离命令前缀', async ({ page }) => {
     const captured: AgentRunPayload[] = []
     await page.route('**/api/ai/agent/runs', async (route) => {
       captured.push(route.request().postDataJSON() as AgentRunPayload)
@@ -307,7 +316,7 @@ test.describe('AI 助手 Agent Runtime - mock 路由与状态机', () => {
 
     await prepareWorkspace(page)
     await openAiComposer(page)
-    await expect(page.locator('.ai-composer-chip')).toContainText('Ask · 通用问答')
+    await expect(page.locator('.ai-composer-chip')).toContainText('智能模式 · 通用问答')
     await sendPrompt(page, '/agent 统计今天订单')
 
     await expect.poll(() => captured.length).toBe(1)
@@ -315,34 +324,38 @@ test.describe('AI 助手 Agent Runtime - mock 路由与状态机', () => {
     await expect(page.locator('.ai-msg.ai').last()).toContainText('已通过 Agent 统计。')
   })
 
-  test('Agent 模式下 /explain 回落旧 /api/ai/explain-sql/stream，不启动 agent runs', async ({ page }) => {
-    const explainPayloads: Array<Record<string, unknown>> = []
-    let agentRunCount = 0
+  test('工具模式下 /explain 不再回落旧端点，进入 Agent Runtime（2026-09-10 改版后实测）', async ({ page }) => {
+    // 改版前：工具（Agent）模式下 /explain 回落 /api/ai/explain-sql/stream；
+    // 改版后：斜杠命令在工具模式统一进入 Agent Runtime，旧端点不再被调用。
+    const captured: AgentRunPayload[] = []
+    let explainCallCount = 0
     await page.route('**/api/ai/agent/runs', async (route) => {
-      agentRunCount += 1
+      captured.push(route.request().postDataJSON() as AgentRunPayload)
       await fulfillAgentSse(
         route,
-        agentEvent('unexpected-explain-agent', 1, 'run.failed', { errorMessage: '不应启动 Agent' }),
+        agentEvent('run-slash-explain', 1, 'run.created'),
+        agentEvent('run-slash-explain', 2, 'message.completed', { content: '已通过 Agent 解释：返回常量 42。' }),
+        agentEvent('run-slash-explain', 3, 'run.completed', { status: 'COMPLETED' }),
       )
     })
     await page.route('**/api/ai/explain-sql/stream', async (route) => {
-      explainPayloads.push(route.request().postDataJSON() as Record<string, unknown>)
+      explainCallCount += 1
       await route.fulfill({
         status: 200,
         headers: { 'Content-Type': 'text/event-stream; charset=utf-8' },
-        body: legacySseToken('旧 explain SSE 回答：返回常量 42。'),
+        body: legacySseToken('不应回落旧 explain 端点。'),
       })
     })
 
     await prepareWorkspace(page)
     await setEditorSql(page, 'SELECT 42 AS answer')
-    await chooseModeAction(page, 'Agent', '通用问答')
+    await chooseModeAction(page, '工具模式', '通用问答')
     await sendPrompt(page, '/explain 说明这段 SQL')
 
-    await expect.poll(() => explainPayloads.length).toBe(1)
-    expect(explainPayloads[0].sql).toBe('SELECT 42 AS answer')
-    expect(agentRunCount).toBe(0)
-    await expect(page.locator('.ai-msg.ai').last()).toContainText('旧 explain SSE 回答：返回常量 42。')
+    await expect.poll(() => captured.length).toBe(1)
+    expect(String(captured[0].prompt)).toContain('说明这段 SQL')
+    expect(explainCallCount, '旧 explain 端点不应再被调用').toBe(0)
+    await expect(page.locator('.ai-msg.ai').last()).toContainText('已通过 Agent 解释：返回常量 42。')
   })
 
   test('同一 run 的重复 eventId 只应用一次，不重复追加回答', async ({ page }) => {

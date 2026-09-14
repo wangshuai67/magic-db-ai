@@ -375,6 +375,19 @@ class ExplainPlanServiceImplTest {
         assertTrue(vo.getRawText().contains("TABLE ACCESS FULL"));
     }
 
+    @Test
+    void explain_dm_currentDeployment_throwsExplicitUnsupported() {
+        // DM8 实测（<private-DM-host>:5237）：EXPLAIN PLAN FOR 报 -2007；ET() 需 INI 开启；
+        // V$SQL_PLAN 需 DBA。当前部署无法提供计划，必须显式失败而非返回空 data 假成功。
+        stubDataSource("DM");
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> service.explain(dto("SELECT * FROM \"P_T\"")));
+        assertTrue(String.valueOf(ex.getMessage()).contains("DM 当前部署不支持执行计划"));
+        verify(jdbc, never()).execute(startsWith("EXPLAIN PLAN FOR"));
+        verify(jdbc, never()).execute(contains("DBMS_XPLAN"));
+    }
+
     // ── SQL Server: SET SHOWPLAN_TEXT ───────────────────────────────────────
 
     @Test

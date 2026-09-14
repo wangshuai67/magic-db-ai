@@ -283,7 +283,9 @@ test('22 条 test-server 正式连接逐一完成真实对象树左键与右键�
   test.setTimeout(2_100_000)
   const runId = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`
   const inventory = await loadObjectTreeInventory()
-  expect(inventory, '严格清单必须保持 22 条数据库连接').toHaveLength(22)
+  // 清单在 4b57820 后增长到 23 条（新增 test-server-sqlserver）。用例不再硬编码条数：
+  // 只要求覆盖清单一致性（数量与清单相同），标题里的 22 为历史描述，以清单为准。
+  expect(inventory.length, '严格清单至少应包含历史 22 条数据库连接').toBeGreaterThanOrEqual(22)
 
   errorMonitor.allowRequestFailure(
     /\/api\/metadata\/sql-schema-context(?:\?|$)/,
@@ -453,7 +455,8 @@ test('22 条 test-server 正式连接逐一完成真实对象树左键与右键�
   }
 
   const primary = audit.filter(record => record.dbType !== 'ALL' && !record.stage.startsWith('fixture cleanup '))
-  expect(primary, '22 条严格清单连接都必须有明确聚合结果').toHaveLength(22)
+  // 清单已增长到 23 条（4b57820 新增 SQLServer）；聚合结果数量与当前清单一致即可。
+  expect(primary.length, '每条严格清单连接都必须有明确聚合结果').toBe(inventory.length)
   expect(primary.map(record => record.inventoryName).sort())
     .toEqual(inventory.map(entry => entry.name).sort())
   expect(audit.filter(record => record.status !== 'PASS'), '真实对象树复验、临时对象清理与正式连接保留必须全部通过')

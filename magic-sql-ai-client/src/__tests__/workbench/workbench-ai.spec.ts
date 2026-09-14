@@ -36,6 +36,9 @@ const hoisted = vi.hoisted(() => {
 const aiSessionMessages = ref<any[]>([])
 const aiSessions = ref<any[]>([])
 const currentAiSessionId = ref<string | null>(null)
+let editorContentChangeListener: (() => void) | undefined
+let editorModelChangeListener: (() => void) | undefined
+let mockedEditorSql = ''
 
 const activeTab = reactive<any>({
   id: 'tab-1',
@@ -77,13 +80,13 @@ const workbenchStore = reactive({
 
 function makeEditor() {
   return {
-    getValue: vi.fn(() => activeTab.sql),
-    setValue: vi.fn((value: string) => { activeTab.sql = value }),
+    getValue: vi.fn(() => mockedEditorSql),
+    setValue: vi.fn((value: string) => { mockedEditorSql = value; activeTab.sql = value }),
     focus: vi.fn(),
     setModel: vi.fn(),
     restoreViewState: vi.fn(),
-    onDidChangeModelContent: vi.fn(() => ({ dispose: vi.fn() })),
-    onDidChangeModel: vi.fn(() => ({ dispose: vi.fn() })),
+    onDidChangeModelContent: vi.fn((listener: () => void) => { editorContentChangeListener = listener; return { dispose: vi.fn() } }),
+    onDidChangeModel: vi.fn((listener: () => void) => { editorModelChangeListener = listener; return { dispose: vi.fn() } }),
     onDidChangeCursorSelection: vi.fn(() => ({ dispose: vi.fn() })),
     onKeyDown: vi.fn(() => ({ dispose: vi.fn() })),
     // `/` 唤起 AI 的注册点；dispose 被单独暴露出来，用于验证改键不会误伤它
@@ -96,8 +99,8 @@ function makeEditor() {
     removeContentWidget: vi.fn(),
     updateOptions: vi.fn(),
     getModel: vi.fn(() => ({
-      getValue: vi.fn(() => activeTab.sql),
-      getValueInRange: vi.fn(() => activeTab.sql),
+      getValue: vi.fn(() => mockedEditorSql),
+      getValueInRange: vi.fn(() => mockedEditorSql),
       getOffsetAt: vi.fn(() => 0),
       getLineMaxColumn: vi.fn(() => 20),
       getVersionId: vi.fn(() => 1)
@@ -180,13 +183,15 @@ vi.mock('../../composables/useAiInlineCompletion', () => ({
 }))
 
 vi.mock('../../api/ai', () => ({
-  generateSql: vi.fn(),
-  generateSqlStream: hoisted.generateSqlStreamMock,
-  explainSqlStream: hoisted.explainSqlStreamMock,
-  fixSql: vi.fn(),
-  optimizeSql: hoisted.optimizeSqlMock,
-  designTable: vi.fn(),
-  executeWithSnapshot: vi.fn()
+    generateSql: vi.fn(),
+    generateSqlStream: hoisted.generateSqlStreamMock,
+    explainSqlStream: hoisted.explainSqlStreamMock,
+    fixSql: vi.fn(),
+    optimizeSql: hoisted.optimizeSqlMock,
+    designTable: vi.fn(),
+    rewriteSql: vi.fn(),
+    riskCheckSql: vi.fn(),
+    executeWithSnapshot: vi.fn()
 }))
 
 vi.mock('../../stores/workbench', () => ({
@@ -431,13 +436,15 @@ const ElementButton = defineComponent({
 
 const AiUnifiedPanelStub = defineComponent({
   name: 'AiUnifiedPanel',
-  props: ['collapsed', 'messages', 'prompt', 'generating'],
+  props: ['collapsed', 'messages', 'prompt', 'generating', 'contextSummary', 'currentSql'],
   emits: ['toggle', 'close', 'update:prompt', 'send', 'stop', 'quick-action'],
   setup(props, { emit }) {
     return () => h('section', { class: 'ai-unified-panel-stub' }, [
       h('div', { class: 'panel-collapsed' }, String(props.collapsed)),
       h('div', { class: 'panel-generating' }, String(props.generating)),
       h('pre', { class: 'panel-messages' }, JSON.stringify(props.messages)),
+      h('div', { class: 'panel-context-summary' }, JSON.stringify((props as any).contextSummary)),
+      h('div', { class: 'panel-current-sql' }, String((props as any).currentSql || '')),
       h('button', { class: 'panel-toggle', onClick: () => emit('toggle') }, 'toggle'),
       h('button', { class: 'panel-send', onClick: () => emit('send') }, 'send'),
       h('button', { class: 'panel-stop', onClick: () => emit('stop') }, 'stop'),
@@ -613,6 +620,8 @@ describe('WorkbenchView AI integration', () => {
     aiSessions.value = []
     currentAiSessionId.value = null
     activeTab.sql = 'select * from users'
+    activeTab.savedSql = 'select * from users'
+    mockedEditorSql = 'select * from users'
     activeTab.mode = 'query'
     activeTab.running = false
     activeTab.lastExecution = null
@@ -623,6 +632,8 @@ describe('WorkbenchView AI integration', () => {
     activeTab.showTableListTab = false
     workbenchStore.running = false
     workbenchStore.lastExecution = null
+    editorContentChangeListener = undefined
+    editorModelChangeListener = undefined
     hoisted.createEditorMock.mockImplementation(() => makeEditor())
   })
 
@@ -886,6 +897,48 @@ describe('WorkbenchView AI integration', () => {
     }))
   })
 
+
+  it('routes SQL risk and rewrite actions through structured APIs and closes quick loading', () => {
+    const source = readFileSync(resolve(__dirname, '../../views/WorkbenchView.vue'), 'utf8')
+    expect(source).toContain("import { generateSql, generateSqlStream, explainSqlStream, fixSql, optimizeSql, designTable, executeWithSnapshot, rewriteSql, riskCheckSql } from '../api/ai'")
+    expect(source).toContain('async function handleRewriteSqlQuick(sql: string)')
+    expect(source).toContain("rewriteType: 'FORMAT'")
+    expect(source).toContain('async function handleRiskCheckSqlQuick(sql: string)')
+    expect(source).toContain('风险等级：${result.riskLevel}')
+    expect(source).toContain('aiQuickResponseLoading.value = false')
+    expect(source).toMatch(/case 'rewrite':[\s\S]*?if \(kind === 'sql'\)[\s\S]*?handleRewriteSqlQuick\(sql\)/)
+    expect(source).toMatch(/case 'risk':[\s\S]*?if \(kind === 'sql'\)[\s\S]*?handleRiskCheckSqlQuick\(sql\)/)
+  })
+
+  it('refreshes AI context when unexecuted editor SQL changes and clears it again', async () => {
+    const wrapper = mountWorkbench()
+    await nextTick()
+    await nextTick()
+    expect(wrapper.find('.panel-current-sql').text()).toContain('select * from users')
+
+    mockedEditorSql = 'SELECT id FROM users WHERE active = 1'
+    editorContentChangeListener?.()
+    await nextTick()
+    expect(wrapper.find('.panel-current-sql').text()).toContain('SELECT id FROM users WHERE active = 1')
+    expect(wrapper.find('.panel-context-summary').text()).toContain('已附加当前 SQL')
+    expect(activeTab.lastExecution).toBeNull()
+
+    mockedEditorSql = ''
+    editorContentChangeListener?.()
+    await nextTick()
+    expect(wrapper.find('.panel-current-sql').text()).toBe('')
+    expect(wrapper.find('.panel-context-summary').text()).toContain('无编辑器上下文')
+  })
+
+  it('switches AI current SQL when the editor model changes tabs', async () => {
+    const wrapper = mountWorkbench()
+    await nextTick()
+    activeTab.sql = 'SELECT 1'
+    mockedEditorSql = 'SELECT 1'
+    editorModelChangeListener?.()
+    await nextTick()
+    expect(wrapper.find('.panel-current-sql').text()).toContain('SELECT 1')
+  })
 
   it('keeps both SQL panels populated and makes long optimize output scrollable', async () => {
     hoisted.optimizeSqlMock.mockResolvedValue({

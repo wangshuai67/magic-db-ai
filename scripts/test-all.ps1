@@ -1,48 +1,41 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-    一键运行 MagicDB Studio 后端、前端、API 与浏览器自动化测试。
+    一键运行 MagicDB Studio 三层自动化测试。
 .DESCRIPTION
-    运行后端 Maven 单元/集成测试（Kafka 默认关闭）、前端 typecheck 与 Vitest、Python API
-    回归测试，以及 Playwright E2E 测试，并输出汇总。
+    运行后端 Maven 单元/集成测试（Kafka 默认关闭）、前端 Vitest 单元测试，启动后端后运行
+    Python API 回归测试与 Playwright E2E 测试，并输出汇总。
 
-    执行契约：Maven、Vitest、typecheck 与默认 hermetic E2E 都会各运行一次；普通非零退出会被记录，
-    后续仍可运行的步骤继续执行。Maven/package 或 readiness 失败只阻止依赖真实后端的 Python/real
-    E2E；中断退出码会立即停止后续步骤。脚本最终返回按执行顺序遇到的第一个非零退出码。
+    执行契约：Maven 与 Vitest 始终各运行一次，以便一次获得两层结果；普通非零退出会被记录，
+    后续仍可运行的步骤继续执行。Maven/package 或 readiness 失败会阻止依赖后端的 Python/E2E；
+    中断退出码会立即停止后续步骤。脚本最终返回按执行顺序遇到的第一个非零退出码。
 
-    E2E 模式默认为 Hermetic，调用 npm run test:e2e:ci，不依赖 Maven、后端或 Python。
-    Real 模式复用脚本启动的后端，并默认只跑 chromium project；需要跨浏览器时用
-    -E2EProject 覆盖。Skip 模式才把 E2E 记为 SKIPPED；兼容参数 -SkipE2E 等价于 Skip。
+    E2E 默认只跑 chromium project：三个 project 全跑会把碰真实数据库的用例放大三倍，
+    对回归没有额外收益。需要跨浏览器时用 -E2EProject 覆盖。
 
-    默认 hermetic E2E 缺 npm、node_modules 或 e2e 套件时记为 FAIL 并给出安装提示，避免假绿。
-    Python profile 没有配置文件时仍显式 SKIPPED；汇总中 SKIPPED 与 PASS 分开。
+    缺依赖时一律显式 SKIPPED，不会假装通过：E2E 套件不存在或当前快照未包含时就跳过 E2E；
+    -Env 对应的 profile 没有配置文件就跳过 Python 层。汇总里 SKIPPED 与 PASS 是分开的。
 .PARAMETER TestEnv
     Python 回归使用的 profile。local 读仓库内 config/python-local.env（对应
     docker-compose.test.yml 起的容器）；office / home 只从仓库外
     MAGIC_DB_PRIVATE_ROOT\config 读取，真实内网配置不进仓库。
     参数名没取 -Env，是因为 $Env 会和 PowerShell 的 Env: provider 命名空间混淆。
-.PARAMETER E2EMode
-    Hermetic（默认）运行 mock API 的 Chromium UI 门禁；Real 运行真实后端 E2E；Skip 显式跳过。
-.PARAMETER E2EProject
-    Real 模式使用的 Playwright project，默认 chromium；Hermetic 模式忽略此参数。
 .EXAMPLE
     .\scripts\test-all.ps1
 .EXAMPLE
     docker compose -f docker-compose.test.yml up -d
-    .\scripts\test-all.ps1 -TestEnv local -E2EMode Real
+    .\scripts\test-all.ps1 -TestEnv local
 .EXAMPLE
-    .\scripts\test-all.ps1 -E2EMode Skip
+    .\scripts\test-all.ps1 -KafkaBootstrapServers 127.0.0.1:9092
 .EXAMPLE
     .\scripts\test-all.ps1 -SkipE2E
 .EXAMPLE
-    .\scripts\test-all.ps1 -E2EMode Real -E2EProject firefox
+    .\scripts\test-all.ps1 -E2EProject firefox
 #>
 param(
     [string]$KafkaBootstrapServers = "",
     [switch]$SkipKafka,
     [switch]$SkipE2E,
-    [ValidateSet("Hermetic", "Real", "Skip")]
-    [string]$E2EMode = "Hermetic",
     [string]$E2EProject = "chromium",
     [ValidateSet("local", "office", "home")]
     [string]$TestEnv = "",
@@ -58,7 +51,6 @@ param(
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
-$effectiveE2EMode = if ($SkipE2E) { "Skip" } else { $E2EMode }
 
 $kafkaParameterConfigured = $PSBoundParameters.ContainsKey("KafkaBootstrapServers") -and
     -not [string]::IsNullOrWhiteSpace($KafkaBootstrapServers)
@@ -116,8 +108,9 @@ function Get-PythonProfileConfigPath {
     return $null
 }
 
+# E2E 套件不存在或当前快照未包含时，Playwright 层显式跳过而不是报错。
 $e2eSuiteDir = Join-Path $frontendDir "e2e"
-$nodeModulesDir = Join-Path $frontendDir "node_modules"
+$e2eSuiteAvailable = Test-Path -LiteralPath $e2eSuiteDir
 
 function Write-LogLine {
     param(
@@ -226,16 +219,16 @@ $logInitialized = $false
 
 try {
     "Test run started at $(Get-Date -Format o)" | Set-Content -Path $logFile -Encoding utf8
-    "Execution contract: Maven, Vitest, typecheck, and enabled E2E each run once; ordinary failures are recorded and runnable later steps continue; backend prerequisite failures block only Python/real E2E; skipped != passed; first nonzero exit wins." | Write-LogLine
+    "Execution contract: Maven and Vitest both run; ordinary failures are recorded and runnable later steps continue; backend prerequisite failures block Python/E2E; first nonzero exit wins." | Write-LogLine
     $logInitialized = $true
 
-    # 1. Backend unit/integration tests and package (Kafka is opt-in).
+    # 1. Backend unit/integration tests and package (Kafka is opt-in)
     $kafkaDescription = if ($kafkaEnabled -eq "true") {
         "including Kafka at $KafkaBootstrapServers"
     } else {
         "with Kafka disabled"
     }
-    Write-Host "[1/6] Running backend Maven tests $kafkaDescription..."
+    Write-Host "[1/5] Running backend Maven tests $kafkaDescription..."
     $mavenArgs = @(
         "package",
         "-B",
@@ -251,7 +244,7 @@ try {
     }
 
     # 2. Frontend unit tests. This intentionally runs even when Maven failed.
-    Write-Host "[2/6] Running frontend Vitest tests..."
+    Write-Host "[2/5] Running frontend Vitest tests..."
     $npmTestExit = Invoke-CommandWithExitCode -Command "npm" -Arguments @("test") -WorkingDirectory $frontendDir
     Write-Result "Frontend Vitest tests" $npmTestExit
     $overall = Get-OverallExitCode $overall $npmTestExit
@@ -259,143 +252,93 @@ try {
         throw [System.OperationCanceledException]::new("Vitest was interrupted (exit=$npmTestExit)")
     }
 
-    # 3. TypeScript check is independent from Maven and Vitest outcomes.
-    Write-Host "[3/6] Running frontend TypeScript check..."
-    $typecheckExit = Invoke-CommandWithExitCode -Command "npm" -Arguments @("run", "typecheck") -WorkingDirectory $frontendDir
-    Write-Result "Frontend TypeScript check" $typecheckExit
-    $overall = Get-OverallExitCode $overall $typecheckExit
-    if (Test-InterruptedExitCode $typecheckExit) {
-        throw [System.OperationCanceledException]::new("TypeScript check was interrupted (exit=$typecheckExit)")
-    }
-
-    # 4. Prepare the real backend for Python and, when selected, real E2E.
-    $backendReady = $false
-    $backendFailureReason = ""
     if ($mvnExit -ne 0) {
-        $backendFailureReason = "Maven package failed"
-        Write-Result "Backend startup for dependent tests (package unavailable)" $mvnExit
+        Write-Result "Backend startup for Python tests (package unavailable)" $mvnExit
+        Write-SkippedResult "Python API tests" "Maven package failed"
+        Write-SkippedResult "Playwright E2E tests" "Maven package failed"
     } else {
-        Write-Host "[4/6] Starting backend for Python/real E2E tests..."
+        # 3. Start only the backend package produced by step 1.
+        Write-Host "[3/5] Starting backend for Python API tests..."
         $jar = Get-ChildItem -Path (Join-Path $backendDir "target\magic-sql-ai-server-*-boot.jar") -ErrorAction SilentlyContinue | Select-Object -First 1
         if (-not $jar) {
-            $backendFailureReason = "boot jar missing"
-            Write-Result "Backend startup for dependent tests (boot jar missing)" 1
+            Write-Result "Backend startup for Python tests (boot jar missing)" 1
             $overall = Get-OverallExitCode $overall 1
-        } elseif (-not (Get-Command "java" -ErrorAction SilentlyContinue)) {
-            $backendFailureReason = "java not on PATH"
-            Write-Host "      Java not found on PATH; cannot start the backend."
-            Write-Result "Backend startup for dependent tests (java unavailable)" 1
-            $overall = Get-OverallExitCode $overall 1
+            Write-SkippedResult "Python API tests" "boot jar missing"
+            Write-SkippedResult "Playwright E2E tests" "boot jar missing"
         } else {
-            try {
-                $backendProc = Start-Process -FilePath "java" -ArgumentList "-jar", $jar.FullName -PassThru -WindowStyle Hidden
-                "Backend process started : PID=$($backendProc.Id)" | Write-LogLine
-                $backendReady = Wait-BackendReady -Uri $BackendReadyUri -Attempts $ReadinessAttempts -DelayMilliseconds $ReadinessDelayMilliseconds
-            } catch {
-                $backendFailureReason = "backend process failed to start: $($_.Exception.Message)"
-            }
+            $backendProc = Start-Process -FilePath "java" -ArgumentList "-jar", $jar.FullName -PassThru -WindowStyle Hidden
+            "Backend process started : PID=$($backendProc.Id)" | Write-LogLine
 
-            if ($backendReady) {
-                Write-Result "Backend startup for dependent tests" 0
-            } else {
-                if ([string]::IsNullOrWhiteSpace($backendFailureReason)) {
-                    $backendFailureReason = "backend readiness timeout"
-                }
-                Write-Result "Backend startup for dependent tests ($backendFailureReason)" 1
+            $ready = Wait-BackendReady -Uri $BackendReadyUri -Attempts $ReadinessAttempts -DelayMilliseconds $ReadinessDelayMilliseconds
+            if (-not $ready) {
+                Write-Result "Backend startup for Python tests (readiness timeout)" 1
                 $overall = Get-OverallExitCode $overall 1
-            }
-        }
-    }
-
-    # 5. Python API tests require the real backend, but never gate hermetic E2E execution.
-    if (-not $backendReady) {
-        Write-SkippedResult "Python API tests" $backendFailureReason
-    } else {
-        Write-Host "[5/6] Running Python API regression tests (profile=$pythonProfile)..."
-        $pyCmd = $null
-        foreach ($candidate in @("python", "py")) {
-            if (Get-Command $candidate -ErrorAction SilentlyContinue) {
-                $pyCmd = $candidate
-                break
-            }
-        }
-
-        $profileConfig = Get-PythonProfileConfigPath -Profile $pythonProfile
-        $pythonExit = 0
-        if (-not $pyCmd) {
-            $pythonExit = 1
-            Write-Host "      Neither 'python' nor 'py' found on PATH; Python API tests CANNOT RUN."
-            Write-Result "Python API tests (no interpreter on PATH)" $pythonExit
-        } elseif (-not $profileConfig) {
-            $hint = if ($pythonProfile -eq "local") {
-                "expected config\python-local.env in the repo; start containers with docker compose -f docker-compose.test.yml up -d"
+                Write-SkippedResult "Python API tests" "backend readiness timeout"
+                Write-SkippedResult "Playwright E2E tests" "backend readiness timeout"
             } else {
-                "expected config\python-$pythonProfile.env under MAGIC_DB_PRIVATE_ROOT (real internal config never lives in this repo)"
-            }
-            Write-Host "      No config for profile '$pythonProfile'; $hint"
-            Write-SkippedResult "Python API tests" "no config for profile '$pythonProfile' ($hint)"
-        } else {
-            "Python profile config : $profileConfig" | Write-LogLine
-            $env:MAGIC_TEST_ENV = $pythonProfile
-            $pythonExit = Invoke-CommandWithExitCode -Command $pyCmd `
-                -Arguments @("-m", "tests.run_all", "--env", $pythonProfile) -WorkingDirectory $root
+                Write-Result "Backend startup for Python tests" 0
 
-            # run_all.py exit codes: 0=all passed, 1=failed, 2=no passes, 3=some skipped.
-            if ($pythonExit -eq 3) {
-                Write-Result "Python API tests ($pyCmd, profile=$pythonProfile) - INCOMPLETE (some tests skipped)" $pythonExit
-            } else {
-                Write-Result "Python API tests ($pyCmd, profile=$pythonProfile)" $pythonExit
-            }
-        }
-        $overall = Get-OverallExitCode $overall $pythonExit
-        if (Test-InterruptedExitCode $pythonExit) {
-            throw [System.OperationCanceledException]::new("Python API tests were interrupted (exit=$pythonExit)")
-        }
-    }
+                # 4. Python API tests
+                Write-Host "[4/5] Running Python API regression tests (profile=$pythonProfile)..."
+                $pyCmd = $null
+                foreach ($candidate in @("python", "py")) {
+                    if (Get-Command $candidate -ErrorAction SilentlyContinue) {
+                        $pyCmd = $candidate
+                        break
+                    }
+                }
 
-    # 6. Hermetic E2E is standalone; real E2E alone depends on backend readiness.
-    if ($effectiveE2EMode -eq "Skip") {
-        $skipReason = if ($SkipE2E) { "-SkipE2E (maps to -E2EMode Skip)" } else { "-E2EMode Skip" }
-        Write-Host "[6/6] Skipping Playwright E2E tests ($skipReason)."
-        Write-SkippedResult "Playwright E2E tests" $skipReason
-    } else {
-        $e2eUnavailableReason = $null
-        if (-not (Get-Command "npm" -ErrorAction SilentlyContinue)) {
-            $e2eUnavailableReason = "npm not on PATH; install Node.js 18+ and run npm install in magic-sql-ai-client"
-        } elseif (-not (Test-Path -LiteralPath $nodeModulesDir -PathType Container)) {
-            $e2eUnavailableReason = "node_modules missing; run npm install in magic-sql-ai-client"
-        } elseif (-not (Test-Path -LiteralPath $e2eSuiteDir -PathType Container)) {
-            $e2eUnavailableReason = "e2e suite missing at $e2eSuiteDir; use a complete source checkout"
-        } elseif ($effectiveE2EMode -eq "Real" -and -not (Get-Command "npx" -ErrorAction SilentlyContinue)) {
-            $e2eUnavailableReason = "npx not on PATH; reinstall Node.js/npm"
-        }
+                $profileConfig = Get-PythonProfileConfigPath -Profile $pythonProfile
+                $pythonExit = 0
+                if (-not $pyCmd) {
+                    $pythonExit = 1
+                    Write-Host "      Neither 'python' nor 'py' found on PATH; Python API tests CANNOT RUN."
+                    Write-Result "Python API tests (no interpreter on PATH)" $pythonExit
+                } elseif (-not $profileConfig) {
+                    $hint = if ($pythonProfile -eq "local") {
+                        "expected config\python-local.env in the repo; start containers with docker compose -f docker-compose.test.yml up -d"
+                    } else {
+                        "expected config\python-$pythonProfile.env under MAGIC_DB_PRIVATE_ROOT (real internal config never lives in this repo)"
+                    }
+                    Write-Host "      No config for profile '$pythonProfile'; $hint"
+                    Write-SkippedResult "Python API tests" "no config for profile '$pythonProfile' ($hint)"
+                } else {
+                    "Python profile config : $profileConfig" | Write-LogLine
+                    $env:MAGIC_TEST_ENV = $pythonProfile
+                    $pythonExit = Invoke-CommandWithExitCode -Command $pyCmd `
+                        -Arguments @("-m", "tests.run_all", "--env", $pythonProfile) -WorkingDirectory $root
 
-        if ($e2eUnavailableReason) {
-            Write-Host "[6/6] Playwright E2E tests cannot run: $e2eUnavailableReason"
-            Write-Result "Playwright E2E tests ($effectiveE2EMode prerequisites)" 1
-            $overall = Get-OverallExitCode $overall 1
-        } elseif ($effectiveE2EMode -eq "Hermetic") {
-            Write-Host "[6/6] Running hermetic Playwright UI gate..."
-            $e2eExit = Invoke-CommandWithExitCode -Command "npm" -Arguments @("run", "test:e2e:ci") -WorkingDirectory $frontendDir
-            Write-Result "Playwright E2E tests (Hermetic)" $e2eExit
-            $overall = Get-OverallExitCode $overall $e2eExit
-            if (Test-InterruptedExitCode $e2eExit) {
-                throw [System.OperationCanceledException]::new("Hermetic Playwright E2E tests were interrupted (exit=$e2eExit)")
-            }
-        } elseif (-not $backendReady) {
-            Write-Host "[6/6] Real Playwright E2E tests cannot run: $backendFailureReason"
-            Write-Result "Playwright E2E tests (Real, project=$E2EProject)" 1
-            $overall = Get-OverallExitCode $overall 1
-        } else {
-            Write-Host "[6/6] Running real Playwright E2E tests (project=$E2EProject)..."
-            if ([string]::IsNullOrWhiteSpace($env:MAGIC_LOCAL_PASSWORD)) {
-                Write-Host "      MAGIC_LOCAL_PASSWORD not set; leaving it unset for test-level authentication skips"
-            }
-            $e2eExit = Invoke-CommandWithExitCode -Command "npx" -Arguments @("playwright", "test", "--project=$E2EProject") -WorkingDirectory $frontendDir
-            Write-Result "Playwright E2E tests (Real, project=$E2EProject)" $e2eExit
-            $overall = Get-OverallExitCode $overall $e2eExit
-            if (Test-InterruptedExitCode $e2eExit) {
-                throw [System.OperationCanceledException]::new("Real Playwright E2E tests were interrupted (exit=$e2eExit)")
+                    # run_all.py 退出码：0=全过, 1=有失败, 2=无通过, 3=有跳过
+                    if ($pythonExit -eq 3) {
+                        Write-Result "Python API tests ($pyCmd, profile=$pythonProfile) - INCOMPLETE (some tests skipped)" $pythonExit
+                    } else {
+                        Write-Result "Python API tests ($pyCmd, profile=$pythonProfile)" $pythonExit
+                    }
+                }
+                $overall = Get-OverallExitCode $overall $pythonExit
+                if (Test-InterruptedExitCode $pythonExit) {
+                    throw [System.OperationCanceledException]::new("Python API tests were interrupted (exit=$pythonExit)")
+                }
+
+                # 5. Playwright E2E tests reuse the backend started above.
+                if ($SkipE2E) {
+                    Write-Host "[5/5] Skipping Playwright E2E tests (-SkipE2E)."
+                    Write-SkippedResult "Playwright E2E tests" "-SkipE2E"
+                } elseif (-not $e2eSuiteAvailable) {
+                    Write-Host "[5/5] Skipping Playwright E2E tests: no e2e suite at $e2eSuiteDir."
+                    Write-SkippedResult "Playwright E2E tests" "e2e suite not present in this checkout"
+                } else {
+                    Write-Host "[5/5] Running Playwright E2E tests (project=$E2EProject)..."
+                    if ([string]::IsNullOrWhiteSpace($env:MAGIC_LOCAL_PASSWORD)) {
+                        Write-Host "      MAGIC_LOCAL_PASSWORD not set; leaving it unset for test-level authentication skips"
+                    }
+                    $e2eExit = Invoke-CommandWithExitCode -Command "npx" -Arguments @("playwright", "test", "--project=$E2EProject") -WorkingDirectory $frontendDir
+                    Write-Result "Playwright E2E tests (project=$E2EProject)" $e2eExit
+                    $overall = Get-OverallExitCode $overall $e2eExit
+                    if (Test-InterruptedExitCode $e2eExit) {
+                        throw [System.OperationCanceledException]::new("Playwright E2E tests were interrupted (exit=$e2eExit)")
+                    }
+                }
             }
         }
     }

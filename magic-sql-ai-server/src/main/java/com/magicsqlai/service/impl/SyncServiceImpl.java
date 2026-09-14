@@ -47,8 +47,18 @@ public class SyncServiceImpl implements SyncService {
         String sourceDbType = resolveDbType(dto.getSourceDataSourceId());
         String targetDbType = resolveDbType(dto.getTargetDataSourceId());
 
-        List<String> sourceTables = metadataService.getTables(dto.getSourceDataSourceId(), dto.getSourceDatabaseName(), dto.getSourceSchemaName());
-        List<String> targetTables = metadataService.getTables(dto.getTargetDataSourceId(), dto.getTargetDatabaseName(), dto.getTargetSchemaName());
+        List<String> sourceTables;
+        try {
+            sourceTables = metadataService.getTables(dto.getSourceDataSourceId(), dto.getSourceDatabaseName(), dto.getSourceSchemaName());
+        } catch (Exception e) {
+            throw new BusinessException("读取源端表列表失败，可能缺少数据库读取权限：" + rootMessage(e), e);
+        }
+        List<String> targetTables;
+        try {
+            targetTables = metadataService.getTables(dto.getTargetDataSourceId(), dto.getTargetDatabaseName(), dto.getTargetSchemaName());
+        } catch (Exception e) {
+            throw new BusinessException("读取目标端表列表失败，可能缺少数据库读取权限：" + rootMessage(e), e);
+        }
 
         Set<String> sourceSet = new LinkedHashSet<>(sourceTables);
         Set<String> targetSet = new LinkedHashSet<>(targetTables);
@@ -60,6 +70,7 @@ public class SyncServiceImpl implements SyncService {
         }
 
         List<SyncCompareResultVO.TableDiff> diffs = new ArrayList<>();
+        List<String> warnings = new ArrayList<>();
 
         // Tables only in source → ADD
         for (String t : sourceSet) {
@@ -69,8 +80,10 @@ public class SyncServiceImpl implements SyncService {
                 diff.setTableName(t);
                 try {
                     TableVO src = metadataService.getTableDetail(dto.getSourceDataSourceId(), dto.getSourceDatabaseName(), dto.getSourceSchemaName(), t);
-                    diff.setSourceComment(src.getTableComment());
-                } catch (Exception ignored) {}
+                    if (src != null) diff.setSourceComment(src.getTableComment());
+                } catch (Exception e) {
+                    warnings.add(compareWarning("源端", t, e));
+                }
                 diffs.add(diff);
             }
         }
@@ -83,8 +96,10 @@ public class SyncServiceImpl implements SyncService {
                 diff.setTableName(t);
                 try {
                     TableVO tgt = metadataService.getTableDetail(dto.getTargetDataSourceId(), dto.getTargetDatabaseName(), dto.getTargetSchemaName(), t);
-                    diff.setTargetComment(tgt.getTableComment());
-                } catch (Exception ignored) {}
+                    if (tgt != null) diff.setTargetComment(tgt.getTableComment());
+                } catch (Exception e) {
+                    warnings.add(compareWarning("目标端", t, e));
+                }
                 diffs.add(diff);
             }
         }
@@ -114,7 +129,9 @@ public class SyncServiceImpl implements SyncService {
                     totalColChanges += colDiffs.size();
                     totalIdxChanges += idxDiffs.size();
                 }
-            } catch (Exception ignored) {}
+            } catch (Exception e) {
+                warnings.add(compareWarning("源端或目标端", t, e));
+            }
         }
 
         // Sort: ADD first, then MODIFY, then DROP
@@ -138,7 +155,21 @@ public class SyncServiceImpl implements SyncService {
         result.setTargetDbType(targetDbType);
         result.setTableDiffs(diffs);
         result.setSummary(summary);
+        result.setWarnings(warnings);
+        result.setPartial(!warnings.isEmpty());
         return result;
+    }
+
+    private String rootMessage(Throwable error) {
+        Throwable root = error;
+        while (root.getCause() != null) root = root.getCause();
+        return root.getMessage() == null ? root.getClass().getSimpleName() : root.getMessage();
+    }
+
+    private String compareWarning(String side, String table, Exception error) {
+        String detail = error.getMessage();
+        if (detail == null || detail.isBlank()) detail = error.getClass().getSimpleName();
+        return "读取" + side + "表 " + table + " 失败，可能缺少数据库读取权限：" + detail;
     }
 
     @Override

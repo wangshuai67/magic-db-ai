@@ -1,0 +1,327 @@
+{
+  "asOf": "2026-08-21",
+  "sourceHead": "eae732d0ffd571530e7ee1048e28eb2b4d3564f9",
+  "deep": [
+    {
+      "key": "cockroachdb",
+      "ok": true,
+      "steps": 30,
+      "failedSteps": []
+    },
+    {
+      "key": "hive",
+      "ok": true,
+      "steps": 28,
+      "failedSteps": []
+    },
+    {
+      "key": "kingbasees",
+      "ok": true,
+      "steps": 30,
+      "failedSteps": []
+    },
+    {
+      "key": "opengauss",
+      "ok": true,
+      "steps": 30,
+      "failedSteps": []
+    },
+    {
+      "key": "tidb",
+      "ok": true,
+      "steps": 30,
+      "failedSteps": []
+    },
+    {
+      "key": "dm8",
+      "ok": true,
+      "steps": 30,
+      "failedSteps": []
+    },
+    {
+      "key": "oceanbase",
+      "ok": true,
+      "steps": 30,
+      "failedSteps": []
+    },
+    {
+      "key": "starrocks",
+      "ok": true,
+      "steps": 19,
+      "failedSteps": []
+    },
+    {
+      "key": "tdengine",
+      "ok": true,
+      "steps": 27,
+      "failedSteps": []
+    }
+  ],
+  "baseline": [
+    {
+      "key": "mysql",
+      "ok": true,
+      "steps": 11,
+      "failedSteps": []
+    },
+    {
+      "key": "mariadb",
+      "ok": true,
+      "steps": 11,
+      "failedSteps": []
+    },
+    {
+      "key": "postgresql",
+      "ok": true,
+      "steps": 11,
+      "failedSteps": []
+    },
+    {
+      "key": "cockroachdb",
+      "ok": true,
+      "steps": 11,
+      "failedSteps": []
+    },
+    {
+      "key": "opengauss",
+      "ok": true,
+      "steps": 11,
+      "failedSteps": []
+    },
+    {
+      "key": "kingbasees",
+      "ok": true,
+      "steps": 11,
+      "failedSteps": []
+    },
+    {
+      "key": "dm8",
+      "ok": true,
+      "steps": 11,
+      "failedSteps": []
+    },
+    {
+      "key": "gbase8s",
+      "ok": false,
+      "steps": 1,
+      "failedSteps": [
+        "unsaved_connection"
+      ]
+    },
+    {
+      "key": "tidb",
+      "ok": true,
+      "steps": 11,
+      "failedSteps": []
+    },
+    {
+      "key": "oceanbase",
+      "ok": true,
+      "steps": 11,
+      "failedSteps": []
+    },
+    {
+      "key": "starrocks",
+      "ok": true,
+      "steps": 11,
+      "failedSteps": []
+    },
+    {
+      "key": "clickhouse",
+      "ok": true,
+      "steps": 11,
+      "failedSteps": []
+    },
+    {
+      "key": "oracle",
+      "ok": true,
+      "steps": 11,
+      "failedSteps": []
+    },
+    {
+      "key": "sqlserver",
+      "ok": true,
+      "steps": 11,
+      "failedSteps": []
+    },
+    {
+      "key": "hive",
+      "ok": true,
+      "steps": 11,
+      "failedSteps": []
+    },
+    {
+      "key": "tdengine",
+      "ok": true,
+      "steps": 11,
+      "failedSteps": []
+    },
+    {
+      "key": "sqlite",
+      "ok": true,
+      "steps": 9,
+      "failedSteps": []
+    },
+    {
+      "key": "h2",
+      "ok": true,
+      "steps": 10,
+      "failedSteps": []
+    },
+    {
+      "key": "duckdb",
+      "ok": false,
+      "steps": 1,
+      "failedSteps": [
+        "unsaved_connection"
+      ]
+    }
+  ],
+  "duckdb": [
+    {
+      "key": "duckdb",
+      "ok": true,
+      "steps": 10,
+      "failedSteps": []
+    }
+  ],
+  "extended": [
+    {
+      "key": "greatsql",
+      "ok": true,
+      "steps": 11,
+      "failedSteps": []
+    },
+    {
+      "key": "questdb",
+      "ok": true,
+      "steps": 11,
+      "failedSteps": []
+    },
+    {
+      "key": "manticore",
+      "ok": true,
+      "steps": 9,
+      "failedSteps": []
+    },
+    {
+      "key": "trino",
+      "ok": true,
+      "steps": 11,
+      "failedSteps": []
+    },
+    {
+      "key": "iotdb",
+      "ok": false,
+      "steps": 1,
+      "failedSteps": [
+        "unsaved_connection"
+      ]
+    },
+    {
+      "key": "kwdb",
+      "ok": true,
+      "steps": 11,
+      "failedSteps": []
+    },
+    {
+      "key": "firebird",
+      "ok": false,
+      "steps": 9,
+      "failedSteps": [
+        "sql_assert"
+      ]
+    },
+    {
+      "key": "cassandra",
+      "ok": false,
+      "steps": 1,
+      "failedSteps": [
+        "unsaved_connection"
+      ]
+    },
+    {
+      "key": "elasticsearch",
+      "ok": false,
+      "steps": 6,
+      "failedSteps": [
+        "metadata_version"
+      ]
+    },
+    {
+      "key": "neo4j",
+      "ok": false,
+      "steps": 8,
+      "failedSteps": [
+        "sql_execute"
+      ]
+    },
+    {
+      "key": "databend",
+      "ok": true,
+      "steps": 11,
+      "failedSteps": []
+    }
+  ],
+  "native": [
+    {
+      "case": "redis",
+      "ok": true,
+      "steps": 11,
+      "failedSteps": []
+    },
+    {
+      "case": "mongodb-native",
+      "ok": true,
+      "steps": 11,
+      "failedSteps": []
+    },
+    {
+      "case": "kafka",
+      "ok": true,
+      "steps": 11,
+      "failedSteps": []
+    },
+    {
+      "case": "rabbitmq",
+      "ok": true,
+      "steps": 10,
+      "failedSteps": []
+    },
+    {
+      "case": "zookeeper",
+      "ok": true,
+      "steps": 8,
+      "failedSteps": []
+    }
+  ],
+  "drivers": {
+    "total": 98,
+    "availability": {
+      "BUILT_IN": 40,
+      "INSTALLED": 29,
+      "MISSING": 29
+    },
+    "installedThisRun": [
+      "duckdb",
+      "trino",
+      "iotdb",
+      "kwdb",
+      "firebird",
+      "cassandra",
+      "elasticsearch",
+      "neo4j",
+      "databend"
+    ]
+  },
+  "latestRegression": {
+    "command": "MAGIC_DB_LAB_RUN=1 MAGIC_DB_LAB_CONFIG=config/datasources.test-server.json python3 -m unittest tests.database_compat.test_lab_integration -v",
+    "result": "FAIL",
+    "failedType": "tdengine",
+    "failedStep": "metadata_databases",
+    "errorCode": 1850,
+    "message": "Query memory exhausted",
+    "singleTypeRetries": 2,
+    "retryResult": "FAIL"
+  }
+}

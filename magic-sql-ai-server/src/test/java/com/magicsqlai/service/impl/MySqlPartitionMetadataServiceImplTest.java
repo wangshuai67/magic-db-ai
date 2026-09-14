@@ -15,10 +15,11 @@ import static org.mockito.Mockito.*;
 class MySqlPartitionMetadataServiceImplTest {
 
     @Test
-    void isNativeMySql_onlyAcceptsMysql() {
+    void isNativeMySql_acceptsMysqlCompatibleEngines() {
         assertTrue(MySqlPartitionMetadataServiceImpl.isNativeMySql("MYSQL"));
         assertTrue(MySqlPartitionMetadataServiceImpl.isNativeMySql(" mysql "));
-        assertFalse(MySqlPartitionMetadataServiceImpl.isNativeMySql("MariaDB"));
+        assertTrue(MySqlPartitionMetadataServiceImpl.isNativeMySql("MariaDB"));
+        assertTrue(MySqlPartitionMetadataServiceImpl.isNativeMySql("Percona Server for MySQL"));
         assertFalse(MySqlPartitionMetadataServiceImpl.isNativeMySql("TiDB"));
         assertFalse(MySqlPartitionMetadataServiceImpl.isNativeMySql(null));
     }

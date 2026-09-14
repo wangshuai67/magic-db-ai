@@ -41,7 +41,8 @@ class ResultQueryCompilerTest {
         assertTrue(result.filteredSql().contains("AND (`magic_result`.`id` IN (?, ?, ?))"));
         assertTrue(result.sortedSql().endsWith("ORDER BY `magic_result`.`amount` DESC"));
         assertTrue(result.pageSql().endsWith("LIMIT ? OFFSET ?"));
-        assertEquals(List.of("%A\\%\\_\\\\' OR 1=1 --%", 10, 99, 1, 2, 3, 25, 50), result.parameters().stream().map(ResultQueryCompiler.BoundParameter::value).toList());
+        assertTrue(result.filteredSql().contains("LIKE ? ESCAPE '!'"));
+        assertEquals(List.of("%A!%!_\\' OR 1=1 --%", 10, 99, 1, 2, 3, 25, 50), result.parameters().stream().map(ResultQueryCompiler.BoundParameter::value).toList());
         assertFalse(result.previewSql().contains("OR 1=1"), "预览 SQL 不能回显筛选值");
         assertEquals(result.pageSql(), result.previewSql());
     }
@@ -84,18 +85,63 @@ class ResultQueryCompilerTest {
     }
 
     @Test
-    void usesOffsetFetchForOracleAndSyntheticOrderForSqlServer() {
+    void usesOracle11gRownumAndSqlServerOffsetFetchPagination() {
         ResultQueryDTO oracle = query("SELECT id FROM t", "id");
         oracle.setOffset(20);
         oracle.setLimit(10);
         ResultQueryCompiler.CompileResult oracleResult = compiler.compile(oracle, "Oracle", false);
-        assertTrue(oracleResult.pageSql().endsWith("OFFSET ? ROWS FETCH NEXT ? ROWS ONLY"));
-        assertEquals(List.of(20, 10), oracleResult.parameters().stream().map(ResultQueryCompiler.BoundParameter::value).toList());
+        assertTrue(oracleResult.pageSql().contains("ROWNUM <= ?"), oracleResult.pageSql());
+        assertTrue(oracleResult.pageSql().contains("\"magic_page\".\"id\""), oracleResult.pageSql());
+        assertFalse(oracleResult.pageSql().contains("OFFSET"), oracleResult.pageSql());
+        assertEquals(List.of(30L, 20), oracleResult.parameters().stream().map(ResultQueryCompiler.BoundParameter::value).toList());
+
+        ResultQueryDTO oracleFirstPage = query("SELECT id FROM t", "id");
+        oracleFirstPage.setOffset(0);
+        oracleFirstPage.setLimit(10);
+        ResultQueryCompiler.CompileResult firstPage = compiler.compile(oracleFirstPage, "Oracle", false);
+        assertTrue(firstPage.pageSql().endsWith("WHERE ROWNUM <= ?"), firstPage.pageSql());
+        assertEquals(List.of(10), firstPage.parameters().stream().map(ResultQueryCompiler.BoundParameter::value).toList());
+
+        for (String oracleFamily : List.of("DM", "OceanBase Oracle")) {
+            ResultQueryCompiler.CompileResult result = compiler.compile(oracle, oracleFamily, false);
+            assertTrue(result.pageSql().contains("ROWNUM"), oracleFamily + ": " + result.pageSql());
+            assertFalse(result.pageSql().contains("OFFSET"), oracleFamily + ": " + result.pageSql());
+        }
 
         ResultQueryDTO sqlServer = query("SELECT id FROM t", "id");
         ResultQueryCompiler.CompileResult sqlServerResult = compiler.compile(sqlServer, "SQL Server", false);
         assertTrue(sqlServerResult.pageSql().contains("ORDER BY (SELECT 0)"));
+        assertTrue(sqlServerResult.pageSql().endsWith("OFFSET ? ROWS FETCH NEXT ? ROWS ONLY"));
         assertEquals(List.of(0, 100), sqlServerResult.parameters().stream().map(ResultQueryCompiler.BoundParameter::value).toList());
+    }
+
+    @Test
+    void compilesSingleCharacterLikeEscapeForAllReleaseGateDatabases() {
+        Map<String, String> quotedColumns = Map.of(
+                "MySQL", "`magic_result`.`name`",
+                "PostgreSQL", "\"magic_result\".\"name\"",
+                "SQL Server", "[magic_result].[name]",
+                "Oracle", "\"magic_result\".\"name\"");
+        Map<String, String> expectedPatterns = Map.of(
+                "CONTAINS", "%50!%!_!!\\path'%",
+                "STARTS_WITH", "50!%!_!!\\path'%",
+                "ENDS_WITH", "%50!%!_!!\\path'");
+
+        for (String dbType : quotedColumns.keySet()) {
+            for (Map.Entry<String, String> operator : expectedPatterns.entrySet()) {
+                ResultQueryDTO dto = query("SELECT name FROM people", "name");
+                dto.setFilters(List.of(filter("name", operator.getKey(), "50%_!\\path'", null, null, "AND")));
+
+                ResultQueryCompiler.CompileResult result = compiler.compile(dto, dbType, false);
+
+                assertTrue(result.filteredSql().contains(
+                        quotedColumns.get(dbType) + " LIKE ? ESCAPE '!'"), dbType + " " + operator.getKey());
+                assertFalse(result.filteredSql().contains("ESCAPE '\\\\'"),
+                        dbType + " must not emit a two-character escape");
+                assertEquals(operator.getValue(), result.parameters().get(0).value(),
+                        dbType + " " + operator.getKey());
+            }
+        }
     }
 
     @Test

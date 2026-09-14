@@ -319,6 +319,8 @@ const formattedResult = computed(() => {
   const nodes = plan.nodes ?? []
   if (!nodes.length && plan.rawText) return plan.rawText
   if (!nodes.length) return '无数据'
+  const hasReadableNode = nodes.some(node => Boolean(node.operation || node.table || node.type || node.extra))
+  if (!hasReadableNode && plan.rawText) return plan.rawText
   return nodes.map((n: PlanNode) => {
     const indent = '  '.repeat(n.depth ?? 0)
     const warn = n.warn ? ' [!]' : ''

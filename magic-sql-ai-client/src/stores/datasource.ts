@@ -10,6 +10,9 @@ export interface ConnectionState {
   status: 'online' | 'warning' | 'offline' | 'unknown'
   databases: string[]
   schemasMap: Record<string, string[]>
+  /** 每个数据库/Schema 最近一次表加载失败原因；失败不写入 tablesMap，允许重试。 */
+  tablesErrors: Record<string, string>
+  tablesLoading?: Record<string, boolean>
   tablesMap: Record<string, string[]>
   viewsMap: Record<string, string[]>
   functionsMap: Record<string, string[]>
@@ -36,6 +39,8 @@ export const useDataSourceStore = defineStore('datasource', () => {
 
   // 正在飞行的库列表请求，按连接去重。不用 ref：纯粹的并发协调，不需要响应式。
   const databasesInflight = new Map<number, Promise<string[]>>()
+  const tablesInflight = new Map<string, Promise<string[]>>()
+  const metadataGeneration = new Map<number, number>()
 
   // Getters
   const dataSourceList = computed(() => dataSources.value)
@@ -45,7 +50,7 @@ export const useDataSourceStore = defineStore('datasource', () => {
   function getConnectionState(connId: number): ConnectionState {
     let state = connectionStates.value.get(connId)
     if (!state) {
-      state = { status: 'unknown', databases: [], schemasMap: {}, tablesMap: {}, viewsMap: {}, functionsMap: {}, proceduresMap: {}, triggersMap: {}, objectsMap: {}, strategyLoaded: false, databasesLoaded: false, loading: false }
+      state = { status: 'unknown', databases: [], schemasMap: {}, tablesErrors: {}, tablesLoading: {}, tablesMap: {}, viewsMap: {}, functionsMap: {}, proceduresMap: {}, triggersMap: {}, objectsMap: {}, strategyLoaded: false, databasesLoaded: false, loading: false }
       connectionStates.value.set(connId, state)
     }
     return state
@@ -186,18 +191,43 @@ export const useDataSourceStore = defineStore('datasource', () => {
   async function loadTablesForDatabase(connId: number, dbName: string, schemaName?: string): Promise<string[]> {
     const state = getConnectionState(connId)
     const key = buildTablesKey(dbName, schemaName)
-    if (state.tablesMap[key]) return state.tablesMap[key]
-    try {
-      const list = await getTables(connId, dbName, schemaName)
-      const tables = Array.isArray(list) ? list : []
-      state.tablesMap = { ...state.tablesMap, [key]: tables }
-      return tables
-    } catch (e) {
-      state.lastError = describeError(e)
-      state.status = 'offline'
-      state.tablesMap = { ...state.tablesMap, [key]: [] }
-      return []
-    }
+    const requestKey = `${connId}:${key}`
+    if (Object.prototype.hasOwnProperty.call(state.tablesMap, key)) return state.tablesMap[key]
+    const existing = tablesInflight.get(requestKey)
+    if (existing) return existing
+    const generation = metadataGeneration.get(connId) || 0
+    state.tablesLoading = { ...state.tablesLoading, [key]: true }
+    const task = (async () => {
+      try {
+        const list = await getTables(connId, dbName, schemaName)
+        const tables = Array.isArray(list) ? list : []
+        if ((metadataGeneration.get(connId) || 0) === generation) {
+          state.tablesMap = { ...state.tablesMap, [key]: tables }
+          const errors = { ...state.tablesErrors }
+          delete errors[key]
+          state.tablesErrors = errors
+          state.status = 'online'
+        }
+        return tables
+      } catch (e) {
+        const message = describeError(e)
+        if ((metadataGeneration.get(connId) || 0) === generation) {
+          state.lastError = message
+          state.status = 'offline'
+          state.tablesErrors = { ...state.tablesErrors, [key]: message }
+        }
+        return []
+      } finally {
+        if ((metadataGeneration.get(connId) || 0) === generation) {
+          const loading = { ...state.tablesLoading }
+          delete loading[key]
+          state.tablesLoading = loading
+        }
+        if ((metadataGeneration.get(connId) || 0) === generation) tablesInflight.delete(requestKey)
+      }
+    })()
+    tablesInflight.set(requestKey, task)
+    return task
   }
 
   async function loadViewsForDatabase(connId: number, dbName: string, schemaName?: string): Promise<string[]> {
@@ -296,12 +326,16 @@ export const useDataSourceStore = defineStore('datasource', () => {
     // 丢弃在飞请求的复用资格：刷新的语义就是"不要旧结果"，
     // 否则刷新会拿到刚被清空前那次请求的返回值。
     databasesInflight.delete(connId)
+    metadataGeneration.set(connId, (metadataGeneration.get(connId) || 0) + 1)
+    for (const requestKey of tablesInflight.keys()) if (requestKey.startsWith(`${connId}:`)) tablesInflight.delete(requestKey)
     state.loading = false
     state.databasesLoaded = false
     state.strategyLoaded = false
     state.databases = []
     state.schemasMap = {}
     state.tablesMap = {}
+    state.tablesLoading = {}
+    state.tablesErrors = {}
     state.viewsMap = {}
     state.functionsMap = {}
     state.proceduresMap = {}
@@ -311,6 +345,9 @@ export const useDataSourceStore = defineStore('datasource', () => {
   }
 
   function removeConnectionState(connId: number) {
+    metadataGeneration.set(connId, (metadataGeneration.get(connId) || 0) + 1)
+    databasesInflight.delete(connId)
+    for (const requestKey of tablesInflight.keys()) if (requestKey.startsWith(`${connId}:`)) tablesInflight.delete(requestKey)
     connectionStates.value.delete(connId)
   }
 

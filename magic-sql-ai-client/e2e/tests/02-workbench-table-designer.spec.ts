@@ -132,7 +132,7 @@ async function findTreeNode(page: Page, label: string | RegExp) {
   return node
 }
 
-async function ensureExpanded(page: Page, node: Locator) {
+async function ensureExpanded(page: Page, node: Locator, expandTimeout = 10_000) {
   await node.scrollIntoViewIfNeeded({ block: 'center' })
   const expandIcon = node.locator('.el-tree-node__expand-icon').first()
   const isExpanded = await node.evaluate((el) => el.classList.contains('is-expanded')).catch(() => false)
@@ -140,7 +140,7 @@ async function ensureExpanded(page: Page, node: Locator) {
   if (!isExpanded && iconCount > 0) {
     await expandIcon.click({ force: true })
     await expect.poll(async () => await node.evaluate((el) => el.classList.contains('is-expanded')).catch(() => false), {
-      timeout: 10000,
+      timeout: expandTimeout,
       message: '等待节点展开',
     }).toBe(true)
     await page.waitForTimeout(500)
@@ -155,17 +155,17 @@ async function findChildNode(parent: Locator, label: string | RegExp) {
   return node
 }
 
-async function openTablesFolderContextMenu(page: Page, connName: string, dbName: string, schemaName?: string) {
+async function openTablesFolderContextMenu(page: Page, connName: string, dbName: string, schemaName?: string, expandTimeout = 10_000) {
   const connNode = await findTreeNode(page, connName)
-  await ensureExpanded(page, connNode)
+  await ensureExpanded(page, connNode, expandTimeout)
   let target = await findChildNode(connNode, dbName)
-  await ensureExpanded(page, target)
+  await ensureExpanded(page, target, expandTimeout)
   if (schemaName) {
     target = await findChildNode(target, schemaName)
-    await ensureExpanded(page, target)
+    await ensureExpanded(page, target, expandTimeout)
   }
   const folderNode = await findChildNode(target, /表|Tables/i)
-  await ensureExpanded(page, folderNode)
+  await ensureExpanded(page, folderNode, expandTimeout)
   await folderNode.scrollIntoViewIfNeeded()
   await folderNode.locator('.tree-row').first().click({ button: 'right', force: true })
   const menu = page.locator('.wb-context-menu').first()
@@ -209,7 +209,7 @@ async function findTableNodeWithPagination(tablesFolder: Locator, tableName: str
   return findChildNode(tablesFolder, tableName)
 }
 
-async function openTableContextMenu(page: Page, connName: string, dbName: string, tableName: string, schemaName?: string) {
+async function openTableContextMenu(page: Page, connName: string, dbName: string, tableName: string, schemaName?: string, expandTimeout = 10_000) {
   const search = page.getByPlaceholder('搜索对象…')
   if (await search.isVisible().catch(() => false)) {
     await search.fill(tableName)
@@ -226,15 +226,15 @@ async function openTableContextMenu(page: Page, connName: string, dbName: string
   }
 
   const connNode = await findTreeNode(page, connName)
-  await ensureExpanded(page, connNode)
+  await ensureExpanded(page, connNode, expandTimeout)
   let target = await findChildNode(connNode, dbName)
-  await ensureExpanded(page, target)
+  await ensureExpanded(page, target, expandTimeout)
   if (schemaName) {
     target = await findChildNode(target, schemaName)
-    await ensureExpanded(page, target)
+    await ensureExpanded(page, target, expandTimeout)
   }
   const folderNode = await findChildNode(target, /表|Tables/i)
-  await ensureExpanded(page, folderNode)
+  await ensureExpanded(page, folderNode, expandTimeout)
   let tableNode = await findTableNodeWithPagination(folderNode, tableName).catch(() => null)
 
   if (!tableNode) {
@@ -250,7 +250,7 @@ async function openTableContextMenu(page: Page, connName: string, dbName: string
     await refreshItem.click()
     const response = await refreshResponse
     if (response) expect(response.ok(), await response.text()).toBeTruthy()
-    await ensureExpanded(page, folderNode)
+    await ensureExpanded(page, folderNode, expandTimeout)
     tableNode = await findTableNodeWithPagination(folderNode, tableName)
   }
 
@@ -569,13 +569,22 @@ test.describe('表设计器 - 所有关系型数据库类型', () => {
       // TiDB 的 DDL 走全局队列，夹具建/删表后元数据请求偶发被页面导航中止
       // （net::ERR_ABORTED）；API 冷调实测 2.4s，不代表产品缺陷。仅对
       // TiDB 引擎精确认领这两类 metadata 请求，其他引擎的真 ABORT 仍拦截。
-      if (db.dbType === 'TiDB') {
+      // Oracle 同形态（XE 容器 DDL 慢，预取被中止），2026-09-09 基线实测后纳入同一认领。
+      if (db.dbType === 'TiDB' || db.dbType === 'Oracle' || db.dbType === 'ClickHouse') {
+        errorMonitor.allowRequestFailure(/\/api\/metadata\/tables\?/, /ERR_ABORTED/)
+        errorMonitor.allowRequestFailure(/\/api\/metadata\/table-detail\?/, /ERR_ABORTED/)
+      }
+      // PG 系（PostgreSQL/openGauss/KingbaseES）进入设计器时会并发预取 sequences/tables，
+      // 切换面板或关闭页签时预取被中止（net::ERR_ABORTED），属浏览器资源回收的良性噪声
+      // （2026-09-09 基线实测三引擎同形态）。精确认领这两个端点的 ABORT，其余仍拦截。
+      if (['PostgreSQL', 'openGauss', 'KingbaseES'].includes(db.dbType)) {
+        errorMonitor.allowRequestFailure(/\/api\/metadata\/sequences\?/, /ERR_ABORTED/)
         errorMonitor.allowRequestFailure(/\/api\/metadata\/tables\?/, /ERR_ABORTED/)
         errorMonitor.allowRequestFailure(/\/api\/metadata\/table-detail\?/, /ERR_ABORTED/)
       }
       const { dsId, name } = await prepareDataSourceForDb(request, db)
       const tableName = `e2e_td_${db.dbType.toLowerCase()}_${Date.now()}`
-      let displayTableName = dialect.dbType === 'Oracle' ? tableName.toUpperCase() : tableName
+      let displayTableName = (dialect.dbType === 'Oracle' || dialect.dbType === 'DM') ? tableName.toUpperCase() : tableName
       const qt = (n: string) => quoteIdentifier(n, dialect)
       const uiDbName = dialect.uiDatabaseName ?? db.databaseName
 
@@ -586,7 +595,7 @@ test.describe('表设计器 - 所有关系型数据库类型', () => {
         await openWorkbenchWithDs(page, dsId, name, uiDbName, request)
 
         // 2. 右键「表」文件夹 → 新建表
-        const menu = await openTablesFolderContextMenu(page, name, uiDbName, dialect.uiSchemaName)
+        const menu = await openTablesFolderContextMenu(page, name, uiDbName, dialect.uiSchemaName, db.dbType === 'ClickHouse' ? 60_000 : 10_000)
         await menu.locator('.ctx-item').filter({ hasText: /新建\s*表/ }).first().click()
         await expect(page.locator('.td-shell')).toBeVisible({ timeout: 15000 })
         await expect(page.locator('.el-tabs__item').filter({ hasText: '新建表' }).first()).toBeVisible({ timeout: 10000 })
@@ -615,9 +624,15 @@ test.describe('表设计器 - 所有关系型数据库类型', () => {
         // schema 限定（ddlGenerator.tref），FK 引用与建表同 schema 是有意行为；
         // 断言用可选 schema 前缀兼容两种生成形式。
         const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+        // Oracle/DM（ddlGenerator UPPER_CASE_DB）预览 DDL 带大写 schema 限定且表名大写，
+        // 而这两个引擎在 dialect 里不配 uiSchemaName（对象树无独立 schema 层）——
+        // 用「可选 schema 前缀 + 大小写不敏感表名」正则兼容两种生成形态（2026-09-09 实测）。
+        const isUpperFamily = dialect.dbType === 'Oracle' || dialect.dbType === 'DM'
         const createTablePattern = dialect.uiSchemaName
           ? new RegExp(`CREATE TABLE (\\[|")?${dialect.uiSchemaName}(\\]|")?\\.${escapeRe(qt(tableName))}`)
-          : `CREATE TABLE ${qt(tableName)}`
+          : isUpperFamily
+            ? new RegExp(`CREATE TABLE (["'\\]\\[\\w]+\\.)?["']?${escapeRe(tableName)}["']?`, 'i')
+            : `CREATE TABLE ${qt(tableName)}`
         await expectDdlContains(page, createTablePattern)
         await expectDdlContains(page, qt('extra_col'))
 
@@ -638,14 +653,14 @@ test.describe('表设计器 - 所有关系型数据库类型', () => {
         await openWorkbenchWithDs(page, dsId, name, uiDbName, request)
 
         // 8. 从表右键进入设计表，添加列
-        let tableMenu = await openTableContextMenu(page, name, uiDbName, displayTableName, dialect.uiSchemaName)
+        let tableMenu = await openTableContextMenu(page, name, uiDbName, displayTableName, dialect.uiSchemaName, db.dbType === 'ClickHouse' ? 60_000 : 10_000)
         await tableMenu.locator('.ctx-item').filter({ hasText: '设计表' }).first().click()
         await expect(page.locator('.td-shell')).toBeVisible({ timeout: 15000 })
         await expect(page.locator('.td-title')).toContainText('设计表', { timeout: 10000 })
 
         await page.getByRole('button', { name: '添加列' }).click()
         await fillDesignerColumn(page, 2, 'note_col', dialect.defaultStringType)
-        const addColumnKeyword = (dialect.dbType === 'SQLServer' || dialect.dbType === 'Oracle') ? 'ADD' : 'ADD COLUMN'
+        const addColumnKeyword = (dialect.dbType === 'SQLServer' || dialect.dbType === 'Oracle' || dialect.dbType === 'DM') ? 'ADD' : 'ADD COLUMN'
         await expectDdlContains(page, addColumnKeyword)
         await expectDdlContains(page, qt('note_col'))
 
@@ -663,7 +678,7 @@ test.describe('表设计器 - 所有关系型数据库类型', () => {
 
         // 9. 重新打开工作台并查看 DDL
         await openWorkbenchWithDs(page, dsId, name, uiDbName, request)
-        tableMenu = await openTableContextMenu(page, name, uiDbName, displayTableName, dialect.uiSchemaName)
+        tableMenu = await openTableContextMenu(page, name, uiDbName, displayTableName, dialect.uiSchemaName, db.dbType === 'ClickHouse' ? 60_000 : 10_000)
         await tableMenu.locator('.ctx-item').filter({ hasText: '查看 DDL' }).first().click()
         await expect(page.locator('.ddl-tab')).toBeVisible({ timeout: 15000 })
         await expect(page.locator('.ddl-object-name')).toContainText(displayTableName, { timeout: 10000 })

@@ -33,6 +33,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -78,11 +79,14 @@ public class ImportTaskServiceImplTest {
     @Test
     void marksRunningBatchFailedBeforeFailingTaskWhenSqlThrows() throws Exception {
         fixture = new StatefulFixture();
-        when(fixture.sqlExecutorService.execute(any())).thenThrow(new IllegalStateException("database unavailable"));
+        when(fixture.sqlExecutorService.executeImport(any())).thenThrow(new IllegalStateException("database unavailable"));
 
         ImportTaskVO created = fixture.service.createTask(validRequest());
 
         assertTrue(fixture.finished.await(3, TimeUnit.SECONDS));
+        verify(fixture.sqlExecutorService).executeImport(any());
+        verify(fixture.sqlExecutorService, never()).execute(any());
+        verify(fixture.sqlExecutorService).executeImport(argThat(dto -> !Boolean.TRUE.equals(dto.getTransactional())));
         assertEquals("FAILED", fixture.task.get().getStatus());
         assertEquals(1, fixture.task.get().getFailedUnits());
         assertEquals("FAILED", fixture.batch.get().getStatus());
@@ -96,7 +100,7 @@ public class ImportTaskServiceImplTest {
         fixture = new StatefulFixture(true);
         CountDownLatch sqlStarted = new CountDownLatch(1);
         CountDownLatch releaseSql = new CountDownLatch(1);
-        when(fixture.sqlExecutorService.execute(any())).thenAnswer(invocation -> {
+        when(fixture.sqlExecutorService.executeImport(any())).thenAnswer(invocation -> {
             sqlStarted.countDown();
             assertTrue(releaseSql.await(3, TimeUnit.SECONDS));
             throw new IllegalStateException("statement canceled");
@@ -129,7 +133,7 @@ public class ImportTaskServiceImplTest {
         success.setSuccess(true);
         success.setHasErrors(false);
         success.setUpdateCount(10);
-        when(fixture.sqlExecutorService.execute(any())).thenAnswer(invocation -> {
+        when(fixture.sqlExecutorService.executeImport(any())).thenAnswer(invocation -> {
             sqlStarted.countDown();
             assertTrue(releaseSql.await(3, TimeUnit.SECONDS));
             return success;
@@ -171,7 +175,7 @@ public class ImportTaskServiceImplTest {
         success.setSuccess(true);
         success.setHasErrors(false);
         success.setUpdateCount(10);
-        when(fixture.sqlExecutorService.execute(any())).thenReturn(success);
+        when(fixture.sqlExecutorService.executeImport(any())).thenReturn(success);
 
         CountDownLatch terminalUpdateEntered = new CountDownLatch(1);
         CountDownLatch allowTerminalUpdate = new CountDownLatch(1);
@@ -261,7 +265,7 @@ public class ImportTaskServiceImplTest {
             finished.countDown();
             return 1;
         });
-        when(sqlExecutorService.execute(any())).thenAnswer(invocation -> {
+        when(sqlExecutorService.executeImport(any())).thenAnswer(invocation -> {
             sqlStarted.countDown();
             assertTrue(releaseSql.await(3, TimeUnit.SECONDS));
             throw new IllegalStateException("statement canceled");
@@ -290,7 +294,7 @@ public class ImportTaskServiceImplTest {
             assertEquals("CANCELED", task.get().getStatus());
             assertEquals("FAILED", batches.get(0).getStatus());
             assertEquals("PENDING", batches.get(1).getStatus());
-            verify(sqlExecutorService, times(1)).execute(any());
+            verify(sqlExecutorService, times(1)).executeImport(any());
             verify((OptionalSqlCancellation) sqlExecutorService)
                     .cancelExecution(created.getTaskId() + ":batch:0");
         } finally {
@@ -333,7 +337,7 @@ public class ImportTaskServiceImplTest {
     void retryFailedBatchesSchedulesNewTaskWithFailedBatchesOnly() throws Exception {
         fixture = new StatefulFixture();
         AtomicBoolean failFirstAttempt = new AtomicBoolean(true);
-        when(fixture.sqlExecutorService.execute(any())).thenAnswer(invocation -> {
+        when(fixture.sqlExecutorService.executeImport(any())).thenAnswer(invocation -> {
             SqlExecuteDTO dto = invocation.getArgument(0);
             SqlResultVO result = new SqlResultVO();
             if (dto.getSql().contains("orders_b") && failFirstAttempt.getAndSet(false)) {
@@ -382,7 +386,7 @@ public class ImportTaskServiceImplTest {
     @Test
     void partialBatchFailureCompletesWithErrorsAndKeepsFirstFailureMessage() throws Exception {
         fixture = new StatefulFixture();
-        when(fixture.sqlExecutorService.execute(any())).thenAnswer(invocation -> {
+        when(fixture.sqlExecutorService.executeImport(any())).thenAnswer(invocation -> {
             SqlExecuteDTO dto = invocation.getArgument(0);
             SqlResultVO result = new SqlResultVO();
             if (dto.getSql().contains("orders_b")) {
@@ -470,7 +474,7 @@ public class ImportTaskServiceImplTest {
     @Test
     void preludeFailureFailsTaskBeforeAnyBatchRuns() throws Exception {
         fixture = new StatefulFixture();
-        when(fixture.sqlExecutorService.execute(any())).thenAnswer(invocation -> {
+        when(fixture.sqlExecutorService.executeImport(any())).thenAnswer(invocation -> {
             SqlExecuteDTO dto = invocation.getArgument(0);
             SqlResultVO result = new SqlResultVO();
             if (dto.getSql().contains("staging")) {

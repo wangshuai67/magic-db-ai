@@ -213,7 +213,7 @@ class ImportTaskUploadServiceTest {
         success.setSuccess(true);
         success.setHasErrors(false);
         success.setUpdateCount(2);
-        when(sqlExecutorService.execute(any())).thenAnswer(invocation -> {
+        when(sqlExecutorService.executeImport(any())).thenAnswer(invocation -> {
             sqlStarted.countDown();
             assertTrue(releaseSql.await(3, TimeUnit.SECONDS));
             return success;
@@ -225,7 +225,10 @@ class ImportTaskUploadServiceTest {
             ImportTaskVO created = service.uploadTask(file, validUploadRequest());
             Path stagedFile = ImportTaskServiceImpl.stagedUploadPath(created.getTaskId());
 
-            assertTrue(sqlStarted.await(3, TimeUnit.SECONDS));
+            assertTrue(sqlStarted.await(3, TimeUnit.SECONDS), () ->
+                    "SQL did not start; taskStatus=" + storedTask.get().getStatus()
+                            + ", currentStep=" + storedTask.get().getCurrentStep()
+                            + ", parsedBatches=" + batches.size());
             assertTrue(Files.exists(stagedFile));
             releaseSql.countDown();
             assertTrue(finished.await(3, TimeUnit.SECONDS));

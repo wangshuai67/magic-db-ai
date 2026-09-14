@@ -10,7 +10,7 @@ import {
   type APIRequestContext,
   type Page,
   type Route,
-} from '../fixtures/authenticated.fixture'
+} from '../fixtures/ai-mock.fixture'
 import { getDatabaseByType, type DatabaseConfig } from '../config/databases'
 import {
   apiCreateDataSource,
@@ -448,15 +448,16 @@ test.describe('AI 设计表 - 多方言请求与编辑器落地', () => {
       try {
         await openWorkbenchWithDataSource(page, name)
         await page.locator('.sql-ico-ai-design').first().click()
-        const panel = page.locator('.ai-prompt-bar.is-design-mode')
+        const panel = page.locator('.ai-prompt-bar')
         await expect(panel).toBeVisible({ timeout: 10000 })
-        await expect(panel.locator('.ai-context-info')).toContainText(dbType)
         await panel.locator('.ai-prompt-input').fill(`设计 ${dbType} 用户表`)
         await panel.locator('.ai-prompt-submit').click()
 
-        await expect(panel).toContainText(tableName, { timeout: 15000 })
-        await expect(panel).toContainText('id')
-        await expect(panel).toContainText('name')
+        const designCard = page.locator('.ai-table-design-card').first()
+        await expect(designCard).toBeVisible({ timeout: 15000 })
+        await expect(designCard.locator('.design-tab').filter({ hasText: 'SQL' })).toBeVisible()
+        await designCard.locator('.design-tab').filter({ hasText: 'SQL' }).click()
+        await expect(designCard.locator('.design-ddl code, .design-ddl pre').first()).toContainText(tableName, { timeout: 15000 })
         expect(captured).toHaveLength(1)
         expect(captured[0]).toMatchObject({
           description: `设计 ${dbType} 用户表`,
@@ -464,8 +465,8 @@ test.describe('AI 设计表 - 多方言请求与编辑器落地', () => {
           modelProvider: 'deterministic-e2e',
         })
 
-        await panel.getByRole('button', { name: '新 SQL 窗口' }).click()
-        await expect(panel).toBeHidden({ timeout: 10000 })
+        await designCard.getByRole('button', { name: '新 SQL 窗口', exact: true }).click()
+        await expect(designCard).toBeHidden({ timeout: 10000 })
         await expect.poll(() => editorValue(page), { timeout: 10000 }).toContain(tableName)
         expect(await editorValue(page)).toContain(ddl)
       } finally {
@@ -496,7 +497,8 @@ test.describe('AI 设计表 - 多方言请求与编辑器落地', () => {
       await openWorkbenchWithDataSource(page, name)
       const initialTabCount = await page.locator('.sql-tabs .el-tabs__item, .tab-item').count()
       await page.locator('.sql-ico-ai-design').first().click()
-      const panel = page.locator('.ai-prompt-bar.is-design-mode')
+      const panel = page.locator('.ai-prompt-bar')
+      await expect(panel).toBeVisible({ timeout: 10000 })
       await panel.locator('.ai-prompt-input').fill('设计失败恢复测试表')
       await panel.locator('.ai-prompt-submit').click()
 

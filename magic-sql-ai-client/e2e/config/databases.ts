@@ -379,6 +379,21 @@ export function getActiveDatabases(): DatabaseConfig[] {
   return ALL_DATABASES.filter((db) => !db.skip)
 }
 
+/**
+ * 按 dbType 去重：同一引擎存在多个实例配置（如 SQLServer-Test 与 SQLServer-Test-Clean）
+ * 且凭据同时配齐时会全部激活，spec 里 `for (const db of activeDbs.slice(0, N))` 生成的
+ * 用例标题 `[${db.dbType}] ...` 会重名，Playwright 直接拒绝加载整个套件。
+ */
+export function uniqueByDbType(dbs: DatabaseConfig[]): DatabaseConfig[] {
+  const seen = new Set<string>()
+  return dbs.filter((db) => {
+    const key = db.dbType.toUpperCase()
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+}
+
 /** 获取关系型数据库（排除 NoSQL） */
 export function getRelationalDatabases(): DatabaseConfig[] {
   return getActiveDatabases().filter((db) => db.dbType !== 'Redis' && db.dbType !== 'MongoDB' && db.dbType !== 'MongoDB Native')

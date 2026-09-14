@@ -67,6 +67,63 @@ class SyncServiceImplTest {
     }
 
     @Test
+    void compareStructure_reportsSourceDetailPermissionWarningInsteadOfSilentlyDroppingIt() throws Exception {
+        stubTargetType("POSTGRESQL");
+        DataSource source = new DataSource();
+        source.setId(1L);
+        source.setDbType("POSTGRESQL");
+        when(dataSourceMapper.selectById(1L)).thenReturn(source);
+        when(metadataService.getTables(1L, "source_db", "source_schema")).thenReturn(List.of("source_only"));
+        when(metadataService.getTables(2L, "target_db", "target_schema")).thenReturn(List.of());
+        when(metadataService.getTableDetail(1L, "source_db", "source_schema", "source_only"))
+                .thenThrow(new RuntimeException("permission denied for relation source_only"));
+
+        com.magicsqlai.dto.SyncCompareDTO dto = new com.magicsqlai.dto.SyncCompareDTO();
+        dto.setSourceDataSourceId(1L);
+        dto.setSourceDatabaseName("source_db");
+        dto.setSourceSchemaName("source_schema");
+        dto.setTargetDataSourceId(2L);
+        dto.setTargetDatabaseName("target_db");
+        dto.setTargetSchemaName("target_schema");
+
+        var result = service.compareStructure(dto);
+
+        assertTrue(result.isPartial());
+        assertEquals(1, result.getWarnings().size());
+        assertTrue(result.getWarnings().get(0).contains("源端"));
+        assertTrue(result.getWarnings().get(0).contains("source_only"));
+        assertTrue(result.getWarnings().get(0).contains("permission denied"));
+        assertEquals("ADD", result.getTableDiffs().get(0).getDiffType());
+    }
+
+    @Test
+    void compareStructure_reportsTargetDetailPermissionWarningInsteadOfSilentlyDroppingIt() throws Exception {
+        stubTargetType("MYSQL");
+        DataSource source = new DataSource();
+        source.setId(1L);
+        source.setDbType("MYSQL");
+        when(dataSourceMapper.selectById(1L)).thenReturn(source);
+        when(metadataService.getTables(1L, "source_db", null)).thenReturn(List.of());
+        when(metadataService.getTables(2L, "target_db", null)).thenReturn(List.of("target_only"));
+        when(metadataService.getTableDetail(2L, "target_db", null, "target_only"))
+                .thenThrow(new RuntimeException("SELECT command denied"));
+
+        com.magicsqlai.dto.SyncCompareDTO dto = new com.magicsqlai.dto.SyncCompareDTO();
+        dto.setSourceDataSourceId(1L);
+        dto.setSourceDatabaseName("source_db");
+        dto.setTargetDataSourceId(2L);
+        dto.setTargetDatabaseName("target_db");
+
+        var result = service.compareStructure(dto);
+
+        assertTrue(result.isPartial());
+        assertTrue(result.getWarnings().get(0).contains("目标端"));
+        assertTrue(result.getWarnings().get(0).contains("target_only"));
+        assertTrue(result.getWarnings().get(0).contains("SELECT command denied"));
+        assertEquals("DROP", result.getTableDiffs().get(0).getDiffType());
+    }
+
+    @Test
     void postgresDropTableScriptTargetsSelectedSchemaNotSourceOrPublicTwin() throws Exception {
         stubTargetType("POSTGRESQL");
         SyncScriptDTO dto = dto("source_twin", "target_twin", List.of("Same \"Table"));

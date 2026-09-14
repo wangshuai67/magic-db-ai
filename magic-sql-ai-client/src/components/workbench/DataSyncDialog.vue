@@ -58,6 +58,18 @@
         <el-icon class="is-loading"><Loading /></el-icon> {{ translateOr('dataSync.comparing', '正在对比结构...') }}
       </div>
       <template v-else>
+        <el-alert
+          v-if="compareResult?.partial && compareResult.warnings?.length"
+          type="warning"
+          :closable="false"
+          show-icon
+          class="ds-verify-alert"
+          :title="translateOr('dataSync.partialCompareWarning', '结构对比不完整，以下对象无法读取，不能把结果视为完整一致')"
+        >
+          <ul class="ds-warning-list">
+            <li v-for="warning in compareResult.warnings" :key="warning">{{ warning }}</li>
+          </ul>
+        </el-alert>
         <div class="ds-summary">
           <span class="ds-chip ds-add">{{ translateOrWith('dataSync.summaryAddedTables', `新增 ${compareResult!.summary.tablesToAdd} 表`, { count: compareResult!.summary.tablesToAdd }) }}</span>
           <span class="ds-chip ds-drop">{{ translateOrWith('dataSync.summaryDroppedTables', `删除 ${compareResult!.summary.tablesToDrop} 表`, { count: compareResult!.summary.tablesToDrop }) }}</span>
@@ -299,7 +311,9 @@ const crossDbType = computed(() => {
   return compareResult.value.sourceDbType !== compareResult.value.targetDbType
 })
 const hasCheckedScripts = computed(() => scriptChecked.value.some(Boolean))
-const structureConverged = computed(() => postCompareResult.value?.tableDiffs?.length === 0)
+const structureConverged = computed(() => Boolean(
+  postCompareResult.value && !postCompareResult.value.partial && postCompareResult.value.tableDiffs?.length === 0,
+))
 const failedResults = computed(() => executeResult.value?.results.filter(item => !item.success) ?? [])
 const targetRequiresSchema = computed(() => targetStrategy.value === 'CATALOG_THEN_SCHEMA')
 const effectiveTargetSchema = computed(() => {
@@ -531,6 +545,10 @@ async function doGenerate() {
   if (generating.value) return
   if (!selectedTables.value.length) {
     ElMessage.warning(translateOr('dataSync.selectDifferenceTable', '请选择至少一个差异表'))
+    return
+  }
+  if (compareResult.value?.partial) {
+    ElMessage.warning(translateOr('dataSync.partialCompareBlocked', '结构对比存在未读取对象，请补充数据库读取权限后再生成同步脚本'))
     return
   }
   clearGeneratedState({ keepCompare: true })

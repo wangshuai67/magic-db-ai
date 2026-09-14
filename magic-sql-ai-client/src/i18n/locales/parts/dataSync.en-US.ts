@@ -75,6 +75,8 @@ export default {
     compareRunningMessage: 'Comparing {database}',
     compareCompletedTitle: 'Structure Comparison Completed',
     compareCompletedMessage: '{count} tables have differences',
+    partialCompareWarning: 'The structure comparison is incomplete. Unreadable objects prevent treating the result as fully consistent.',
+    partialCompareBlocked: 'Unreadable objects were found. Grant database read permissions before generating sync scripts.',
     compareFailedTitle: 'Structure Comparison Failed',
     compareProcessError: 'An error occurred during comparison',
     compareFailedMessage: 'Comparison failed: {error}',

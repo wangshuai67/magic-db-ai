@@ -23,6 +23,7 @@ import com.magicsqlai.service.LlmGatewayService;
 import com.magicsqlai.service.PromptTemplateService;
 import com.magicsqlai.service.SqlSafetyGuardService;
 import com.magicsqlai.utils.AiResponseParser;
+import com.magicsqlai.utils.AiDdlValidator;
 import com.magicsqlai.vo.AiAnalyzeResultVO;
 import com.magicsqlai.vo.AiDesignTableResultVO;
 import com.magicsqlai.vo.AiExplainPlanResultVO;
@@ -323,6 +324,7 @@ public class AiOrchestratorServiceImpl implements AiOrchestratorService {
             result.setRawResponse(chatResult.content());
             result.setTokenUsage(chatResult.usage());
             String ddl = extractCode(chatResult.content(), false, false);
+            validateDesignTableDdl(ddl);
             result.setDdl(ddl);
             result.setExplanation(extractExplanation(chatResult.content()));
             log.info("[designTable] rawResponse length={}, ddl length={}, explanation length={}",
@@ -736,10 +738,10 @@ public class AiOrchestratorServiceImpl implements AiOrchestratorService {
                 () -> {
                     if (!completed.compareAndSet(false, true)) return;
                     long elapsed = System.currentTimeMillis() - startTime;
-                    aiMetricsService.record("designTableStream", dto.getModelProvider(), dto.getDbType(), elapsed, true, null, null);
                     try {
                         String raw = fullResponse.toString();
                         String ddl = extractCode(raw, false, false);
+                        validateDesignTableDdl(ddl);
 
                         AiDesignTableResultVO result = new AiDesignTableResultVO();
                         result.setRawResponse(raw);
@@ -758,11 +760,20 @@ public class AiOrchestratorServiceImpl implements AiOrchestratorService {
                         }
 
                         emitter.send(SseEmitter.event().name("complete").data(objectMapper.writeValueAsString(result)));
+                        aiMetricsService.record("designTableStream", dto.getModelProvider(), dto.getDbType(),
+                                System.currentTimeMillis() - startTime, true, null, null);
                         emitter.complete();
                     } catch (Throwable e) {
                         // 捕获 Throwable 而非 Exception：NoClassDefFoundError 等 Error 也要给前端发 error 事件，
                         // 否则 complete/error 都不发，前端只能干等到超时。
                         log.error("Failed to send complete event: {}", e.getMessage(), e);
+                        aiMetricsService.record("designTableStream", dto.getModelProvider(), dto.getDbType(),
+                                System.currentTimeMillis() - startTime, false, e.getClass().getSimpleName(), e.getMessage());
+                        try {
+                            emitter.send(SseEmitter.event().name("error").data(e.getMessage()));
+                        } catch (Exception ignored) {
+                            // The emitter may already be closed by the client.
+                        }
                         emitter.completeWithError(e);
                     }
                 },
@@ -789,6 +800,13 @@ public class AiOrchestratorServiceImpl implements AiOrchestratorService {
         return emitter;
     }
 
+    private void validateDesignTableDdl(String ddl) {
+        try {
+            AiDdlValidator.requireCompleteCreateTable(ddl);
+        } catch (IllegalArgumentException e) {
+            throw new com.magicsqlai.common.BusinessException(e.getMessage(), e);
+        }
+    }
     private String extractCode(String response, boolean isMongo, boolean isRedis) {
         return AiResponseParser.extractCode(response, isMongo, isRedis);
     }

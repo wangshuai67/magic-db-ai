@@ -13,8 +13,10 @@ import argparse
 # 添加父目录到路径
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from tests.utils import api_get, api_post, api_delete, ok, fail, skip, run_module, get_module_name
+from tests.utils import api_get, api_post, api_delete, ok, fail, skip, run_module, get_module_name, reset_counters
 from tests.config import BASE_URL, TEST_SERVER_HOST, check_tcp, get_datasource_endpoint
+from tests.database_compat.native_lab import NativeApi
+from tests.test_server_driver_snapshot import load_snapshot, provision_drivers
 
 
 # ========== 配置 ==========
@@ -117,7 +119,7 @@ def _is_unreachable_error(message):
 
 
 def load_test_databases():
-    """从仓库外 JSON 文件加载测试数据库配置；未配置时返回空清单。"""
+    """从 office/private 配置指定的 JSON 文件加载清单；未配置时返回空清单。"""
     config_path = (
         os.environ.get("MAGIC_TEST_SERVER_DATABASES_FILE")
         or os.environ.get("MAGIC_TEST_DATABASES_FILE")
@@ -132,10 +134,23 @@ def load_test_databases():
 
 
 def normalize_db_config(db):
-    """把 JSON 里的 database 字段映射为后端需要的 databaseName"""
+    """把测试清单字段映射为后端需要的数据源配置。"""
     cfg = dict(db)
     if "database" in cfg and "databaseName" not in cfg:
         cfg["databaseName"] = cfg.pop("database")
+    # 清单允许记录容器来源、认证边界和测试备注；这些审计字段不能传给后端 DTO。
+    for key in (
+        "container", "serviceSource", "authNote", "testNote",
+        "ownership", "writeFixture",
+    ):
+        cfg.pop(key, None)
+    # 清单以 ${ENV_VAR} 引用主仓 office 配置或开发机 private 覆盖，避免多处重复维护凭据。
+    for key, value in list(cfg.items()):
+        if isinstance(value, str) and value.startswith("${") and value.endswith("}"):
+            env_name = value[2:-1]
+            if env_name not in os.environ:
+                raise ValueError(f"数据源 {cfg.get('name', '<unknown>')} 缺少环境变量 {env_name}")
+            cfg[key] = os.environ[env_name]
     return cfg
 
 
@@ -154,8 +169,10 @@ def _list_existing_datasources():
         return {}
 
 
-def import_datasources():
-    """导入测试数据库连接（已存在则复用）"""
+def import_datasources(created_ids=None):
+    """导入测试数据库连接（已存在则复用），实时登记本轮新建项供 finally 清理。"""
+    if created_ids is None:
+        created_ids = []
     mod = get_module_name()
     print("=" * 60)
     print("步骤 1: 导入测试数据库连接")
@@ -166,10 +183,15 @@ def import_datasources():
 
     existing = _list_existing_datasources()
     imported_ids = []        # 本脚本测试用的全部数据源（新建+复用）
-    created_ids = []         # 仅本次新建的，用于自动清理
 
     for db in databases:
-        cfg = normalize_db_config(db)
+        try:
+            cfg = normalize_db_config(db)
+        except ValueError as e:
+            name = db.get('name', '<unknown>')
+            print(f"\n  [SKIP] {name}: {e}")
+            skip(f"导入 {name}", f"[ENV] {e}")
+            continue
         name = cfg['name']
         db_type = cfg['dbType']
 
@@ -178,7 +200,8 @@ def import_datasources():
             imported_ids.append({
                 'id': ds_id,
                 'name': name,
-                'dbType': db_type
+                'dbType': db_type,
+                'databaseName': cfg.get('databaseName'),
             })
             print(f"\n复用 {name} ({db_type})，ID: {ds_id}")
             continue
@@ -191,7 +214,8 @@ def import_datasources():
                 entry = {
                     'id': ds_id,
                     'name': name,
-                    'dbType': db_type
+                    'dbType': db_type,
+                    'databaseName': cfg.get('databaseName'),
                 }
                 imported_ids.append(entry)
                 created_ids.append(entry)
@@ -339,8 +363,8 @@ def test_metadata(datasource_ids):
                 print(f"  [OK] 数据库列表: {len(databases)} 个")
                 ok(f"元数据 {name}", f"数据库={len(databases)}")
 
-                if databases:
-                    first_db = databases[0]
+                first_db = databases[0] if databases else ds.get('databaseName')
+                if first_db:
                     # Oracle 优先选择非系统数据库，避免 CTXSYS 等系统 schema 表过多导致超时
                     if db_type == "ORACLE":
                         system_prefixes = (
@@ -440,11 +464,16 @@ def test_sql_execute(datasource_ids):
                 'dataSourceId': ds_id
             })
             dbs = result.get('data', [])
-            if not dbs:
+            first_db = dbs[0] if dbs else ds.get('databaseName')
+            if not first_db:
                 skip(f"命令执行 {name}", "无可用数据库")
                 continue
 
-            first_db = dbs[0]
+            probe_sql = (
+                'SELECT key FROM system.local'
+                if db_type == 'ScyllaDB'
+                else 'SELECT 1'
+            )
             executed = False
             last_error = None
             for attempt in range(2):
@@ -452,11 +481,11 @@ def test_sql_execute(datasource_ids):
                     result = api_post('/api/sql/execute', {
                         'dataSourceId': ds_id,
                         'databaseName': first_db,
-                        'sql': 'SELECT 1'
+                        'sql': probe_sql
                     }, timeout=60)
                     if result.get('code') == 200:
-                        print(f"  [OK] SELECT 1 成功")
-                        ok(f"命令执行 {name}", "SELECT 1")
+                        print(f"  [OK] {probe_sql} 成功")
+                        ok(f"命令执行 {name}", probe_sql)
                         executed = True
                         break
                     else:
@@ -469,9 +498,9 @@ def test_sql_execute(datasource_ids):
                     msg = str(e)
                     if 'timeout' not in msg.lower():
                         break
-                    print(f"  [WARN] SELECT 1 超时，重试第 {attempt + 1} 次...")
+                    print(f"  [WARN] {probe_sql} 超时，重试第 {attempt + 1} 次...")
             if not executed:
-                print(f"  [FAIL] SELECT 1 失败: {last_error}")
+                print(f"  [FAIL] {probe_sql} 失败: {last_error}")
                 fail(f"命令执行 {name}", last_error, mod)
         except Exception as e:
             print(f"  [ERROR] 执行异常: {e}")
@@ -479,10 +508,10 @@ def test_sql_execute(datasource_ids):
 
 
 def cleanup_datasources(created_ids, auto=False):
-    """清理本次新建的数据源（复用的不删除）"""
+    """清理本次新建的数据源（复用的不删除），返回未能删除的残留项。"""
     if not created_ids:
         print("\n没有需要清理的新建数据源")
-        return
+        return []
 
     print("\n" + "=" * 60)
     print(f"清理: 删除本次新建的 {len(created_ids)} 个数据源")
@@ -492,17 +521,41 @@ def cleanup_datasources(created_ids, auto=False):
         choice = input("输入 'yes' 删除，其他键跳过: ").strip().lower()
         if choice != 'yes':
             print("跳过清理，数据源保留")
-            return
+            return list(created_ids)
 
+    mod = get_module_name()
+    residual_ids = []
     for ds in created_ids:
         try:
             result = api_delete(f"/api/datasource/{ds['id']}")
             if result.get('code') == 200:
                 print(f"  [OK] 已删除 {ds['name']}")
             else:
-                print(f"  [FAIL] 删除失败: {result.get('message')}")
+                message = result.get('message') or f"code={result.get('code')}"
+                print(f"  [FAIL] 删除失败: {message}")
+                fail(
+                    f"清理数据源 {ds['name']}",
+                    f"删除未成功，code={result.get('code')}",
+                    mod,
+                )
+                residual_ids.append(ds)
         except Exception as e:
             print(f"  [ERROR] 删除异常: {e}")
+            fail(
+                f"清理数据源 {ds['name']}",
+                f"删除请求异常（{type(e).__name__}），数据源仍残留",
+                mod,
+            )
+            residual_ids.append(ds)
+    return residual_ids
+
+
+def provision_test_server_drivers():
+    """校验固定锁并通过 Driver Center 恢复本轮所需 JDBC 驱动。"""
+    print("\n校验并恢复测试服务器固定驱动快照")
+    results = provision_drivers(NativeApi(BASE_URL), load_snapshot())
+    print(f"  [OK] 固定驱动快照已加载: {len(results)} 个目标 / 6 个制品锁")
+    return results
 
 
 def test_all(auto_cleanup=True):
@@ -521,8 +574,10 @@ def test_all(auto_cleanup=True):
     print(f"测试服务器: {config.get('host') or TEST_SERVER_HOST}")
     print(f"后端地址: {BASE_URL}")
 
+    created_ids = []
     try:
-        datasource_ids, created_ids = import_datasources()
+        provision_test_server_drivers()
+        datasource_ids, _ = import_datasources(created_ids)
 
         if not datasource_ids:
             print("\n没有成功导入任何数据源，测试终止")
@@ -532,8 +587,6 @@ def test_all(auto_cleanup=True):
         test_connections(datasource_ids)
         test_metadata(datasource_ids)
         test_sql_execute(datasource_ids)
-
-        cleanup_datasources(created_ids, auto=auto_cleanup)
 
         print("\n" + "=" * 60)
         print("测试完成")
@@ -546,18 +599,24 @@ def test_all(auto_cleanup=True):
         import traceback
         traceback.print_exc()
         fail("测试流程", e, mod)
+    finally:
+        residual_ids = cleanup_datasources(created_ids, auto=auto_cleanup)
+        if residual_ids:
+            names = ", ".join(ds['name'] for ds in residual_ids)
+            print(f"  [WARN] 清理后仍有 {len(residual_ids)} 个本轮数据源残留: {names}")
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description='测试服务器数据库连接导入和完整测试')
     parser.add_argument('--auto', action='store_true', help='自动清理导入的数据源（非交互模式）')
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     if args.auto:
-        test_all(auto_cleanup=True)
-    else:
-        run_module("测试服务器数据库完整测试", lambda: test_all(auto_cleanup=False))
+        reset_counters()
+        return run_module("测试服务器数据库完整测试", lambda: test_all(auto_cleanup=True))
+    run_module("测试服务器数据库完整测试", lambda: test_all(auto_cleanup=False))
+    return 0
 
 
 if __name__ == '__main__':
-    main()
+    raise SystemExit(main())

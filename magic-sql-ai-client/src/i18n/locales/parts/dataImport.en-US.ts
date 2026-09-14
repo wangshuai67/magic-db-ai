@@ -46,6 +46,7 @@ export default {
     background: {
       directHint: 'The original file will be uploaded directly for background import ({reason})',
       taskHint: 'Background import will be used ({reason})',
+      importOnlyDialect: 'This database writes through a background import task',
       description: 'Each batch uses its own best-effort transaction. You can close this window and continue working; completion or failure will appear in the notification center.',
       reasonSeparator: ', ',
       reasonFileSize: 'file size reached 10 MB',

@@ -114,6 +114,9 @@
       </div>
     </div>
 
+    <div v-if="ddlIncomplete" class="design-ddl-warning" role="alert">
+      模型返回的 DDL 不完整，请重新生成
+    </div>
     <div class="design-actions">
       <button class="ai-btn-primary" type="button" :disabled="!insertableDdl" @click="$emit('newTab', insertableDdl)">新 SQL 窗口</button>
       <button class="ai-btn-secondary" type="button" :disabled="!insertableDdl" @click="$emit('append', insertableDdl)">追加到末尾</button>
@@ -217,8 +220,29 @@ const headerTitle = computed(() => {
   return tables.value[0]?.tableName || props.result?.tableName || 'AI 设计表'
 })
 
-// 插入操作始终使用完整 DDL（所有表）
-const insertableDdl = computed(() => displayDdl.value)
+const insertableDdl = computed(() => isCompleteDdl(displayDdl.value) ? displayDdl.value : '')
+const ddlIncomplete = computed(() => Boolean(displayDdl.value) && !isCompleteDdl(displayDdl.value))
+
+function isCompleteDdl(ddl: string): boolean {
+  if (!/\bCREATE\s+TABLE\b/i.test(ddl)) return false
+  let depth = 0
+  let inString = false
+  let quote = ''
+  for (let i = 0; i < ddl.length; i++) {
+    const ch = ddl[i]
+    if (inString) {
+      if (ch === quote) {
+        if (quote === "'" && ddl[i + 1] === "'") i++
+        else inString = false
+      }
+      continue
+    }
+    if (ch === "'" || ch === '"' || ch === '`') { inString = true; quote = ch }
+    else if (ch === '(') depth++
+    else if (ch === ')' && --depth < 0) return false
+  }
+  return !inString && depth === 0
+}
 
 /**
  * 从 DDL 文本解析所有 CREATE TABLE（前端兜底，后端无结构化数据时使用）。

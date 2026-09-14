@@ -210,6 +210,12 @@ def main(argv=None, modules=None, critical_modules=None, discover_datasources=Tr
         _collect_records(label, all_env_records, u.env_skip_records)
         module_results.append((label, u.passed, u.failed, u.skipped))
 
+        # The local multi-database bootstrap creates data sources during the first module.
+        # Refresh IDs before importing later modules, which bind tests.config values via
+        # ``from tests.config import *`` at import time.
+        if discover_datasources and module_name == "tests.12_multi_db.test_multi_db":
+            cfg.detect_datasources()
+
     u.passed = total_passed
     u.failed = total_failed
     u.skipped = total_skipped

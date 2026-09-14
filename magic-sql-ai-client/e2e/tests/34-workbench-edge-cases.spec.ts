@@ -120,8 +120,18 @@ async function setEditorSql(page: Page, sql: string) {
 }
 
 async function executeSql(page: Page) {
-  await page.locator('.sql-action-btn.sql-ico-run').first().click()
-  await page.waitForTimeout(1500)
+  const executeResponse = page.waitForResponse(response => {
+    const path = new URL(response.url()).pathname
+    return response.request().method() === 'POST'
+      && (path === '/api/sql/execute' || path === '/api/sql/execute/select')
+  }, { timeout: 30000 })
+
+  await Promise.all([
+    executeResponse,
+    page.locator('.sql-action-btn.sql-ico-run').first().click(),
+  ])
+
+  await expect(page.locator('.result-grid-wrap:visible, .result-code-wrap:visible').first()).toBeVisible({ timeout: 30000 })
 }
 
 test.describe('工作台 - 边界情况与错误处理', () => {
@@ -184,13 +194,13 @@ test.describe('工作台 - 边界情况与错误处理', () => {
     await setEditorSql(page, `SELECT * FROM \`${ctx.tableName}\` WHERE id = 999999`)
     await executeSql(page)
 
-    // 验证显示空状态提示
-    const emptyOverlay = page.locator('.result-grid-empty-overlay, .el-empty').first()
+    // executeSql 已等待本次执行响应，这里只检查执行后的可见空结果 overlay。
+    const emptyOverlay = page.locator('.result-grid-empty-overlay:visible').first()
     await expect(emptyOverlay).toBeVisible({ timeout: 10000 })
 
-    // 验证空状态文案
+    // 普通 SQL 结果面板按产品设计使用该明确提示；不能用初始容器的可见性代替执行完成。
     const emptyText = await emptyOverlay.textContent()
-    expect(emptyText).toMatch(/无数据|暂无|empty/i)
+    expect(emptyText?.trim()).toBe('执行 SQL 查询以查看结果')
   })
 
   test('特殊字符处理 - Emoji 和 Unicode', async ({ page, request }) => {

@@ -62,6 +62,6 @@ describe('表名限定改为策略驱动，不再拿库名当 schema', () => {
   it('表列表加载按 schema 取，且带 schema 的方言会先取 schema 列表', () => {
     expect(source).toContain('if (needsSchemaSelector(dbType))')
     expect(source).toContain('await dsStore.loadSchemasForDatabase(connId, db)')
-    expect(source).toContain('await dsStore.loadTablesForDatabase(connId, db, selectedWorkbenchSchema.value || undefined)')
+    expect(source).toMatch(/await dsStore\.loadTablesForDatabase\(connId, db, (?:selectedWorkbenchSchema\.value \|\| undefined|schema)\)/)
   })
 })

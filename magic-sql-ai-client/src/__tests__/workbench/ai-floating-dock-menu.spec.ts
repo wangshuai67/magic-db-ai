@@ -28,6 +28,15 @@ describe('AI floating dock entry modal', () => {
     expect(source).toContain('if (movedDist > DRAG_THRESHOLD) return')
   })
 
+  it('面板展开时 dock 移到面板左缘外侧，不再遮挡发送按钮（2026-09-10 e2e 实测遮挡事故）', () => {
+    // dockStyle：用户拖过位置（dockPos）优先；展开（!collapsed）时 right = 面板宽 + 24px；
+    // 折叠时保持 CSS 默认 right/bottom。
+    expect(source).toContain("if (!props.collapsed) {")
+    expect(source).toContain("return { right: `calc(${props.width}px + 24px)` }")
+    // 折叠路径仍返回空对象（CSS 默认定位）
+    expect(source).toMatch(/if \(!props\.collapsed\) \{\s*return \{ right: `calc\(\$\{props\.width\}px \+ 24px\)` \}\s*\}\s*return \{\}/)
+  })
+
   it('AI SQL 助手 keeps the existing behavior of emitting toggle', () => {
     expect(source).toMatch(/function openSqlAssistant\(\) \{\s*closeDockMenu\(\)\s*emit\('toggle'\)\s*\}/)
   })

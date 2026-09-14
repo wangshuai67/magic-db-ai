@@ -136,3 +136,31 @@ describe('useWorkbenchContextMenu - 与 WorkbenchView 的接线', () => {
     expect(view).toMatch(/useWorkbenchContextMenu\(\(\) => \{\s*\r?\n\s*void loadInstalledContextTools\(\)/)
   })
 })
+
+
+describe('菜单内部事件与外部关闭', () => {
+  it('子菜单滚轮及父项点击保留菜单，外部滚轮关闭', async () => {
+    const menu = document.createElement('div')
+    menu.className = 'wb-context-menu'
+    const child = document.createElement('div')
+    child.className = 'ctx-submenu'
+    menu.append(child)
+    document.body.append(menu)
+    const { ctxMenu, openCtxMenu, closeCtxMenu } = useWorkbenchContextMenu()
+    try {
+      await openCtxMenu(new MouseEvent('contextmenu'), { kind: 'tree' })
+      child.dispatchEvent(new WheelEvent('wheel', { bubbles: true, composed: true, deltaY: 100 }))
+      expect(ctxMenu.value.visible).toBe(true)
+      child.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }))
+      expect(ctxMenu.value.visible).toBe(true)
+      document.body.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: 100 }))
+      expect(ctxMenu.value.visible).toBe(false)
+      await openCtxMenu(new MouseEvent('contextmenu'), { kind: 'tree' })
+      document.body.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      expect(ctxMenu.value.visible).toBe(false)
+    } finally {
+      closeCtxMenu()
+      menu.remove()
+    }
+  })
+})

@@ -1,5 +1,6 @@
 package com.magicsqlai.service.impl;
 
+import com.magicsqlai.common.BusinessException;
 import com.magicsqlai.common.StructureCompareEngine;
 import com.magicsqlai.entity.DataSource;
 import com.magicsqlai.mapper.DataSourceMapper;
@@ -35,8 +36,18 @@ public class SchemaCompareServiceImpl implements SchemaCompareService {
         requirePostgresSchema(srcSchema, srcDbType, "source");
         requirePostgresSchema(tgtSchema, dbType, "target");
 
-        List<String> srcTables = metadataService.getTables(srcDsId, srcDb, srcSchema);
-        List<String> tgtTables = metadataService.getTables(tgtDsId, tgtDb, tgtSchema);
+        List<String> srcTables;
+        try {
+            srcTables = metadataService.getTables(srcDsId, srcDb, srcSchema);
+        } catch (Exception e) {
+            throw new BusinessException("读取源端表列表失败，可能缺少数据库读取权限：" + rootMessage(e), e);
+        }
+        List<String> tgtTables;
+        try {
+            tgtTables = metadataService.getTables(tgtDsId, tgtDb, tgtSchema);
+        } catch (Exception e) {
+            throw new BusinessException("读取目标端表列表失败，可能缺少数据库读取权限：" + rootMessage(e), e);
+        }
         Set<String> srcSet = new LinkedHashSet<>(srcTables);
         Set<String> tgtSet = new LinkedHashSet<>(tgtTables);
 
@@ -108,6 +119,12 @@ public class SchemaCompareServiceImpl implements SchemaCompareService {
         result.setTableDiffs(diffs);
         result.setSyncSql(syncSql.toString().trim());
         return result;
+    }
+
+    private String rootMessage(Throwable error) {
+        Throwable root = error;
+        while (root.getCause() != null) root = root.getCause();
+        return root.getMessage() == null ? root.getClass().getSimpleName() : root.getMessage();
     }
 
     private TableDiff compareTables(String tableName, TableVO src, TableVO tgt, String dbType) {

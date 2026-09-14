@@ -164,8 +164,11 @@ async function setLocalStorage(page: Page, key: string, value: string) {
 }
 
 async function openWorkbenchEditor(page: Page, settings: Record<string, string> = {}) {
+  // ui.* 设置走后端设置接口 mock（见 mockGlobalSettings 注释），仅布局类 localStorage 走 initScript。
+  await mockGlobalSettings(page, settings)
   await page.addInitScript((values) => {
     for (const [key, value] of Object.entries(values)) {
+      if (key.startsWith('ui.')) continue
       localStorage.setItem(key, value)
     }
     if (!Object.prototype.hasOwnProperty.call(values, 'workbench.aiPanelCollapsed')) {
@@ -178,9 +181,11 @@ async function openWorkbenchEditor(page: Page, settings: Record<string, string> 
 }
 
 async function navigateToWorkbenchEditor(page: Page) {
-  const workbenchBtn = page.locator('.menu-btn:has(.menu-label:has-text("工作台"))').first()
-  if (await workbenchBtn.isVisible().catch(() => false)) {
-    await workbenchBtn.click()
+  // 新版顶栏导航是 router-link（link 工作台 /url /workspace）；SPA 内跳转不整页刷新，
+  // 避免旧 .menu-btn 选择器失效后 fallback 到 page.goto 造成模块加载中止噪声。
+  const navLink = page.locator('nav a[href="/workspace"]').first()
+  if (await navLink.isVisible().catch(() => false)) {
+    await navLink.click()
   } else {
     await page.goto('/workspace')
   }
@@ -221,6 +226,34 @@ function apiOk(data: unknown) {
     data,
     timestamp: Date.now(),
   }
+}
+
+/**
+ * 设置加载是后端优先：GET /api/settings?key=global 返回非空 JSON 时会覆盖 localStorage 预置
+ * （ui store init()，src/stores/ui.ts）。因此「行为覆盖」用例不能再靠 addInitScript 写
+ * localStorage 生效——这里直接拦截设置接口：GET 返回仅含覆盖字段的设置 JSON
+ * （applyFromJson 对缺省字段保持默认值），PUT 吞掉以防污染真实后端设置。
+ */
+async function mockGlobalSettings(page: Page, overrides: Record<string, string> = {}) {
+  const settings: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(overrides)) {
+    if (!key.startsWith('ui.')) continue
+    const jsonKey = key.slice(3)
+    if (value === 'true' || value === 'false') settings[jsonKey] = value === 'true'
+    else if (value.trim() !== '' && Number.isFinite(Number(value))) settings[jsonKey] = Number(value)
+    else settings[jsonKey] = value
+  }
+  await page.route('**/api/settings?key=global', async (route) => {
+    if (route.request().method() === 'GET') {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(apiOk(JSON.stringify(settings))),
+      })
+    } else {
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(apiOk(null)) })
+    }
+  })
 }
 
 async function mockWorkbenchMetadata(page: Page) {
@@ -320,14 +353,9 @@ async function sendWorkbenchAiAndCapture(page: Page, settings: Record<string, st
   // 避免 addInitScript 预设状态导致 Monaco 加载失败。
   // 参考 02-workspace.spec.ts 的 expandAiPanel 成功模式。
 
-  // 在导航前设置非 AI 面板相关的配置
-  if (Object.keys(settings).length > 0) {
-    await page.addInitScript((values) => {
-      for (const [key, value] of Object.entries(values)) {
-        localStorage.setItem(key, value)
-      }
-    }, settings)
-  }
+  // ui.* 设置项经后端设置接口注入（mockGlobalSettings），localStorage 预置会被
+  // GET /api/settings?key=global 的返回值覆盖，不再可靠。
+  await mockGlobalSettings(page, settings)
 
   await page.goto('/workspace')
   await expect(page.locator('.sql-monaco-host, .monaco-editor, .editor-container').first()).toBeVisible({ timeout: 15000 })
@@ -342,7 +370,7 @@ async function sendWorkbenchAiAndCapture(page: Page, settings: Record<string, st
   if (isCollapsed) {
     const dock = page.locator('.ai-floating-dock').first()
     await expect(dock, '面板折叠时必须有悬浮球').toBeVisible({ timeout: 10000 })
-    await dock.click()
+    await dock.locator('[data-testid="ai-dock-button"]').first().click()
 
     const dockMenu = page.locator('[data-testid="ai-dock-menu"]')
     await expect(dockMenu, '点击悬浮球后必须弹出菜单').toBeVisible({ timeout: 10000 })
@@ -464,7 +492,7 @@ test.describe('设置 - 导入导出与恢复默认', () => {
     await openSettingsPage(page)
     const [download] = await Promise.all([
       page.waitForEvent('download'),
-      page.locator('.nav-footer .el-button').filter({ hasText: '导出设置' }).first().click(),
+      page.locator('.nav-footer .el-button').filter({ hasText: '导出' }).first().click(),
     ])
     const filePath = path.join(TEMP_DIR, `e2e-settings-export-${Date.now()}.json`)
     await download.saveAs(filePath)
@@ -479,7 +507,6 @@ test.describe('设置 - 导入导出与恢复默认', () => {
   })
 
   test('SET-003 [使用临时文件后删除/修改设置后恢复] 导入合法 JSON 后配置生效并提示成功', async ({ page }) => {
-    const original = await captureLocalSettings(page)
     const importPayload = {
       version: 1,
       exportedAt: new Date().toISOString(),
@@ -494,6 +521,7 @@ test.describe('设置 - 导入导出与恢复默认', () => {
     fs.writeFileSync(filePath, JSON.stringify(importPayload))
 
     await openSettingsPage(page)
+    const original = await captureLocalSettings(page)
     await page.locator('input[type="file"][accept*="json"]').setInputFiles(filePath)
     await waitForToast(page, /设置已导入|成功/)
 
@@ -508,11 +536,11 @@ test.describe('设置 - 导入导出与恢复默认', () => {
   })
 
   test('SET-004 [使用临时文件后删除] 导入非法 JSON 显示错误且不破坏当前配置', async ({ page }) => {
-    const original = await captureLocalSettings(page)
     const filePath = path.join(TEMP_DIR, `e2e-settings-invalid-${Date.now()}.json`)
     fs.writeFileSync(filePath, '{ not valid json }')
 
     await openSettingsPage(page)
+    const original = await captureLocalSettings(page)
     await page.locator('input[type="file"][accept*="json"]').setInputFiles(filePath)
     await waitForToast(page, /解析失败|文件格式不正确|读取失败/)
 
@@ -526,7 +554,6 @@ test.describe('设置 - 导入导出与恢复默认', () => {
   // 恢复默认会把 UI store 写回默认值；shortcuts.overrides 会被 shortcutStore.resetAll() 重置为 `{}`。
   // 这里用几个 UI 代表键验证默认值。
   test('SET-005 [修改设置后恢复] 点击恢复默认并确认后恢复 UI 默认值', async ({ page }) => {
-    const original = await captureLocalSettings(page)
     // 先写入若干非默认值作为代表
     const sampleKeys = ['ui.density', 'ui.fontSize', 'ui.themeMode', 'ui.wallpaper']
     for (const k of sampleKeys) {
@@ -535,6 +562,7 @@ test.describe('设置 - 导入导出与恢复默认', () => {
     await setLocalStorage(page, 'shortcuts.overrides', JSON.stringify({ foo: 'bar' }))
 
     await openSettingsPage(page)
+    const original = await captureLocalSettings(page)
     await page.locator('.nav-footer .el-button').filter({ hasText: '恢复默认' }).first().click()
     await clickConfirmIfPresent(page, /恢复默认|确定/)
     await waitForToast(page, /已恢复默认/)
@@ -662,9 +690,9 @@ test.describe('设置 - 外观', () => {
   })
 
   test('SET-011 [使用临时文件后删除/修改设置后恢复] 上传自定义壁纸后生效，清除后恢复无壁纸', async ({ page }) => {
-    const original = await captureLocalSettings(page)
     const pngPath = await createTinyPng()
     await openSettingsPage(page)
+    const original = await captureLocalSettings(page)
     await gotoSection(page, '外观')
 
     // 选择自定义

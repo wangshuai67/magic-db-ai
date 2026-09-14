@@ -428,13 +428,16 @@ public class ImportTaskServiceImpl implements ImportTaskService {
         dto.setSchemaName(task.getSchemaName());
         dto.setSql(sql);
         dto.setStopOnError(true);
-        dto.setTransactional(true);
+        // 后台导入契约是逐批尽力执行：ClickHouse 等列存库能力清单不支持事务，
+        // 这里若强制 transactional=true 会在 DML 门禁前直接拒绝整批（实测）。
+        // 每个批次仍由任务状态记录成功/失败，失败批次可单独重试。
+        dto.setTransactional(false);
         // SQL 执行模块尚未全部切换到可取消接口时，后台导入仍可独立构建；
         // 新接口存在时再附带执行标识，让取消请求能尽快中断当前批次。
         setExecutionIdIfSupported(dto, executionId);
         activeExecutionIds.put(task.getTaskId(), executionId);
         try {
-            return sqlExecutorService.execute(dto);
+            return sqlExecutorService.executeImport(dto);
         } finally {
             activeExecutionIds.remove(task.getTaskId(), executionId);
         }

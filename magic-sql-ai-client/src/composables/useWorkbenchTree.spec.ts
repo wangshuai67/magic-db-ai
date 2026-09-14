@@ -23,6 +23,12 @@ describe('useWorkbenchTree - 节点工具函数', () => {
     expect(isTreeLeaf({ nodeKind: 'folder', folderKind: 'tables' } as NavNode)).toBe(false)
   })
 
+  it('filterTreeNode - 表文件夹可搜索未加载批次', () => {
+    const folder: NavNode = { id: 'tables', name: '表 (500)', nodeKind: 'folder', folderKind: 'tables', connId: 1,
+      allTables: ['first_table', 'target_after_200'] }
+    expect(filterTreeNode('target_after_200', folder)).toBe(true)
+    expect(filterTreeNode('missing', folder)).toBe(false)
+  })
   it('filterTreeNode - 搜索过滤', () => {
     const node: NavNode = { id: '1', name: 'users_table', nodeKind: 'table', connId: 1 }
     expect(filterTreeNode('users', node)).toBe(true)

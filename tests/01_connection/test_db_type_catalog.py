@@ -38,7 +38,10 @@ def _check_type_list():
     for item in types:
         assert item.get("displayName"), f"{item['name']} 缺少 displayName"
         # NoSQL 没有 JDBC 驱动类，其余必须有。
-        if item["name"] not in {"MONGODB_NATIVE", "REDIS", "KAFKA"}:
+        if item["name"] not in {
+            "MONGODB_NATIVE", "REDIS", "KAFKA", "RABBITMQ", "ROCKETMQ", "ZOOKEEPER", "PULSAR",
+            "QDRANT", "MILVUS", "WEAVIATE", "CHROMA",
+        }:
             assert item.get("driverClass"), f"{item['name']} 缺少 driverClass"
 
     return names

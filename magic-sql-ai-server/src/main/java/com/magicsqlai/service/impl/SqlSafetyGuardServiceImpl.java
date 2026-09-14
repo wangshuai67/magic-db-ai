@@ -156,7 +156,7 @@ public class SqlSafetyGuardServiceImpl implements SqlSafetyGuardService {
         // 也要继续判 HIGH，确保不因切到 AST 而丢失关键词拦截。
         // 注意：先剥离字符串/注释，且只扫未建模关键词（不含 DROP/TRUNCATE/GRANT/REVOKE，那些已由 AST 精确分类），
         // 否则会重新匹配字符串/注释内的关键词造成误报——这正是 AST 主路径要修复的问题。
-        String stripped = sql == null ? "" : STRINGS_AND_COMMENTS.matcher(sql).replaceAll(" ");
+        String stripped = stripStringsAndComments(sql);
         if (AST_UNMODELED_DANGEROUS_PATTERN.matcher(stripped).find()) {
             maxRisk = "HIGH";
             hasDangerous = true;
@@ -566,5 +566,100 @@ public class SqlSafetyGuardServiceImpl implements SqlSafetyGuardService {
             }
         }
         return -1;
+    }
+
+    /**
+     * 手写状态机剥离字符串字面量与注释（替换为空格），语义与原
+     * STRINGS_AND_COMMENTS 正则一致：单引号串（'' 转义、反斜杠转义）、
+     * 双引号串、反引号标识符、-- 行注释、块注释。
+     *
+     * 为什么不用正则：Java Pattern 的 Loop/GroupTail 对 (?:a|b|c)* 每次迭代
+     * 递归一层，5000 字符的字面量即 ~2 万帧爆栈（2026-09-10 Oracle CLOB
+     * PL/SQL 实测 StackOverflowError，整条执行链 500）。状态机线性、零递归。
+     */
+    private static String stripStringsAndComments(String sql) {
+        if (sql == null || sql.isEmpty()) return "";
+        StringBuilder out = new StringBuilder(sql.length());
+        int i = 0;
+        final int n = sql.length();
+        while (i < n) {
+            char c = sql.charAt(i);
+            if (c == '\'') {
+                out.append(' ');
+                i++;
+                while (i < n) {
+                    char d = sql.charAt(i);
+                    out.append(' ');
+                    if (d == '\\' && i + 1 < n) {          // 反斜杠转义
+                        i += 2;
+                        if (i <= n) out.append(' ');
+                        continue;
+                    }
+                    i++;
+                    if (d == '\'') {
+                        if (i < n && sql.charAt(i) == '\'') { // '' 转义
+                            out.append(' ');
+                            i++;
+                            continue;
+                        }
+                        break;                                  // 串结束
+                    }
+                }
+            } else if (c == '"') {
+                out.append(' ');
+                i++;
+                while (i < n) {
+                    char d = sql.charAt(i);
+                    out.append(' ');
+                    i++;
+                    if (d == '"') {
+                        if (i < n && sql.charAt(i) == '"') {   // "" 转义
+                            out.append(' ');
+                            i++;
+                            continue;
+                        }
+                        break;
+                    }
+                }
+            } else if (c == '`') {
+                out.append(' ');
+                i++;
+                while (i < n) {
+                    char d = sql.charAt(i);
+                    out.append(' ');
+                    i++;
+                    if (d == '`') {
+                        if (i < n && sql.charAt(i) == '`') {
+                            out.append(' ');
+                            i++;
+                            continue;
+                        }
+                        break;
+                    }
+                }
+            } else if (c == '-' && i + 1 < n && sql.charAt(i + 1) == '-') {
+                while (i < n && sql.charAt(i) != '\n') {
+                    out.append(' ');
+                    i++;
+                }
+            } else if (c == '/' && i + 1 < n && sql.charAt(i + 1) == '*') {
+                out.append("  ");
+                i += 2;
+                while (i < n) {
+                    char d = sql.charAt(i);
+                    out.append(d == '\n' ? '\n' : ' ');
+                    i++;
+                    if (d == '*' && i < n && sql.charAt(i) == '/') {
+                        out.append(' ');
+                        i++;
+                        break;
+                    }
+                }
+            } else {
+                out.append(c);
+                i++;
+            }
+        }
+        return out.toString();
     }
 }

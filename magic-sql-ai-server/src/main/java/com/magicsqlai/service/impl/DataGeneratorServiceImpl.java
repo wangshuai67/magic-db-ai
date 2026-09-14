@@ -1615,7 +1615,10 @@ public class DataGeneratorServiceImpl implements DataGeneratorService {
                 yield start + idx;
             }
             case "FIXED" -> p.getOrDefault("value", "");
-            case "BOOLEAN" -> rnd.nextInt(2); // 生成 0 或 1 的整数
+            // 产 Boolean 而非 0/1 整数：PostgreSQL 的真 BOOLEAN 列不接受 integer 绑定
+            // （ERROR: column is of type boolean but expression is of type integer，2026-09-10 实测），
+            // MySQL TINYINT(1) 与 SQLServer BIT 都能正常接收 Boolean（JDBC 驱动各自转换）。
+            case "BOOLEAN" -> rnd.nextBoolean();
             case "FK_REFERENCE" -> {
                 // 外键引用：优先从缓存中获取（在 switch 之前已处理）
                 // 如果缓存为空，生成随机整数作为兜底值

@@ -1,7 +1,12 @@
 package com.magicsqlai.service.impl;
 
+import com.magicsqlai.common.BusinessException;
+import com.magicsqlai.entity.DataSource;
+import com.magicsqlai.mapper.DataSourceMapper;
+import com.magicsqlai.service.MetadataService;
 import com.magicsqlai.vo.SchemaCompareResultVO;
 import com.magicsqlai.vo.TableVO;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Method;
@@ -16,7 +21,16 @@ import static org.junit.jupiter.api.Assertions.*;
  */
 class SchemaCompareServiceImplTest {
 
-    private final SchemaCompareServiceImpl service = new SchemaCompareServiceImpl(null, null);
+    private MetadataService metadataService;
+    private DataSourceMapper dataSourceMapper;
+    private SchemaCompareServiceImpl service;
+
+    @BeforeEach
+    void setUp() {
+        metadataService = org.mockito.Mockito.mock(MetadataService.class);
+        dataSourceMapper = org.mockito.Mockito.mock(DataSourceMapper.class);
+        service = new SchemaCompareServiceImpl(metadataService, dataSourceMapper);
+    }
 
     private TableVO.ColumnVO col(String name, String type) {
         TableVO.ColumnVO c = new TableVO.ColumnVO();
@@ -48,6 +62,45 @@ class SchemaCompareServiceImplTest {
                 "compareTables", String.class, TableVO.class, TableVO.class, String.class);
         m.setAccessible(true);
         return (SchemaCompareResultVO.TableDiff) m.invoke(service, "emp", src, tgt, "MYSQL");
+    }
+
+    @Test
+    void compare_sourceTableListPermissionFailure_reportsActionableError() throws Exception {
+        stubTypes("POSTGRESQL", "POSTGRESQL");
+        org.mockito.Mockito.when(metadataService.getTables(1L, "src", "public"))
+                .thenThrow(new RuntimeException("permission denied for schema public"));
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> service.compare(1L, "src", "public", 2L, "tgt", "public"));
+
+        assertTrue(ex.getMessage().contains("读取源端表列表失败"), ex.getMessage());
+        assertTrue(ex.getMessage().contains("可能缺少数据库读取权限"), ex.getMessage());
+    }
+
+    @Test
+    void compare_targetTableListPermissionFailure_reportsActionableError() throws Exception {
+        stubTypes("POSTGRESQL", "POSTGRESQL");
+        org.mockito.Mockito.when(metadataService.getTables(1L, "src", "public"))
+                .thenReturn(List.of());
+        org.mockito.Mockito.when(metadataService.getTables(2L, "tgt", "public"))
+                .thenThrow(new RuntimeException("permission denied for schema public"));
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> service.compare(1L, "src", "public", 2L, "tgt", "public"));
+
+        assertTrue(ex.getMessage().contains("读取目标端表列表失败"), ex.getMessage());
+        assertTrue(ex.getMessage().contains("可能缺少数据库读取权限"), ex.getMessage());
+    }
+
+    private void stubTypes(String sourceType, String targetType) {
+        DataSource source = new DataSource();
+        source.setId(1L);
+        source.setDbType(sourceType);
+        DataSource target = new DataSource();
+        target.setId(2L);
+        target.setDbType(targetType);
+        org.mockito.Mockito.when(dataSourceMapper.selectById(1L)).thenReturn(source);
+        org.mockito.Mockito.when(dataSourceMapper.selectById(2L)).thenReturn(target);
     }
 
     @Test

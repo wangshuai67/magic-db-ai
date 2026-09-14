@@ -393,7 +393,10 @@ watch(() => props.visible, async (val) => {
     try {
       const res = await getDataSourceList()
       dsList.value = (res as any)?.data ?? res ?? []
-    } catch { dsList.value = [] }
+    } catch (error: any) {
+      dsList.value = []
+      ElMessage.error(`加载数据源失败，可能缺少读取权限：${error?.message || '请检查连接后重试'}`)
+    }
     if (isRelationalToolUnsupportedDbType(props.dbType)) {
       ElMessage.warning(relationalUnsupportedText(props.dbType))
       sourceTables.value = []
@@ -401,7 +404,10 @@ watch(() => props.visible, async (val) => {
       try {
         const res = await getTables(props.connectionId, props.database, props.schemaName)
         sourceTables.value = (res as any)?.data ?? res ?? []
-      } catch { sourceTables.value = [] }
+      } catch (error: any) {
+        sourceTables.value = []
+        ElMessage.error(`加载源表失败，可能缺少数据库读取权限：${error?.message || '请检查连接后重试'}`)
+      }
     }
     selectedTableNames.value = props.initialTableName && sourceTables.value.includes(props.initialTableName)
       ? [props.initialTableName]
@@ -438,8 +444,11 @@ watch(targetDsId, async (val) => {
     } else if (targetDbOptions.value.length === 1) {
       targetDb.value = targetDbOptions.value[0]
     }
-  } catch {
-    if (generation === targetDatabaseLoadGeneration) targetDbOptions.value = []
+  } catch (error: any) {
+    if (generation === targetDatabaseLoadGeneration) {
+      targetDbOptions.value = []
+      ElMessage.error(`加载目标数据库失败，可能缺少数据库读取权限：${error?.message || '请检查连接后重试'}`)
+    }
   } finally {
     if (generation === targetDatabaseLoadGeneration) dbLoading.value = false
   }
@@ -465,8 +474,11 @@ watch(targetDb, async value => {
     } else if (targetSchemaOptions.value.length === 1) {
       targetSchema.value = targetSchemaOptions.value[0]
     }
-  } catch {
-    if (generation === targetSchemaLoadGeneration) targetSchemaOptions.value = []
+  } catch (error: any) {
+    if (generation === targetSchemaLoadGeneration) {
+      targetSchemaOptions.value = []
+      ElMessage.error(`加载目标 Schema 失败，可能缺少数据库读取权限：${error?.message || '请检查连接后重试'}`)
+    }
   } finally {
     if (generation === targetSchemaLoadGeneration) schemaLoading.value = false
   }

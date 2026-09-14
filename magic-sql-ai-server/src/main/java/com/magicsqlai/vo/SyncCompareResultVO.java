@@ -10,6 +10,10 @@ public class SyncCompareResultVO {
     private String targetDbType;
     private List<TableDiff> tableDiffs;
     private SyncSummary summary;
+    /** true when metadata could not be read completely; diffs must not be treated as authoritative. */
+    private boolean partial;
+    /** Actionable metadata/read warnings shown alongside the comparison result. */
+    private List<String> warnings;
 
     @Data
     public static class TableDiff {

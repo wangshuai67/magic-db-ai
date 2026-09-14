@@ -91,6 +91,28 @@ export const DESIGNER_DIALECTS: Record<string, DesignerDialect> = {
     supportsAlterAddColumn: true,
     schemaOrCatalog: 'catalog',
   },
+  DM: {
+    // 达梦把 schema 当库暴露（/metadata/schemas 返回空）：连接 → 库 → 表，无第二层 schema
+    dbType: 'DM',
+    quoteChar: '"',
+    autoIncrement: '',
+    defaultPkType: 'BIGINT',
+    defaultStringType: 'VARCHAR(80)',
+    supportsAlterAddColumn: true,
+    schemaOrCatalog: 'schema',
+    uiDatabaseName: 'MAGIC_TEST',
+  },
+  KingbaseES: {
+    // 人大金仓 PG 系：public schema
+    dbType: 'KingbaseES',
+    quoteChar: '"',
+    autoIncrement: '',
+    defaultPkType: 'BIGINT',
+    defaultStringType: 'VARCHAR(80)',
+    supportsAlterAddColumn: true,
+    schemaOrCatalog: 'schema',
+    uiSchemaName: 'public',
+  },
   SQLite: {
     dbType: 'SQLite',
     quoteChar: '"',

@@ -396,7 +396,16 @@ const backgroundMetrics = computed<ImportBackgroundMetrics>(() => ({
   batchCount: isSqlFile.value ? preview.value.totalRows : (importPlan.value?.batches.length ?? 0),
   sqlStatementCount: isSqlFile.value ? preview.value.totalRows : 0,
 }))
-const willRunInBackground = computed(() => shouldRunImportInBackground(backgroundMetrics.value))
+const forceBackgroundForImportOnlyDialect = computed(() => {
+  const type = String(props.dbType || '').toUpperCase().replace(/[\s_-]/g, '')
+  // ClickHouse 能力清单：importData=true、tableDataEdit=false。小文件若走直接
+  // /sql/execute 会被普通 DML 门禁拒绝；后台 import-task 才使用服务端导入专用入口。
+  return type === 'CLICKHOUSE'
+})
+const willRunInBackground = computed(() => (
+  forceBackgroundForImportOnlyDialect.value
+  || shouldRunImportInBackground(backgroundMetrics.value)
+))
 const backgroundReasonText = computed(() => {
   const labels = {
     'file-size': translateOr('dataImport.background.reasonFileSize', '文件达到 10MB'),
@@ -408,9 +417,14 @@ const backgroundReasonText = computed(() => {
     .map(reason => labels[reason])
     .join(translateOr('dataImport.background.reasonSeparator', '、'))
 })
-const backgroundHintTitle = computed(() => directUploadFile.value
-  ? translateOrWith('dataImport.background.directHint', `将直接上传原文件后台导入（${backgroundReasonText.value}）`, { reason: backgroundReasonText.value })
-  : translateOrWith('dataImport.background.taskHint', `将使用后台导入（${backgroundReasonText.value}）`, { reason: backgroundReasonText.value }))
+const backgroundHintTitle = computed(() => {
+  if (forceBackgroundForImportOnlyDialect.value) {
+    return translateOr('dataImport.background.importOnlyDialect', '当前数据库通过后台导入任务写入')
+  }
+  return directUploadFile.value
+    ? translateOrWith('dataImport.background.directHint', `将直接上传原文件后台导入（${backgroundReasonText.value}）`, { reason: backgroundReasonText.value })
+    : translateOrWith('dataImport.background.taskHint', `将使用后台导入（${backgroundReasonText.value}）`, { reason: backgroundReasonText.value })
+})
 const backgroundTaskAlertType = computed(() => backgroundTask.value?.status === 'FAILED' ? 'error' : backgroundTask.value?.status === 'COMPLETED_WITH_ERRORS' ? 'warning' : backgroundTask.value?.status === 'COMPLETED' ? 'success' : 'info')
 const backgroundTaskTitle = computed(() => {
   const status = backgroundTask.value?.status

@@ -47,6 +47,12 @@ tmp-*/
 # Local app data
 magic-sql-ai-server/data/
 data/
+# Tracked compatibility evidence: keep docs/data ignored except these exact deliverables.
+!docs/data/
+docs/data/*
+!docs/data/99种数据库逐类型核验矩阵-2026-08-25.json
+!docs/data/99种数据库逐类型核验矩阵-2026-08-25.csv
+!docs/data/测试服务器Agent整改任务-2026-08-25.json
 !official-site/assets/data/
 official-site/assets/data/*
 !official-site/assets/data/driver-registry-v1.json
@@ -143,6 +149,7 @@ verify-installer.log
 
 # Downloaded / uploaded JDBC drivers and local maven caches
 magic-sql-ai-server/drivers/
+magic-sql-ai-client/drivers/
 
 # Worktrees
 .worktrees/
@@ -203,6 +210,7 @@ full*.txt
 release-staging/
 magic-sql-ai-server/target-root-bak-*/
 magic-sql-ai-client/e2e/test-results-*/
+magic-sql-ai-client/test-results-*/
 
 # Coverage and generated reports
 coverage/
@@ -234,3 +242,4 @@ magic-sql-ai-client/e2e/.auth/
 /public-snapshot/
 /.public-snapshot/
 /magic-db-ai-public/
+.zcode/

@@ -208,9 +208,13 @@ public class DataCompareServiceImpl implements DataCompareService {
         String sourceDbType = resolveDbType(dto.getSourceDataSourceId());
         String targetDbType = resolveDbType(dto.getTargetDataSourceId());
 
-        // 获取表元数据
-        TableVO sourceMeta = metadataService.getTableDetail(
-                dto.getSourceDataSourceId(), dto.getSourceDatabaseName(), dto.getSourceSchemaName(), dto.getTableName());
+        TableVO sourceMeta;
+        try {
+            sourceMeta = metadataService.getTableDetail(
+                    dto.getSourceDataSourceId(), dto.getSourceDatabaseName(), dto.getSourceSchemaName(), dto.getTableName());
+        } catch (Exception e) {
+            throw new BusinessException("读取源端表 " + dto.getTableName() + " 失败，可能缺少数据库读取权限：" + rootMessage(e), e);
+        }
         if (sourceMeta == null || sourceMeta.getColumns() == null || sourceMeta.getColumns().isEmpty()) {
             throw new BusinessException("源表不存在或无列信息: " + dto.getTableName());
         }
@@ -580,6 +584,12 @@ public class DataCompareServiceImpl implements DataCompareService {
         return diff;
     }
 
+    private String rootMessage(Throwable error) {
+        Throwable root = error;
+        while (root.getCause() != null) root = root.getCause();
+        return root.getMessage() == null ? root.getClass().getSimpleName() : root.getMessage();
+    }
+
     private RowDiff buildModifiedDiff(List<String> pkColumns, Map<String, Object> checksumRow,
                                       List<String> allColumns, String sourceDbType, String targetDbType,
                                       DataCompareDTO dto, JdbcTemplate sourceJdbc, JdbcTemplate targetJdbc) {
@@ -727,8 +737,27 @@ public class DataCompareServiceImpl implements DataCompareService {
         try {
             return Objects.requireNonNullElse(jdbc.queryForObject("SELECT COUNT(*) FROM " + qTable, Long.class), 0L);
         } catch (Exception e) {
+            if (isPermissionDenied(e)) {
+                throw new BusinessException("读取表行数失败，可能缺少数据库读取权限：" + rootMessage(e), e);
+            }
             return -1; // 表可能不存在
         }
+    }
+
+    private boolean isPermissionDenied(Throwable error) {
+        for (Throwable current = error; current != null; current = current.getCause()) {
+            if (current instanceof SQLException sqlException && "42501".equals(sqlException.getSQLState())) {
+                return true;
+            }
+            String message = current.getMessage();
+            if (message == null) continue;
+            String normalized = message.toLowerCase(Locale.ROOT);
+            if (normalized.contains("permission denied") || normalized.contains("access denied")
+                    || normalized.contains("command denied")) {
+                return true;
+            }
+        }
+        return false;
     }
 
     // ==================== DML SQL 生成 ====================

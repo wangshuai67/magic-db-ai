@@ -379,6 +379,28 @@ class SqlExecutionCancellationTest {
     }
 
     @Test
+    @DisplayName("PostgreSQL JDBC 以 SQLState 57014 表达 query timeout 时仍被识别")
+    void postgresqlQueryTimeoutSqlStateIsRecognized() {
+        var wrapped = new org.springframework.jdbc.UncategorizedSQLException(
+                "query", "SELECT pg_sleep(20)",
+                new java.sql.SQLException("canceling statement due to user request", "57014"));
+
+        Boolean timeout = ReflectionTestUtils.invokeMethod(service, "isTimeout", wrapped);
+
+        assertThat(timeout).isTrue();
+    }
+
+    @Test
+    @DisplayName("普通 JDBC 错误不能因 SQLState 非 57014 被误判为超时")
+    void ordinarySqlStateRemainsError() {
+        Boolean timeout = ReflectionTestUtils.invokeMethod(
+                service,
+                "isTimeout",
+                new java.sql.SQLException("syntax error", "42000"));
+        assertThat(timeout).isFalse();
+    }
+
+    @Test
     @DisplayName("timeoutSecs 被收敛到服务端上限")
     void timeoutIsClampedToServerMax() {
         ReflectionTestUtils.setField(service, "maxQueryTimeoutSecs", 5);

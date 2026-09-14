@@ -41,22 +41,77 @@ logging.basicConfig(
 _log = logging.getLogger("api")
 
 _MAX_BODY = 2000  # 响应体截断长度
+_LOG_SECRET_KEY_RE = re.compile(
+    r"^(?:password|passwd|pwd|token|api[-_ ]?key|authorization|"
+    r"access[-_ ]?token|refresh[-_ ]?token|client[-_ ]?secret|secret)$",
+    re.IGNORECASE,
+)
+_LOG_SECRET_QUOTED_RE = re.compile(
+    r"(\b(?:password|passwd|pwd|token|api[-_ ]?key|authorization|"
+    r"access[-_ ]?token|refresh[-_ ]?token|client[-_ ]?secret|secret)"
+    r"\b[\"']?\s*[:=]\s*)([\"'])(.*?)(\2)",
+    re.IGNORECASE,
+)
+_LOG_SECRET_VALUE_RE = re.compile(
+    r"(\b(?:password|passwd|pwd|token|api[-_ ]?key|authorization|"
+    r"access[-_ ]?token|refresh[-_ ]?token|client[-_ ]?secret|secret)"
+    r"\b\s*[:=]\s*)(?:Bearer\s+)?([^\s,;&]+)",
+    re.IGNORECASE,
+)
+_LOG_BEARER_RE = re.compile(r"\bBearer\s+[^\s,;&]+", re.IGNORECASE)
+_LOG_URI_PASSWORD_RE = re.compile(r"(://[^:/@\s]+:)([^@/\s]+)(@)")
+
+
+def _redact_log_text(value):
+    """脱敏自由文本中的认证字段，同时保留主机、数据库类型和 SQL。"""
+    text = str(value)
+    text = _LOG_URI_PASSWORD_RE.sub(r"\1***\3", text)
+    text = _LOG_SECRET_QUOTED_RE.sub(lambda match: f"{match.group(1)}{match.group(2)}***{match.group(2)}", text)
+    text = _LOG_SECRET_VALUE_RE.sub(r"\1***", text)
+    return _LOG_BEARER_RE.sub("Bearer ***", text)
+
+
+def _is_log_secret_key(key):
+    normalized = re.sub(r"[^a-z0-9]", "", str(key).lower())
+    return bool(
+        _LOG_SECRET_KEY_RE.match(str(key))
+        or normalized.endswith(("password", "token", "apikey", "authorization", "secret"))
+    )
+
+
+def _redact_log_value(value):
+    """递归脱敏可序列化请求参数，避免认证值进入测试日志。"""
+    if isinstance(value, dict):
+        return {
+            key: "***" if _is_log_secret_key(key) else _redact_log_value(item)
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [_redact_log_value(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_redact_log_value(item) for item in value)
+    if isinstance(value, str):
+        return _redact_log_text(value)
+    return value
+
 
 def _log_req(method, url, params=None, body=None):
-    parts = [f">>> {method} {url}"]
+    parts = [f">>> {method} {_redact_log_text(url)}"]
     if params:
-        parts.append(f"params={params}")
+        parts.append(f"params={_redact_log_value(params)}")
     if body is not None:
-        s = json.dumps(body, ensure_ascii=False)
+        s = json.dumps(_redact_log_value(body), ensure_ascii=False)
         parts.append(f"body={s[:_MAX_BODY]}" + ("...[trunc]" if len(s) > _MAX_BODY else ""))
     _log.info(" | ".join(parts))
 
+
 def _log_res(method, url, r):
     try:
-        body = r.text[:_MAX_BODY] + ("...[trunc]" if len(r.text) > _MAX_BODY else "")
+        sanitized = _redact_log_text(r.text)
+        body = sanitized[:_MAX_BODY] + ("...[trunc]" if len(sanitized) > _MAX_BODY else "")
     except Exception:
         body = "<unreadable>"
-    _log.info(f"<<< {method} {url} | status={r.status_code} | res={body}")
+    _log.info(f"<<< {method} {_redact_log_text(url)} | status={r.status_code} | res={body}")
 
 # ========== 环境性失败分类 ==========
 # 网络层异常：一律视为环境不可达

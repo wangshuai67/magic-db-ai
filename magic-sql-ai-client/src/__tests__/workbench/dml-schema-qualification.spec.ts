@@ -44,7 +44,7 @@ describe('DML generators honour the schema argument', () => {
 
   it('INSERT qualifies the target table', () => {
     expect(generateInsertSql('user', row, 'SQLSERVER', 'sys'))
-      .toBe("INSERT INTO [sys].[user] ([id], [name]) VALUES (7, 'kiro');")
+      .toBe("INSERT INTO [sys].[user] ([id], [name]) VALUES (7, N'kiro');")
   })
 
   it('DELETE qualifies the target table', () => {
@@ -55,18 +55,18 @@ describe('DML generators honour the schema argument', () => {
   it('UPDATE qualifies the target table', () => {
     const changes = [{ row, colKey: 'name', oldValue: 'old', newValue: 'kiro' }]
     expect(generateUpdateSql('user', row, changes, ['id'], 'SQLSERVER', 'sys'))
-      .toBe("UPDATE [sys].[user] SET [name] = 'kiro' WHERE [id] = 7;")
+      .toBe("UPDATE [sys].[user] SET [name] = N'kiro' WHERE [id] = 7;")
   })
 
   it('UPDATE-for-row qualifies the target table', () => {
     expect(generateUpdateSqlForRow('user', row, ['id'], 'SQLSERVER', 'sys'))
-      .toBe("UPDATE [sys].[user] SET [name] = 'kiro' WHERE [id] = 7;")
+      .toBe("UPDATE [sys].[user] SET [name] = N'kiro' WHERE [id] = 7;")
   })
 
   it('grouped UPDATE generation passes the schema through', () => {
     const changes = [{ row, colKey: 'name', oldValue: 'old', newValue: 'kiro' }]
     expect(generateUpdateSqlsFromChanges('user', changes, ['id'], 'SQLSERVER', 'sys'))
-      .toEqual(["UPDATE [sys].[user] SET [name] = 'kiro' WHERE [id] = 7;"])
+      .toEqual(["UPDATE [sys].[user] SET [name] = N'kiro' WHERE [id] = 7;"])
   })
 
   it('stays unqualified when no schema is supplied (existing callers unchanged)', () => {

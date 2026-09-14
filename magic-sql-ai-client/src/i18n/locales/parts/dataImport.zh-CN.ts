@@ -46,6 +46,7 @@ export default {
     background: {
       directHint: '将直接上传原文件后台导入（{reason}）',
       taskHint: '将使用后台导入（{reason}）',
+      importOnlyDialect: '当前数据库通过后台导入任务写入',
       description: '逐批事务、尽力执行；可关闭窗口继续工作，完成或失败会在通知中心提醒。',
       reasonSeparator: '、',
       reasonFileSize: '文件达到 10MB',

@@ -3,7 +3,7 @@ import fs from 'fs'
 import os from 'os'
 import path from 'path'
 import { readFile, writeFile } from 'fs/promises'
-import { getActiveDatabases, getDatabaseByType } from '../config/databases'
+import { getActiveDatabases, getDatabaseByType, uniqueByDbType } from '../config/databases'
 import type { DatabaseConfig } from '../config/databases'
 import {
   apiCreateDataSource,
@@ -50,12 +50,19 @@ function escapeRegExp(str: string): string {
 
 async function selectDbTypeInDialog(page: Page, dbType: string) {
   const dialog = page.locator('.conn-dialog')
-  const item = dialog.locator('.db-type-item').filter({ hasText: new RegExp(`^${escapeRegExp(dbType)}$`) }).first()
-  if (await item.count()) {
-    await item.click()
+  // 卡片 title 是驱动类名、整体文本含区域徽标（国产/国际）；只有 .db-type-text 子元素
+  // 是纯净显示名。注意 has 的内层 locator 必须从 page 起锚（从 dialog 起锚实测匹配为 0）。
+  const match = () => dialog.locator('.db-type-item').filter({
+    has: page.locator(`.db-type-text:text-is("${dbType}")`),
+  }).first()
+  // 折叠分组里的卡片仍在 DOM（v-show），count 为 1 但不可见——必须按可见性判断，
+  // 不可见就走搜索过滤（搜索会命中并展开目标项）。
+  if (await match().isVisible().catch(() => false)) {
+    await match().click()
   } else {
     await dialog.locator('[data-testid="db-type-search"]').fill(dbType)
-    await dialog.locator('.db-type-item').filter({ hasText: new RegExp(`^${escapeRegExp(dbType)}$`) }).first().click()
+    await page.waitForTimeout(400)
+    await match().click()
     await dialog.locator('[data-testid="db-type-search"]').fill('')
   }
   await page.waitForTimeout(300)
@@ -119,6 +126,9 @@ function getDatabaseNameLabel(dbType: string): string {
     case 'PostgreSQL':
     case 'openGauss':
     case 'GaussDB':
+    case 'KingbaseES':
+      // PG 系表单标签是「连接数据库」；default 分支的「默认数据库」会静默漏填
+      // （KingbaseES 生命周期曾因此以空库名测试连接被跳过，2026-09-09 定位）
       return '连接数据库'
     case 'Presto':
       return 'Catalog'
@@ -269,7 +279,7 @@ test.describe('连接管理 - 对话框与布局', () => {
 })
 
 test.describe('连接管理 - API 创建与测试', () => {
-  for (const db of activeDbs.slice(0, 2)) {
+  for (const db of uniqueByDbType(activeDbs).slice(0, 2)) {
     test(`创建 ${db.dbType} 连接并测试`, async ({ request }) => {
       const testName = `${TEST_TAG}-${db.dbType}`
 
@@ -702,7 +712,48 @@ test.describe('连接管理 - 表格行操作按钮', () => {
   })
 })
 
-/* ============ 新增：顶部筛选与搜索 ============ */
+/* ============ H2 路由切换回归 ============ */
+
+test.describe('H2 连接中心与工作台切换', () => {
+  test('工作台已挂载且活动标签为 Kafka 时切换到 H2', async ({ page, request, errorMonitor }) => {
+    errorMonitor.allowRequestFailure(
+      /^https:\/\/magic-db-official-site\.pages\.dev\/release\.json(?:\?.*)?$/,
+      /ERR_ABORTED|aborted/i,
+    )
+    const name = `${TEST_TAG}-H2-Memory`
+    const dsId = await apiCreateDataSource(request, {
+      name,
+      dbType: 'H2',
+      host: '',
+      port: 0,
+      databaseName: 'e2e_h2_memory',
+      username: '',
+      password: '',
+      url: 'jdbc:h2:mem:e2e_h2_memory',
+      driverClass: 'org.h2.Driver',
+      properties: JSON.stringify({ h2Mode: 'memory' }),
+    })
+
+    try {
+      await page.goto('/workspace')
+      await page.waitForLoadState('domcontentloaded')
+      await page.locator('.menu-btn:has(.menu-label:has-text("连接中心"))').first().click()
+      const center = page.locator('.connections-dialog')
+      await center.waitFor({ state: 'visible', timeout: 10000 })
+      const row = findConnectionRow(page, name)
+      await expect(row).toBeVisible({ timeout: 10000 })
+      await row.locator('[aria-label="打开工作台"]').first().click()
+      await page.waitForURL(new RegExp(`/workspace\\?connectionId=${dsId}`), { timeout: 10000 })
+      await expect(center).toBeHidden({ timeout: 10000 })
+      await expect(page.locator('.statusbar')).toContainText(name, { timeout: 10000 })
+      await expect(page.locator('.statusbar')).toContainText('H2', { timeout: 10000 })
+      await expect(page.locator('.left-panel .tree-label').filter({ hasText: name })).toBeVisible({ timeout: 10000 })
+    } finally {
+      try { await apiDeleteDataSource(request, dsId) } catch { /* ignore */ }
+    }
+  })
+})
+
 
 function getFilterSelect(page: Page, placeholder: string): Locator {
   const testId = placeholder === '环境' ? 'env-filter' : placeholder === '状态' ? 'status-filter' : ''

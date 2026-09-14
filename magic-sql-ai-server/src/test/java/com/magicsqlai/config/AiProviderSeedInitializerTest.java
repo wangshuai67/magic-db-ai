@@ -24,6 +24,15 @@ class AiProviderSeedInitializerTest {
         assertThat(jdbc.queryForObject(
                 "SELECT model FROM ai_provider_config WHERE provider_key = 'deepseek'", String.class))
                 .isEqualTo("deepseek-v4-flash");
+        assertThat(jdbc.queryForObject(
+                "SELECT base_url FROM ai_provider_config WHERE provider_key = 'kimi'", String.class))
+                .isEqualTo("https://api.kimi.com/coding");
+        assertThat(jdbc.queryForObject(
+                "SELECT model FROM ai_provider_config WHERE provider_key = 'kimi'", String.class))
+                .isEqualTo("kimi-for-coding");
+        assertThat(jdbc.queryForObject(
+                "SELECT temperature FROM ai_provider_config WHERE provider_key = 'kimi'", Double.class))
+                .isEqualTo(1.0d);
     }
 
     @Test
@@ -132,6 +141,25 @@ class AiProviderSeedInitializerTest {
         assertThat(jdbc.queryForObject(
                 "SELECT provider_name FROM ai_provider_config WHERE provider_key = 'gemini'", String.class))
                 .isEqualTo("Google Gemini");
+    }
+
+    @Test
+    void correctsLegacyKimiCodingSeedValues(@TempDir Path dataDir) {
+        JdbcTemplate jdbc = freshSchema(dataDir.resolve("legacy-kimi"));
+        insertLegacyRow(jdbc, "kimi", "月之暗面 Kimi", "openai_compatible",
+                "https://api.moonshot.cn", "/v1/chat/completions", "kimi-latest");
+
+        new AiProviderSeedInitializer(jdbc).initialize();
+
+        assertThat(jdbc.queryForObject(
+                "SELECT base_url FROM ai_provider_config WHERE provider_key = 'kimi'", String.class))
+                .isEqualTo("https://api.kimi.com/coding");
+        assertThat(jdbc.queryForObject(
+                "SELECT model FROM ai_provider_config WHERE provider_key = 'kimi'", String.class))
+                .isEqualTo("kimi-for-coding");
+        assertThat(jdbc.queryForObject(
+                "SELECT temperature FROM ai_provider_config WHERE provider_key = 'kimi'", Double.class))
+                .isEqualTo(1.0d);
     }
 
     @Test

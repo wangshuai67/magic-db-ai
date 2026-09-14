@@ -1,7 +1,8 @@
 """Python API 测试公共配置。
 
-真实数据库配置只从进程环境或仓库外的私有 ``.env`` overlay 读取；公共仓库默认值
-不会包含真实地址、账号、口令或数据源 ID。
+配置从进程环境或显式/约定位置的 ``.env`` overlay 读取。office 共享测试环境可按
+负责人要求直接加载私有主仓内受版本控制的 ``config/python-office.env.example``；
+开发机个性化覆盖仍可放在仓库外的 private 目录。
 """
 import os
 import re
@@ -9,9 +10,9 @@ import socket as _socket
 from pathlib import Path
 
 
-# office / home 指向真实内网环境，配置必须放在仓库外的 private 目录。
-# local 指向 docker-compose.test.yml 拉起的本地容器，凭据是一次性的，
-# 所以它的 overlay 允许放在仓库内 config/python-local.env（见 _private_config_candidates）。
+# office / home 指向真实内网环境；可由 MAGIC_TEST_CONFIG_FILE 显式指定受控配置，
+# 也可从仓库外 private 目录读取个性化覆盖。local 指向 docker-compose.test.yml
+# 拉起的本地容器，所以其 overlay 可放在仓库内 config/python-local.env。
 _ALLOWED_PROFILES = {"office", "home", "local"}
 _LOCAL_PROFILE = "local"
 _ENV = os.environ.get("MAGIC_TEST_ENV", "office").strip().lower()
@@ -132,7 +133,7 @@ def _int_env(*names, default=None):
 
 
 def real_db_configured():
-    """返回当前进程是否显式提供了仓库外真实数据库配置。"""
+    """返回当前进程是否显式加载了真实数据库测试配置。"""
     if PRIVATE_CONFIG_LOADED:
         return True
     markers = (

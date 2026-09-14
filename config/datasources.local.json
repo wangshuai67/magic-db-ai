@@ -67,9 +67,7 @@
       "username": "magic",
       "password": "Sample_Magic_2026",
       "environment": "dev",
-      "properties": {
-        "serviceName": "FREEPDB1"
-      }
+      "properties": "{\"serviceName\":\"FREEPDB1\"}"
     }
   ]
 }

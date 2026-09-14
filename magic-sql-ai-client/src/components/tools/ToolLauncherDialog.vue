@@ -118,6 +118,8 @@
     <ConnectionSelectorDialog
       v-model:visible="connSelectorVisible"
       :title="translateOrWith('dataToolsShared.connectionSelectorTitle', `选择数据源 — ${pendingToolName}`, { name: pendingToolName })"
+      :show-table="TABLE_CONTEXT_TOOLS.has(pendingDialogKey)"
+      :require-table="pendingDialogKey === 'importWizard'"
       @confirm="onConnSelected"
     />
 
@@ -307,6 +309,9 @@
     <ToolHostDialog v-model="toolDialogs.execPlan" title="可视化执行计划" layout="workspace" scroll="content">
       <ExecPlan />
     </ToolHostDialog>
+    <ToolHostDialog v-model="toolDialogs.biDashboard" title="BI 仪表盘" layout="workspace" scroll="content">
+      <BiDashboard />
+    </ToolHostDialog>
     <ToolHostDialog v-model="toolDialogs.dataGenerator" :title="translateOr('dataToolsShared.hostTitles.dataGenerator', '数据生成器')">
       <DataGenerator
         :initial-data-source-id="activeCtx?.connectionId"
@@ -387,6 +392,7 @@ import DataGenerator from './DataGenerator.vue'
 import BigDataExport from './BigDataExport.vue'
 import DataExportTaskList from './DataExportTaskList.vue'
 import ExecPlan from './ExecPlan.vue'
+import BiDashboard from './BiDashboard.vue'
 import ToolUsageRecordList from './ToolUsageRecordList.vue'
 import ToolHostDialog from './ToolHostDialog.vue'
 import SchemaCompare from '../../views/SchemaCompare.vue'
@@ -588,10 +594,12 @@ const dialogs = ref<Record<string, boolean>>({
   importWizard: false, erDiagram: false, erModeling: false, ddlExport: false, batchSql: false
 })
 const RELATIONAL_DIALOG_KEYS = new Set(['dataSync', 'dataCompare', 'dataTransfer', 'dataMigration', 'importWizard', 'erDiagram', 'erModeling', 'ddlExport', 'batchSql'])
+/** 目标表可由用户在上下文对话框选择的工具（其余工具保持无表下拉的简洁表单） */
+const TABLE_CONTEXT_TOOLS = new Set(['importWizard', 'erDiagram', 'erModeling'])
 
 const toolDialogs = ref({
   schemaCompare: false, backupRestore: false, serverMonitor: false, dataDictionary: false,
-  sqlSnippets: false, execPlan: false, dataGenerator: false, bigDataExport: false, exportTasks: false, toolRecords: false,
+  sqlSnippets: false, execPlan: false, biDashboard: false, dataGenerator: false, bigDataExport: false, exportTasks: false, toolRecords: false,
   migrationAssessment: false, sqlCompatRewrite: false, migrationWizard: false, migrationValidation: false
 })
 
@@ -645,7 +653,8 @@ async function onToolClick(tool: ToolItem) {
   }
   if (tool.launchType === 'dialog') {
     const ctx = activeCtx.value
-    if (ctx) {
+    const requiresExplicitTable = tool.dialogKey === 'importWizard' && !ctx?.tableName
+    if (ctx && !requiresExplicitTable) {
       openDialogWithCtx(tool.dialogKey!, { ...ctx, tables: [], tableName: ctx.tableName || '', tableColumns: [], tableColumnTypes: {} })
     } else {
       pendingDialogKey.value = tool.dialogKey!
@@ -693,8 +702,8 @@ watch(
   { immediate: true },
 )
 
-async function onConnSelected(payload: { connectionId: number; database: string; dbType: string; schemaName?: string }) {
-  await openDialogWithCtx(pendingDialogKey.value, { ...payload, tables: [], tableName: '', tableColumns: [], tableColumnTypes: {} })
+async function onConnSelected(payload: { connectionId: number; database: string; dbType: string; schemaName?: string; tableName?: string }) {
+  await openDialogWithCtx(pendingDialogKey.value, { ...payload, tables: [], tableName: payload.tableName || '', tableColumns: [], tableColumnTypes: {} })
 }
 
 function getDsName(id: number) {

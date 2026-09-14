@@ -114,7 +114,21 @@ class DataCompareServiceImplTest {
         when(metadataService.getTableDetail(eq(2L), any(), any(), eq("t"))).thenReturn(meta);
     }
 
-    // ── compareRows 参数校验 ────────────────────────────────────────────────
+    @Test
+    void compareData_sourceMetadataPermissionFailure_reportsReadableError() throws Exception {
+        when(dataSourceMapper.selectById(1L)).thenReturn(dsOf(1L, "POSTGRESQL"));
+        when(dataSourceMapper.selectById(2L)).thenReturn(dsOf(2L, "POSTGRESQL"));
+        when(metadataService.getTableDetail(eq(1L), any(), any(), eq("t")))
+                .thenThrow(new RuntimeException("permission denied for relation t"));
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> service.compareData(compareDto("t")));
+
+        assertTrue(ex.getMessage().contains("读取源端表 t 失败"), ex.getMessage());
+        assertTrue(ex.getMessage().contains("可能缺少数据库读取权限"), ex.getMessage());
+        assertTrue(ex.getMessage().contains("permission denied"), ex.getMessage());
+    }
+
 
     @Test
     void compareRows_emptyKeys_throwsBusinessException() {
@@ -398,6 +412,28 @@ class DataCompareServiceImplTest {
             BusinessException ex = assertThrows(BusinessException.class,
                     () -> service.compareData(compareDto("t")));
             assertTrue(ex.getMessage().contains("查询数据失败"));
+        }
+    }
+
+    @Test
+    void compareData_targetCountPermissionFailure_reportsReadableError() throws Exception {
+        stubDbTypes("POSTGRESQL", "POSTGRESQL");
+        stubMetaWithPk();
+        JdbcTemplate src = mock(JdbcTemplate.class);
+        JdbcTemplate tgt = mock(JdbcTemplate.class);
+        when(src.queryForObject(startsWith("SELECT COUNT(*)"), eq(Long.class))).thenReturn(1L);
+        when(tgt.queryForObject(startsWith("SELECT COUNT(*)"), eq(Long.class)))
+                .thenThrow(new org.springframework.jdbc.UncategorizedSQLException("count", "SELECT COUNT(*)",
+                        new java.sql.SQLException("permission denied for relation t", "42501", 0)));
+        try (MockedStatic<DynamicDataSource> dds = mockStatic(DynamicDataSource.class);
+             MockedStatic<DbContextSwitcher> dcs = mockStatic(DbContextSwitcher.class)) {
+            dds.when(() -> DynamicDataSource.getJdbcTemplate(any(), eq("srcdb"))).thenReturn(src);
+            dds.when(() -> DynamicDataSource.getJdbcTemplate(any(), eq("tgtdb"))).thenReturn(tgt);
+
+            BusinessException ex = assertThrows(BusinessException.class,
+                    () -> service.compareData(compareDto("t")));
+            assertTrue(ex.getMessage().contains("读取表行数失败"), ex.getMessage());
+            assertTrue(ex.getMessage().contains("可能缺少数据库读取权限"), ex.getMessage());
         }
     }
 

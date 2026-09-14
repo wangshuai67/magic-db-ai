@@ -182,6 +182,72 @@ export async function apiExecuteSelect(request: APIRequestContext, params: SqlEx
   return json.data
 }
 
+export interface ResultQueryFilter {
+  column: string
+  operator: 'EQ' | 'NE' | 'GT' | 'GTE' | 'LT' | 'LTE'
+    | 'CONTAINS' | 'STARTS_WITH' | 'ENDS_WITH' | 'BETWEEN' | 'IN' | 'IS_NULL' | 'IS_NOT_NULL'
+  conjunction?: 'AND' | 'OR'
+  value?: unknown
+  endValue?: unknown
+  values?: unknown[]
+}
+
+export interface ResultQueryParams {
+  dataSourceId: number
+  databaseName?: string
+  schemaName?: string
+  baseSql: string
+  columns: string[]
+  filters: ResultQueryFilter[]
+  sorts: Array<{ column: string; direction: 'ASC' | 'DESC' }>
+  offset?: number
+  limit?: number
+}
+
+export interface ResultQueryPageResponse {
+  supported: boolean
+  reason?: string
+  previewSql?: string
+  result?: SqlResult
+}
+
+export interface ResultQueryCountResponse {
+  supported: boolean
+  reason?: string
+  previewSql?: string
+  result?: {
+    success: boolean
+    message?: string
+    totalRows?: number
+    totalState?: string
+    status?: string
+  }
+}
+
+export async function apiQueryResultPage(
+  request: APIRequestContext,
+  params: ResultQueryParams,
+): Promise<ResultQueryPageResponse> {
+  const res = await request.post(`${BASE_URL}/api/sql/result-query/page`, {
+    data: params,
+    headers: { 'Content-Type': 'application/json' },
+  })
+  const json = await readApiResult<ResultQueryPageResponse>(res, '结果筛选分页')
+  return json.data
+}
+
+export async function apiCountResultRows(
+  request: APIRequestContext,
+  params: ResultQueryParams,
+): Promise<ResultQueryCountResponse> {
+  const res = await request.post(`${BASE_URL}/api/sql/result-query/count`, {
+    data: params,
+    headers: { 'Content-Type': 'application/json' },
+  })
+  const json = await readApiResult<ResultQueryCountResponse>(res, '结果筛选统计')
+  return json.data
+}
+
 // --- 元数据 API ---
 
 export async function apiGetDatabases(request: APIRequestContext, dataSourceId: number, timeout = 60000): Promise<string[]> {

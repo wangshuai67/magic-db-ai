@@ -4,7 +4,7 @@
  */
 
 import { test, expect, Page } from '../fixtures/authenticated.fixture'
-import { getActiveDatabases } from '../config/databases'
+import { getActiveDatabases, uniqueByDbType } from '../config/databases'
 import {
   waitForLoading,
   typeSqlInEditor,
@@ -173,7 +173,7 @@ test.describe('工作台 - 多 Tab 操作', () => {
 // ============================================================
 
 test.describe('工作台 - SQL 执行', () => {
-  for (const db of activeDbs.slice(0, 4)) {
+  for (const db of uniqueByDbType(activeDbs).slice(0, 4)) {
     test(`[${db.dbType}] 执行 SELECT 查询`, async ({ page, request }) => {
       const { dsId, name } = await prepareDataSource(request, db.dbType)
       try {
@@ -392,7 +392,7 @@ test.describe('工作台 - AI 面板', () => {
     if (isCollapsed) {
       const dock = page.locator('.ai-floating-dock').first()
       await expect(dock, '面板折叠时必须有 AI 悬浮球入口').toBeVisible({ timeout: 10000 })
-      await dock.click()
+      await dock.locator('[data-testid="ai-dock-button"]').first().click()
 
       const dockMenu = page.locator('[data-testid="ai-dock-menu"]')
       await expect(dockMenu, '点击悬浮球后必须弹出 AI 入口选择弹窗').toBeVisible({ timeout: 10000 })

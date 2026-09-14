@@ -143,6 +143,9 @@
           <el-button :loading="refreshing" @click="refreshAll">
             <i class="el-icon-refresh" /> 刷新
           </el-button>
+          <el-button @click="exportHtmlReport">
+            <i class="el-icon-download" /> 导出 HTML
+          </el-button>
           <el-button @click="editDashboard(currentDashboard.id!)">
             <i class="el-icon-edit" /> 编辑
           </el-button>
@@ -241,7 +244,9 @@ import {
 } from '@/api/bi-dashboard'
 import { getDataSourceList } from '@/api/datasource'
 import { executeSelect } from '@/api/sql'
-import { buildChartData } from '@/utils/chartData'
+import { buildChartData, type ChartData } from '@/utils/chartData'
+import { buildDashboardHtmlReport } from '@/utils/biDashboardExport'
+import { saveText } from '@/utils/fileDownload'
 import ChartCanvas from '@/components/charts/ChartCanvas.vue'
 
 type ViewMode = 'list' | 'editor' | 'view'
@@ -254,7 +259,7 @@ const refreshing = ref(false)
 const dashboards = ref<BiDashboard[]>([])
 const currentDashboard = reactive<BiDashboard>({ name: '', description: '', layout: '[]' })
 const widgets = ref<DashboardWidget[]>([])
-const widgetData = ref<Record<string, any>>({})
+const widgetData = ref<Record<string, ChartData>>({})
 const widgetErrors = ref<Record<string, string>>({})
 const widgetLoading = ref<Record<string, boolean>>({})
 const lastRefreshTime = ref<string>()
@@ -472,6 +477,26 @@ async function saveDashboard() {
     ElMessage.error(err.message || '保存失败')
   } finally {
     saving.value = false
+  }
+}
+
+async function exportHtmlReport() {
+  if (!currentDashboard.id) return
+  const html = buildDashboardHtmlReport(
+    currentDashboard,
+    widgets.value.map(widget => ({
+      widget,
+      data: widgetData.value[widget.i],
+      error: widgetErrors.value[widget.i]
+    })),
+    lastRefreshTime.value
+  )
+  const safeName = currentDashboard.name.trim().replace(/[\\/:*?"<>|]+/g, '_') || 'bi-dashboard'
+  try {
+    const saved = await saveText(`${safeName}.html`, html, 'text/html')
+    if (saved) ElMessage.success('报表已导出')
+  } catch (err: any) {
+    ElMessage.error(err.message || '导出失败')
   }
 }
 

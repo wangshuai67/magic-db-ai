@@ -398,6 +398,20 @@ class MonitoringServiceImplTest {
         List<SlowQueryItem> list = service.getSlowQueries(1L, "db", 10);
         assertEquals(1, list.size());
         assertEquals("SELECT * FROM big", list.get(0).getSqlText());
+        verify(jt).execute(any(ConnectionCallback.class));
+    }
+
+    @Test
+    void getSlowQueries_mysql_usesSupportedPerformanceSchemaTimerColumn() throws Exception {
+        stubDataSource("MYSQL");
+        FakeDb db = fakeDb();
+        db.defaultRow("SELECT SLEEP(?)", "100.0", "1", "1", "db", "2026-09-11T00:00:00");
+
+        service.getSlowQueries(1L, "db", 10);
+
+        String sql = db.sqlContaining("performance_schema.events_statements_summary_by_digest");
+        assertTrue(sql.contains("MAX_TIMER_WAIT"), sql);
+        assertFalse(sql.contains("MAX_TIMER_READ"), sql);
     }
 
     @Test
@@ -408,6 +422,63 @@ class MonitoringServiceImplTest {
 
         List<SlowQueryItem> list = service.getSlowQueries(1L, null, 10);
         assertTrue(list.isEmpty());
+    }
+
+    @Test
+    void getSlowQueries_postgresPermissionDenied_reportsActionableMessage() {
+        stubDataSource("POSTGRESQL");
+        when(jt.execute(any(ConnectionCallback.class)))
+                .thenThrow(new UncategorizedSQLException("pg stats", "SELECT pg_stat_statements",
+                        new SQLException("permission denied for view pg_stat_statements", "42501", 0)));
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> service.getSlowQueries(1L, "postgres", 10));
+
+        assertEquals("读取 PostgreSQL 慢查询需要 pg_stat_statements 查询权限，请联系管理员授权后重试", ex.getMessage());
+    }
+
+    @Test
+    void getSlowQueries_postgresUnknownFailure_isNotPresentedAsEmpty() {
+        stubDataSource("POSTGRESQL");
+        when(jt.execute(any(ConnectionCallback.class)))
+                .thenThrow(new RuntimeException("connection reset"));
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> service.getSlowQueries(1L, "postgres", 10));
+
+        assertTrue(ex.getMessage().contains("读取 PostgreSQL 慢查询失败"), ex.getMessage());
+    }
+
+    @Test
+    void getSlowQueries_oraclePermissionDenied_reportsVSqlAccessRequirement() throws Exception {
+        stubDataSource("ORACLE");
+        Connection conn = mock(Connection.class);
+        Statement stmt = mock(Statement.class);
+        when(conn.createStatement()).thenReturn(stmt);
+        when(stmt.executeQuery(anyString())).thenThrow(new SQLException("ORA-01031: insufficient privileges", "42000", 1031));
+        when(jt.execute(any(ConnectionCallback.class))).thenAnswer(invocation ->
+                ((ConnectionCallback<?>) invocation.getArgument(0)).doInConnection(conn));
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> service.getSlowQueries(1L, "SYSTEM", 10));
+
+        assertEquals("读取 Oracle 慢查询需要 v$sql 访问权限，请联系管理员授权后重试", ex.getMessage());
+    }
+
+    @Test
+    void getSlowQueries_oracleViewMissing_reportsVSqlAccessRequirement() throws Exception {
+        stubDataSource("ORACLE");
+        Connection conn = mock(Connection.class);
+        Statement stmt = mock(Statement.class);
+        when(conn.createStatement()).thenReturn(stmt);
+        when(stmt.executeQuery(anyString())).thenThrow(new SQLException("ORA-00942: table or view does not exist", "42000", 942));
+        when(jt.execute(any(ConnectionCallback.class))).thenAnswer(invocation ->
+                ((ConnectionCallback<?>) invocation.getArgument(0)).doInConnection(conn));
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> service.getSlowQueries(1L, "SYSTEM", 10));
+
+        assertEquals("读取 Oracle 慢查询需要 v$sql 访问权限，请联系管理员授权后重试", ex.getMessage());
     }
 
     @Test
@@ -578,6 +649,18 @@ class MonitoringServiceImplTest {
         assertEquals("1", metric(vo, "active_connections"));
     }
 
+    @Test
+    void getServerStatus_sqlServer_allMetricsFailureReportsUnavailable() throws Exception {
+        stubDataSource("SQLSERVER");
+        when(jt.execute(any(ConnectionCallback.class)))
+                .thenThrow(new org.springframework.dao.DataAccessResourceFailureException("connection refused"));
+
+        BusinessException error = assertThrows(BusinessException.class,
+                () -> service.getServerStatus(1L, "master"));
+
+        assertTrue(error.getMessage().contains("服务器状态不可用"), error.getMessage());
+    }
+
     // ── SQL Server：进程列表 ────────────────────────────────────────────────
 
     @Test
@@ -736,6 +819,18 @@ class MonitoringServiceImplTest {
         // 不能退回通用分支：通用分支会发 SELECT VERSION()，Oracle 上直接语法错
         assertTrue(db.executedSql().stream().noneMatch(s -> s.equals("SELECT VERSION()")),
                 "Oracle 不应执行 SELECT VERSION()，实际: " + db.executedSql());
+    }
+
+    @Test
+    void getServerStatus_oracle_allMetricsFailureReportsUnavailable() throws Exception {
+        stubDataSource("ORACLE");
+        when(jt.execute(any(ConnectionCallback.class)))
+                .thenThrow(new org.springframework.dao.DataAccessResourceFailureException("connection refused"));
+
+        BusinessException error = assertThrows(BusinessException.class,
+                () -> service.getServerStatus(1L, "SYSTEM"));
+
+        assertTrue(error.getMessage().contains("服务器状态不可用"), error.getMessage());
     }
 
     // ── Oracle：进程列表 ────────────────────────────────────────────────────

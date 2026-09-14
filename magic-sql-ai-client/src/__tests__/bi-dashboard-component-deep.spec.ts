@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   deleteDashboard: vi.fn(),
   getDataSourceList: vi.fn(),
   executeSelect: vi.fn(),
+  saveText: vi.fn(),
   message: {
     success: vi.fn(),
     warning: vi.fn(),
@@ -33,6 +34,7 @@ vi.mock('@/api/bi-dashboard', async importOriginal => {
 })
 vi.mock('@/api/datasource', () => ({ getDataSourceList: mocks.getDataSourceList }))
 vi.mock('@/api/sql', () => ({ executeSelect: mocks.executeSelect }))
+vi.mock('@/utils/fileDownload', () => ({ saveText: mocks.saveText }))
 vi.mock('element-plus', () => ({
   ElMessage: mocks.message,
   ElMessageBox: { confirm: mocks.confirm }
@@ -177,6 +179,7 @@ describe('BiDashboard 深层组件行为', () => {
     mocks.createDashboard.mockResolvedValue({ id: 41, name: '新看板', layout: '[]' })
     mocks.updateDashboard.mockResolvedValue(undefined)
     mocks.deleteDashboard.mockResolvedValue(undefined)
+    mocks.saveText.mockResolvedValue(true)
     mocks.confirm.mockResolvedValue('confirm')
   })
 
@@ -268,6 +271,32 @@ describe('BiDashboard 深层组件行为', () => {
     expect(wrapper.text()).not.toContain('旧数据')
     expect(mocks.executeSelect.mock.calls[1][0]).toEqual(mocks.executeSelect.mock.calls[0][0])
     expect(refreshButton.attributes('disabled')).toBeUndefined()
+  })
+
+  it('导出 HTML 使用当前成功图表数据、稳定文件名和 MIME，取消保存不报成功', async () => {
+    mocks.listDashboards.mockResolvedValue([dashboard()])
+    mocks.getDashboard.mockResolvedValue(dashboard())
+    mocks.executeSelect.mockResolvedValue(sqlResult([{ region: '华东', amount: 1234 }]))
+    const wrapper = mountDashboard()
+    await waitForMounted()
+    await vi.waitFor(() => expect(wrapper.find('.dashboard-card').exists()).toBe(true))
+    await wrapper.find('.dashboard-card').trigger('click')
+    await vi.waitFor(() => expect(wrapper.find('.chart-data-table').exists()).toBe(true))
+
+    await clickButton(wrapper, '导出 HTML')
+    expect(mocks.saveText).toHaveBeenCalledOnce()
+    const [fileName, html, mime] = mocks.saveText.mock.calls[0]
+    expect(fileName).toBe('销售经营看板.html')
+    expect(mime).toBe('text/html')
+    expect(html).toContain('地区销售指标')
+    expect(html).toContain('华东')
+    expect(html).toContain('1,234')
+    expect(mocks.message.success).toHaveBeenCalledWith('报表已导出')
+
+    mocks.saveText.mockResolvedValueOnce(false)
+    mocks.message.success.mockClear()
+    await clickButton(wrapper, '导出 HTML')
+    expect(mocks.message.success).not.toHaveBeenCalled()
   })
 
   it('创建成功后再次保存改走更新 API，并持久化真实编辑值与布局 JSON', async () => {

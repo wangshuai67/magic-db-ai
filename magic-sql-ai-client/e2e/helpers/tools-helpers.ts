@@ -16,6 +16,7 @@ import {
   apiGetToolRecords,
 } from './api-helpers'
 import { ensureAuthenticated } from './ui-helpers'
+import type { DatabaseConfig } from '../config/databases'
 import {
   findWritableTestServerEntry,
   loadTestServerInventory,
@@ -82,7 +83,7 @@ export async function prepareToolDataSource(
   if (!/^(1|true|yes|on)$/i.test(process.env.ENABLE_REAL_DB_TESTS?.trim() || '')) {
     throw new Error('真实 DB 写入需显式设置 ENABLE_REAL_DB_TESTS=1/true/yes/on')
   }
-  const inventory = await loadTestServerInventory()
+  const inventory = await loadTestServerInventory({ allowUnresolvedRuntimeReferences: true })
   let target: Awaited<ReturnType<typeof apiGetDataSourceList>>[number] | undefined
   if (targetDataSourceId !== undefined) {
     target = (await apiGetDataSourceList(request)).find(candidate => candidate.id === targetDataSourceId)
@@ -98,6 +99,11 @@ export async function prepareToolDataSource(
     throw new Error(target
       ? `目标数据源未匹配严格清单中的完整可写身份：id=${targetDataSourceId}`
       : '严格清单中没有唯一的可写目标')
+  }
+  const unresolved = [db.host, db.databaseName, db.username, db.password, db.url, db.properties]
+    .filter(value => typeof value === 'string' && /\$\{[A-Z_][A-Z0-9_]*\}/.test(value))
+  if (unresolved.length) {
+    throw new Error(`${db.dbType} 目标条目仍含未解析运行时变量`)
   }
   const runId = createToolRunId()
   const name = toolTestName(suffix, runId)
@@ -116,23 +122,110 @@ export async function prepareToolDataSource(
   return { dsId, name, db, runId }
 }
 
-export async function selectToolConnection(page: Page, connName: string, dbName: string) {
+/**
+ * 为只读/运维类测试复制已经通过严格四库门禁的连接配置。
+ * 该入口只创建平台侧临时数据源，不授予创建数据库夹具的权限。
+ */
+export async function prepareConfiguredToolDataSource(
+  request: APIRequestContext,
+  suffix: string,
+  db: DatabaseConfig,
+) {
+  if (!/^(1|true|yes|on)$/i.test(process.env.ENABLE_REAL_DB_TESTS?.trim() || '')) {
+    throw new Error('真实 DB 测试需显式设置 ENABLE_REAL_DB_TESTS=1/true/yes/on')
+  }
+  if (db.skip) {
+    throw new Error(`${db.dbType} 配置不可用：${db.skipReason || '未提供完整 TEST_DB_* 配置'}`)
+  }
+  const runId = createToolRunId()
+  const name = toolTestName(suffix, runId)
+  const dsId = await apiCreateDataSource(request, {
+    name,
+    dbType: db.dbType,
+    host: db.host,
+    port: db.port,
+    databaseName: db.databaseName,
+    username: db.username,
+    password: db.password,
+    url: db.url,
+    driverClass: db.driverClass,
+    properties: db.properties,
+  })
+  return { dsId, name, db, runId }
+}
+
+export async function selectToolConnection(
+  page: Page,
+  connName: string,
+  dbName: string,
+  options: { schemaName?: string; tableName?: string } = {},
+) {
   const dialog = page.locator('.el-dialog').filter({ hasText: '选择数据源' }).last()
   await expect(dialog).toBeVisible({ timeout: 15000 })
 
   // 数据源
   await dialog.locator('.el-form-item').filter({ hasText: '数据源' }).first().locator('.el-select').click()
-  const dsOption = page.locator('.el-select-dropdown__item').filter({ hasText: connName }).last()
+  const dsOption = page.locator('.el-select-dropdown:visible .el-select-dropdown__item').filter({ hasText: connName }).last()
   await expect(dsOption).toBeVisible({ timeout: 15000 })
-  await dsOption.click()
+  await dsOption.click({ force: true })
   await expect(dialog.locator('.el-form-item').filter({ hasText: '数据源' }).first()).toContainText(connName, { timeout: 10000 })
 
-  // 数据库
-  await dialog.locator('.el-form-item').filter({ hasText: '数据库' }).first().locator('.el-select').click()
-  const dbOption = page.locator('.el-select-dropdown__item').filter({ hasText: dbName }).last()
-  await expect(dbOption).toBeVisible({ timeout: 15000 })
-  await dbOption.click()
-  await expect(dialog.locator('.el-form-item').filter({ hasText: '数据库' }).first()).toContainText(dbName, { timeout: 10000 })
+  const dbField = dialog.locator('.el-form-item').filter({ hasText: '数据库' }).first()
+  const dbSelect = dbField.locator('.el-select')
+  await dbSelect.click({ force: true })
+  await expect
+    .poll(async () => {
+      const options = page.locator('.el-select-dropdown:visible .el-select-dropdown__item')
+      return await options.filter({ hasText: new RegExp(`^${dbName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') }).count()
+    }, {
+      timeout: 60_000,
+      message: `数据库选项应在 60s 内出现（${dbName}）`,
+    })
+    .toBeGreaterThan(0)
+  const dbOption = page.locator('.el-select-dropdown:visible .el-select-dropdown__item')
+    .filter({ hasText: new RegExp(`^${dbName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') }).last()
+  await dbOption.click({ force: true })
+  await expect(dbField).toContainText(dbName, { timeout: 10_000 })
+
+  if (options.schemaName) {
+    const schemaField = dialog.locator('.el-form-item').filter({ hasText: 'Schema' }).first()
+    const schemaSelect = schemaField.locator('.el-select')
+    await schemaSelect.click()
+    await page.keyboard.type(options.schemaName)
+    const schemaOption = page.locator('.el-select-dropdown:visible .el-select-dropdown__item')
+      .filter({ hasText: options.schemaName }).first()
+    await expect(schemaOption).toBeVisible({ timeout: 15000 })
+    await schemaOption.click({ force: true })
+    await expect(schemaField).toContainText(options.schemaName, { timeout: 15000 })
+  }
+  if (options.tableName) {
+    const tableField = dialog.locator('.el-form-item').filter({ hasText: /^表/ }).first()
+    const tableSelect = tableField.locator('.el-select')
+    // 表选项依赖 getTables 元数据请求（慢引擎可达 30s+）。加载中 popper 会拦截点击，
+    // 必须先等组件脱离 loading，再打开下拉；点击后再等选项真正出现。
+    await expect
+      .poll(async () => tableSelect.locator('.el-select__loading, .is-loading').count(), {
+        timeout: 60_000,
+        message: `表下拉应在 60s 内加载完成（${options.tableName}）`,
+      })
+      .toBe(0)
+    // Element Plus 的「加载中」节点位于全局 popper 容器，不在 tableSelect 内；
+    // 局部 loading 计数可能提前归零。先强制打开，再以真实选项出现作为就绪条件。
+    await tableSelect.click({ force: true })
+    const tableDropdown = page.locator('.el-select-dropdown:visible').last()
+    await expect
+      .poll(async () => tableDropdown.locator('.el-select-dropdown__item').count(), {
+        timeout: 60_000,
+        message: `表选项应在 60s 内加载完成（${options.tableName}）`,
+      })
+      .toBeGreaterThan(0)
+    await page.keyboard.type(options.tableName)
+    const tableOption = tableDropdown.locator('.el-select-dropdown__item')
+      .filter({ hasText: options.tableName }).first()
+    await expect(tableOption).toBeVisible({ timeout: 15_000 })
+    await tableOption.click({ force: true })
+    await expect(tableField).toContainText(options.tableName, { timeout: 15_000 })
+  }
 
   await dialog.locator('button:has-text("确定")').click()
   await dialog.waitFor({ state: 'hidden', timeout: 15000 })

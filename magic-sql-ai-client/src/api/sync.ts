@@ -52,6 +52,8 @@ export interface SyncCompareResult {
   targetDbType: string
   tableDiffs: TableDiff[]
   summary: SyncSummary
+  partial?: boolean
+  warnings?: string[]
 }
 
 export interface ScriptItem {

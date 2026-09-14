@@ -133,7 +133,24 @@ async function setEditorSql(page: Page, sql: string) {
 
 async function executeSql(page: Page) {
   await page.locator('.sql-action-btn.sql-ico-run').first().click()
-  await page.waitForTimeout(1500)
+  await expect(page.locator('.result-grid-wrap').first()).toBeVisible({ timeout: 30000 })
+}
+
+async function setResultPageSize(page: Page, pageSize: number) {
+  const select = page.locator('.result-page-size').first()
+  await select.click()
+  const option = page.locator('.el-select-dropdown__item').filter({ hasText: `${pageSize}/页` }).last()
+  await expect(option).toBeVisible({ timeout: 10000 })
+  await option.click()
+  await expect(select).toContainText(`${pageSize}/页`, { timeout: 10000 })
+}
+
+async function waitForNextPageReady(page: Page, expectedTotal: number) {
+  await expect(page.locator('.result-grid-wrap').first()).toBeVisible({ timeout: 30000 })
+  await expect(page.locator('.result-pager-total').first()).toContainText(String(expectedTotal), { timeout: 30000 })
+  const nextButton = page.locator('.result-data-pager button.btn-next').first()
+  await expect(nextButton).toBeEnabled({ timeout: 30000 })
+  return nextButton
 }
 
 async function downloadAndRead(download: Download): Promise<string> {
@@ -320,10 +337,12 @@ test.describe('工作台 - 导出功能验证', () => {
     await openWorkbench(page, ctx)
     await setEditorSql(page, `SELECT id, product_name FROM \`${ctx.tableName}\` ORDER BY id`)
     await executeSql(page)
+    await setResultPageSize(page, 100)
 
+    const nextButton = await waitForNextPageReady(page, 203)
     const [pageResponse] = await Promise.all([
       page.waitForResponse(res => res.url().includes('/api/sql/execute/select') && res.request().method() === 'POST', { timeout: 30000 }),
-      page.locator('.result-data-pager button.btn-next').click(),
+      nextButton.click(),
     ])
     const pagePayload = JSON.parse(pageResponse.request().postData() || '{}')
     expect(pagePayload.offset).toBe(100)

@@ -1,9 +1,11 @@
 import { expect, test, type APIRequestContext, type Locator, type Page } from '../fixtures/authenticated.fixture'
-import { apiExecuteSelect, apiExecuteSql, apiGetSqlSafety, apiUpdateSqlSafety } from '../helpers/api-helpers'
+import { apiExecuteSelect, apiExecuteSql, apiGetDataSourceList, apiGetSqlSafety, apiUpdateSqlSafety } from '../helpers/api-helpers'
+import { runCleanupActions, runCleanupAllowingMissingObject } from '../helpers/cleanup-helpers'
 import {
   cleanupDataSource,
   closeToolDialogs,
   createTempTable,
+  openToolCard,
   prepareToolDataSource,
 } from '../helpers/tools-helpers'
 
@@ -37,6 +39,7 @@ async function prepareTableNode(
   connectionName: string,
   databaseName: string,
   tableName: string,
+  schemaName?: string,
 ) {
   const connectionNode = await findTreeNode(page, connectionName)
   await expandNode(connectionNode)
@@ -49,7 +52,21 @@ async function prepareTableNode(
     'xpath=ancestor::div[contains(concat(" ", normalize-space(@class), " "), " el-tree-node ")][1]',
   )
   await expandNode(databaseNode)
-  const tableFolderLabel = databaseNode.locator('.tree-label').filter({ hasText: /^表(?:\s*\(\d[\d,]*\))?$/ }).first()
+  // PG 系树有 schema 层：连接 → 库 → public → 表
+  let scopeNode = databaseNode
+  if (schemaName) {
+    const schemaLabel = databaseNode
+      .locator('.tree-label')
+      .filter({ hasText: new RegExp(`^${escapeRegExp(schemaName)}$`, 'i') })
+      .first()
+    await expect(schemaLabel).toBeVisible({ timeout: 20_000 })
+    const schemaNode = schemaLabel.locator(
+      'xpath=ancestor::div[contains(concat(" ", normalize-space(@class), " "), " el-tree-node ")][1]',
+    )
+    await expandNode(schemaNode)
+    scopeNode = schemaNode
+  }
+  const tableFolderLabel = scopeNode.locator('.tree-label').filter({ hasText: /^表(?:\s*\(\d[\d,]*\))?$/ }).first()
   await expect(tableFolderLabel).toBeVisible({ timeout: 20_000 })
   const tableFolder = tableFolderLabel.locator(
     'xpath=ancestor::div[contains(concat(" ", normalize-space(@class), " "), " el-tree-node ")][1]',
@@ -263,6 +280,17 @@ function buildGeneratorTableDdl(dbType: string) {
       fixed_tag NVARCHAR(255) NOT NULL
     )`
   }
+  if (normalized.includes('oracle')) {
+    return `CREATE TABLE __TABLE_NAME__ (
+      id NUMBER(19) PRIMARY KEY,
+      seq_no NUMBER(19) NOT NULL UNIQUE,
+      name VARCHAR2(255) NOT NULL,
+      email VARCHAR2(320) NOT NULL UNIQUE,
+      enabled NUMBER(1) NOT NULL,
+      created_at TIMESTAMP NOT NULL,
+      fixed_tag VARCHAR2(255) NOT NULL
+    )`
+  }
   return `CREATE TABLE __TABLE_NAME__ (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     seq_no INTEGER NOT NULL UNIQUE,
@@ -440,3 +468,139 @@ test.describe('真实 DB - 数据生成器加固', () => {
     }
   })
 })
+/* ============================================================
+ * 数据生成器 × PostgreSQL / SQLServer（2026-09-10 P2 补齐）
+ * 走「插件市场 + tab 上下文」流程（30 号同款确定性路径），
+ * 不经对象树（PG 系树有 schema 层，与本文件树 helper 的扁平假设不同）。
+ * ============================================================ */
+
+import { apiCreateDataSource, apiDeleteDataSource, apiEvictMetadataCache } from '../helpers/api-helpers'
+import { getDatabaseByType } from '../config/databases'
+
+interface GenDialect {
+  execDb: string
+  q: (n: string) => string
+  /** PG 系/SQLServer 对象树的 schema 层 */
+  treeSchema?: string
+}
+
+const GEN_DIALECTS: Record<string, GenDialect> = {
+  MySQL: { execDb: 'testdata', q: n => `\`${n}\`` },
+  PostgreSQL: { execDb: 'postgres', q: n => `"${n}"`, treeSchema: 'public' },
+  SQLServer: { execDb: 'testdb', q: n => `[dbo].[${n}]`, treeSchema: 'dbo' },
+  Oracle: { execDb: 'E2E_TEST', q: n => `"${n.toUpperCase()}"` },
+}
+
+for (const engine of ['MySQL', 'PostgreSQL', 'SQLServer', 'Oracle'] as const) {
+  const d = GEN_DIALECTS[engine]
+  const dbCfg = () => getDatabaseByType(engine)
+
+  test.describe.serial(`真实 DB - 数据生成器 - ${engine}`, () => {
+    test('规则设置→预览→生成→库内行数回查', async ({ page, request }) => {
+      test.setTimeout(180_000)
+      test.skip(!dbCfg(), `${engine} 无可用配置`)
+      const runId = Date.now().toString(36)
+      const name = `E2E-Gen-${engine}-${Date.now()}`
+      const tableName = engine === 'Oracle' ? `GEN_ME_${runId}`.toUpperCase().slice(0, 30) : `gen_me_${runId}`
+
+      const dsId = await apiCreateDataSource(request, { ...dbCfg()!, name })
+      let taskId = ''
+      let tableCreated = false
+      let primaryError: unknown
+      try {
+        const ddl = buildGeneratorTableDdl(dbCfg()!.dbType).replace('__TABLE_NAME__', d.q(tableName))
+        const created = await apiExecuteSql(request, { dataSourceId: dsId, databaseName: d.execDb, sql: ddl })
+        expect(created.success, `建表应成功: ${created.message ?? ''}`).toBe(true)
+        tableCreated = true
+        await apiEvictMetadataCache(request, dsId)
+
+        // 从对象树进入生成器（与本文件既有加固用例同款，表已预选，不踩选择器细节）
+        await page.setViewportSize({ width: 1600, height: 1200 })
+        await page.addInitScript(() => {
+          sessionStorage.setItem('session.localUnlocked', '1')
+          localStorage.setItem('workbench.aiPanelCollapsed', 'true')
+        })
+        await page.goto(`/workspace?connectionId=${dsId}`)
+        const { tableNode } = await prepareTableNode(page, name, d.execDb, tableName, d.treeSchema)
+        const dialog = await openAdvancedGeneratorFromTable(page, tableNode)
+
+        // 全列规则（新版后端有服务端规则校验：布尔/位类型列不接受「布尔值」，
+        // 要用字典随机 0,1；2026-09-10 实测）
+        if (engine === 'Oracle') await setRule(page, dialog, 'id', '序列递增', '1')
+        await setRule(page, dialog, 'seq_no', '序列递增', '100')
+        await setRule(page, dialog, 'name', '随机姓名')
+        await setRule(page, dialog, 'email', '随机邮箱')
+        // PG 的 enabled 是真 BOOLEAN（字典 0,1 会类型不匹配）；MySQL/SQLServer
+        // 是 TINYINT/BIT，布尔规则被服务端校验拒绝，用字典随机 0,1
+        await setRule(page, dialog, 'enabled', engine === 'PostgreSQL' ? '布尔值' : '字典随机', engine === 'PostgreSQL' ? undefined : '0,1')
+        await setRule(page, dialog, 'created_at', '随机时间')
+        await setRule(page, dialog, 'fixed_tag', '固定值', 'E2E_GENERATED')
+        await setNumber(dialog, '生成行数', '5')
+        await setNumber(dialog, '空值比例', '0')
+
+        await dialog.getByRole('button', { name: '预览数据' }).click()
+        await expect(dialog.locator('.gen-preview .el-table__row'), '预览应出 5 行').toHaveCount(5, { timeout: 20_000 })
+
+        const taskResponse = page.waitForResponse(response => response.request().method() === 'POST'
+          && new URL(response.url()).pathname === '/api/data-generator/tasks')
+        await dialog.getByRole('button', { name: '生成并插入' }).click()
+        const confirmBtn = page.locator('.el-message-box:visible').getByRole('button', { name: '确定' })
+        if (await confirmBtn.isVisible().catch(() => false)) await confirmBtn.click()
+        const taskBody = await (await taskResponse).json() as { code?: number; message?: string; data?: { taskId?: string } }
+        expect(taskBody.code, taskBody.message).toBe(200)
+        taskId = taskBody.data?.taskId || ''
+        expect(taskId).toBeTruthy()
+        await expect(dialog.locator('.gen-task'), '生成任务应完成').toContainText('已完成', { timeout: 90_000 })
+
+        const back = await apiExecuteSelect(request, {
+          dataSourceId: dsId,
+          databaseName: d.execDb,
+          sql: `SELECT COUNT(*) AS total FROM ${d.q(tableName)}`,
+        })
+        expect(back.success, back.message).toBe(true)
+        expect(Number(back.data[0].total ?? Object.values(back.data[0])[0]), '生成后应有 5 行').toBe(5)
+
+        const seqRows = await apiExecuteSelect(request, {
+          dataSourceId: dsId,
+          databaseName: d.execDb,
+          sql: `SELECT seq_no FROM ${d.q(tableName)} ORDER BY seq_no`,
+        })
+        expect(seqRows.data.map(r => Number(r.seq_no ?? Object.values(r)[0]))).toEqual([100, 101, 102, 103, 104])
+      } catch (error) {
+        primaryError = error
+        throw error
+      } finally {
+        const originalSafety = await apiGetSqlSafety(request)
+        const cleanup = [
+          { label: `关闭数据生成器 ${engine}`, run: () => closeToolDialogs(page) },
+          ...(taskId ? [{ label: `删除数据生成任务 ${taskId}`, run: async () => {
+            const response = await request.delete(`/api/data-generator/tasks/${encodeURIComponent(taskId)}`)
+            const body = await response.json() as { code?: number; message?: string }
+            if (!response.ok() || body.code !== 200) throw new Error(body.message || `删除任务 ${taskId} 失败`)
+            const lookup = await request.get(`/api/data-generator/tasks/${encodeURIComponent(taskId)}`)
+            const lookupBody = await lookup.json() as { code?: number }
+            if (lookupBody.code !== 404) throw new Error(`数据生成任务 ${taskId} 仍残留`)
+          } }] : []),
+          { label: `关闭 SQL 守卫以清理 ${engine}`, run: () => apiUpdateSqlSafety(request, { guardEnabled: false, readOnlyDefault: originalSafety.readOnlyDefault }) },
+          ...(tableCreated ? [{ label: `删除数据生成表 ${tableName}`, run: () => runCleanupAllowingMissingObject(`drop ${tableName}`, () => apiExecuteSql(request, { dataSourceId: dsId, databaseName: d.execDb, sql: engine === 'Oracle' ? `DROP TABLE ${d.q(tableName)} PURGE` : `DROP TABLE IF EXISTS ${d.q(tableName)}` })) }] : []),
+          { label: `核验数据生成表零残留 ${tableName}`, run: async () => {
+            const residueSql = engine === 'Oracle'
+              ? `SELECT COUNT(*) AS total FROM user_tables WHERE table_name = '${tableName.toUpperCase()}'`
+              : engine === 'SQLServer'
+                ? `SELECT COUNT(*) AS total FROM sys.tables WHERE name = '${tableName}'`
+                : `SELECT COUNT(*) AS total FROM information_schema.tables WHERE table_name = '${tableName}'`
+            const residue = await apiExecuteSelect(request, { dataSourceId: dsId, databaseName: d.execDb, sql: residueSql })
+            if (!residue.success || Number(Object.values(residue.data[0] || {})[0]) !== 0) throw new Error(`${engine} generator table residue`)
+          } },
+          { label: `恢复 SQL 守卫 ${engine}`, run: () => apiUpdateSqlSafety(request, originalSafety) },
+          { label: `删除数据生成数据源 ${name}`, run: () => apiDeleteDataSource(request, dsId) },
+          { label: `核验数据生成数据源零残留 ${name}`, run: async () => { if ((await apiGetDataSourceList(request)).some(item => item.name === name)) throw new Error(`${engine} generator datasource residue`) } },
+        ]
+        try { await runCleanupActions(cleanup, `${engine} generator`) } catch (cleanupError) {
+          if (primaryError) throw new AggregateError([primaryError, cleanupError], `${engine} generator and cleanup failed`)
+          throw cleanupError
+        }
+      }
+    })
+  })
+}

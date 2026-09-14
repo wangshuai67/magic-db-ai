@@ -17,6 +17,16 @@ public interface SqlExecutorService {
 
     SqlResultVO execute(SqlExecuteDTO dto);
 
+    /**
+     * 后台导入专用执行入口。
+     *
+     * <p>只允许服务端导入任务调用：导入能力由数据库能力清单的 {@code importData}
+     * 控制，不能让 HTTP 客户端通过 DTO 参数绕过普通 {@code tableDataEdit} 门禁。
+     */
+    default SqlResultVO executeImport(SqlExecuteDTO dto) {
+        return execute(dto);
+    }
+
     SqlResultVO executeSelect(SqlExecuteDTO dto);
 
     /** 工作台数据库级结构化筛选/排序；不改变通用 SQL 执行契约。 */

@@ -202,7 +202,9 @@ async function onSrcDsChange(id: number) {
   try {
     const res = await getDatabases(id)
     srcDatabases.value = Array.isArray(res) ? res : []
-  } catch { /* ignore */ }
+  } catch (error: any) {
+    ElMessage.error(`加载源数据库失败，可能缺少数据库读取权限：${error?.message || '请检查连接后重试'}`)
+  }
   srcDbLoading.value = false
 }
 
@@ -217,7 +219,9 @@ async function onSrcDbChange(databaseName: string) {
     if (generation !== srcSchemaLoadGeneration) return
     srcSchemas.value = Array.isArray(res) ? res.filter(Boolean) : []
     if (srcSchemas.value.length === 1) srcSchema.value = srcSchemas.value[0]
-  } catch { /* ignore */ }
+  } catch (error: any) {
+    ElMessage.error(`加载源 Schema 失败，可能缺少数据库读取权限：${error?.message || '请检查连接后重试'}`)
+  }
   if (generation === srcSchemaLoadGeneration) srcSchemaLoading.value = false
 }
 
@@ -236,7 +240,9 @@ async function onTgtDsChange(id: number) {
   try {
     const res = await getDatabases(id)
     tgtDatabases.value = Array.isArray(res) ? res : []
-  } catch { /* ignore */ }
+  } catch (error: any) {
+    ElMessage.error(`加载目标数据库失败，可能缺少数据库读取权限：${error?.message || '请检查连接后重试'}`)
+  }
   tgtDbLoading.value = false
 }
 
@@ -251,7 +257,9 @@ async function onTgtDbChange(databaseName: string) {
     if (generation !== tgtSchemaLoadGeneration) return
     tgtSchemas.value = Array.isArray(res) ? res.filter(Boolean) : []
     if (tgtSchemas.value.length === 1) tgtSchema.value = tgtSchemas.value[0]
-  } catch { /* ignore */ }
+  } catch (error: any) {
+    ElMessage.error(`加载目标 Schema 失败，可能缺少数据库读取权限：${error?.message || '请检查连接后重试'}`)
+  }
   if (generation === tgtSchemaLoadGeneration) tgtSchemaLoading.value = false
 }
 

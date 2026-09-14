@@ -83,7 +83,7 @@ def _check_stream(name, path, payload, mod):
 def test_all():
     mod = get_module_name()
     _check_stream("NL2SQL SSE 流", "/api/ai/generate-sql/stream", {
-        "dataSourceId": cfg.MYSQL_DS_ID,
+        "dataSourceId": cfg.MYSQL_DS_ID or 0,
         "databaseName": "mysql",
         "description": "查询所有用户",
     }, mod)

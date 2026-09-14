@@ -54,6 +54,45 @@ describe('datasource store surfaces swallowed metadata errors', () => {
     expect(state.lastError).toBe('连接测试失败: Connection refused: connect')
   })
 
+  it('失败不写入成功缓存，修复后可重试且区分真实空列表', async () => {
+    const store = useDataSourceStore()
+    mocks.getTables.mockRejectedValueOnce(new Error('暂时失败')).mockResolvedValueOnce([])
+
+    expect(await store.loadTablesForDatabase(7, 'postgres', 'public')).toEqual([])
+    const firstState = store.getConnectionState(7)
+    expect(firstState.tablesMap).not.toHaveProperty('postgres/public')
+    expect(firstState.tablesErrors['postgres/public']).toBe('暂时失败')
+
+    expect(await store.loadTablesForDatabase(7, 'postgres', 'public')).toEqual([])
+    const secondState = store.getConnectionState(7)
+    expect(mocks.getTables).toHaveBeenCalledTimes(2)
+    expect(secondState.tablesMap['postgres/public']).toEqual([])
+    expect(secondState.tablesErrors).not.toHaveProperty('postgres/public')
+  })
+  it('deduplicates concurrent table loads and exposes loading state', async () => {
+    const store = useDataSourceStore()
+    let resolve!: (value: string[]) => void
+    mocks.getTables.mockReturnValueOnce(new Promise<string[]>(r => { resolve = r }))
+    const first = store.loadTablesForDatabase(11, 'db', 'public')
+    expect(store.getConnectionState(11).tablesLoading?.['db/public']).toBe(true)
+    const second = store.loadTablesForDatabase(11, 'db', 'public')
+    expect(mocks.getTables).toHaveBeenCalledTimes(1)
+    resolve(['orders'])
+    await expect(Promise.all([first, second])).resolves.toEqual([['orders'], ['orders']])
+    expect(store.getConnectionState(11).tablesLoading?.['db/public']).toBeUndefined()
+  })
+
+  it('does not let a removed connection promise recreate or update state', async () => {
+    const store = useDataSourceStore()
+    let resolve!: (value: string[]) => void
+    mocks.getTables.mockReturnValueOnce(new Promise<string[]>(r => { resolve = r }))
+    const pending = store.loadTablesForDatabase(12, 'db')
+    store.removeConnectionState(12)
+    resolve(['stale'])
+    await pending
+    expect(store.getConnectionState(12).tablesMap).not.toHaveProperty('db', ['stale'])
+  })
+
   it('records the reason when loading schemas fails', async () => {
     const store = useDataSourceStore()
     mocks.getSchemas.mockRejectedValue(new Error('元数据查询失败'))

@@ -68,7 +68,8 @@ export function useWorkbenchContextMenu(onBeforeOpen?: () => void) {
     document.removeEventListener('wheel', closeCtxMenuOnce, { capture: true })
   }
 
-  function closeCtxMenuOnce() {
+  function closeCtxMenuOnce(event: Event) {
+    if (event.composedPath().some(target => target instanceof Element && target.classList.contains('wb-context-menu'))) return
     closeCtxMenu()
   }
 

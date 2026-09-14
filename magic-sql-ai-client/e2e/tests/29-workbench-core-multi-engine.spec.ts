@@ -1,11 +1,14 @@
 /**
- * 工作台核心功能 × 四引擎（2026-09-09）。
+ * 工作台核心功能 × 九引擎（2026-09-09 由四引擎扩至九引擎）。
  *
  * 补齐缺口：SQL 执行/CRUD、多语句、执行历史、服务端分页、数据加载、执行计划端点
  * 此前只有 MySQL（02/12/31/33 号），PG/SQLServer/Oracle 从未做过 UI 级验证。
+ * 2026-09-09 P1：新增 MariaDB / TiDB / DM / KingbaseES / openGauss / ClickHouse。
  *
  * 每引擎用例：
  * T1 SQL 执行 + CRUD 全链路（INSERT→查→UPDATE→查→DELETE→空，逐步行数断言）
+ *    ClickHouse 为列存引擎：UPDATE/DELETE 是异步 mutation 且不支持事务，
+ *    T1 只做 INSERT→SELECT→COUNT 降级链路（诚实边界，不冒充已覆盖）。
  * T2 多语句批量执行 + 执行历史面板含记录
  * T3 服务端分页（12 行数据翻页，页间行不同）+ 打开数据网格行数
  * T4 执行计划端点方言级验证（/api/sql/explain；UI 可视化消费同一端点，
@@ -27,6 +30,7 @@ import {
 } from '../helpers/object-tree-helpers'
 
 type Engine = 'MySQL' | 'PostgreSQL' | 'SQLServer' | 'Oracle'
+  | 'MariaDB' | 'TiDB' | 'DM' | 'KingbaseES' | 'openGauss' | 'ClickHouse'
 
 interface Dialect {
   execDb: string
@@ -38,14 +42,33 @@ interface Dialect {
   colQ: (n: string) => string
   idType: string
   valType: string
-  explainable: boolean
+  /** 对象名是否大写（Oracle/DM 未加引号的标识符在元数据里是大写） */
+  upperName?: boolean
+  /** 不支持多行 VALUES，INSERT 必须逐条（Oracle/DM） */
+  singleRowInsert?: boolean
+  /** 建表尾缀（ClickHouse 必须带 ENGINE） */
+  createSuffix?: string
+  /** 是否支持同步 UPDATE/DELETE（ClickHouse 为 false：mutation 异步且无事务） */
+  supportsCrud?: boolean
+  /** T4 执行计划 SQL */
+  planSql: (q: (n: string) => string, t: string) => string
 }
 
+const EXPLAIN_SELECT = (q: (n: string) => string, t: string) => `EXPLAIN SELECT * FROM ${q(t)}`
+
 const DIALECTS: Record<Engine, Dialect> = {
-  MySQL: { execDb: 'testdata', dbNode: 'testdata', q: n => `\`${n}\``, colQ: n => `\`${n}\``, idType: 'BIGINT', valType: 'VARCHAR(80)', explainable: true },
-  PostgreSQL: { execDb: 'postgres', dbNode: 'postgres', schemaNode: 'public', q: n => `"${n}"`, colQ: n => `"${n}"`, idType: 'BIGINT', valType: 'VARCHAR(80)', explainable: true },
-  SQLServer: { execDb: 'testdb', dbNode: 'testdb', schemaNode: 'dbo', q: n => `[dbo].[${n}]`, colQ: n => `[${n}]`, idType: 'BIGINT', valType: 'NVARCHAR(80)', explainable: true },
-  Oracle: { execDb: 'E2E_TEST', dbNode: 'E2E_TEST', q: n => `"${n.toUpperCase()}"`, colQ: n => `"${n.toUpperCase()}"`, idType: 'NUMBER(19)', valType: 'VARCHAR2(80)', explainable: true },
+  MySQL: { execDb: 'testdata', dbNode: 'testdata', q: n => `\`${n}\``, colQ: n => `\`${n}\``, idType: 'BIGINT', valType: 'VARCHAR(80)', planSql: EXPLAIN_SELECT },
+  PostgreSQL: { execDb: 'postgres', dbNode: 'postgres', schemaNode: 'public', q: n => `"${n}"`, colQ: n => `"${n}"`, idType: 'BIGINT', valType: 'VARCHAR(80)', planSql: EXPLAIN_SELECT },
+  SQLServer: { execDb: 'testdb', dbNode: 'testdb', schemaNode: 'dbo', q: n => `[dbo].[${n}]`, colQ: n => `[${n}]`, idType: 'BIGINT', valType: 'NVARCHAR(80)', planSql: (q, t) => `SELECT * FROM ${q(t)}` },
+  Oracle: { execDb: 'E2E_TEST', dbNode: 'E2E_TEST', q: n => `"${n.toUpperCase()}"`, colQ: n => `"${n.toUpperCase()}"`, idType: 'NUMBER(19)', valType: 'VARCHAR2(80)', upperName: true, singleRowInsert: true, planSql: (q, t) => `EXPLAIN PLAN FOR SELECT * FROM ${q(t)}` },
+  MariaDB: { execDb: 'testdata', dbNode: 'testdata', q: n => `\`${n}\``, colQ: n => `\`${n}\``, idType: 'BIGINT', valType: 'VARCHAR(80)', planSql: EXPLAIN_SELECT },
+  TiDB: { execDb: 'magic_test', dbNode: 'magic_test', q: n => `\`${n}\``, colQ: n => `\`${n}\``, idType: 'BIGINT', valType: 'VARCHAR(80)', planSql: EXPLAIN_SELECT },
+  // DM 默认 Oracle 兼容。实测对象树：连接 → MAGIC_TEST(库) → 表（/metadata/schemas 返回空，
+  // DM 把 schema 当库暴露，无第二层 schema 节点），故 schemaNode 不设。
+  DM: { execDb: 'MAGIC_TEST', dbNode: 'MAGIC_TEST', q: n => `"${n.toUpperCase()}"`, colQ: n => `"${n.toUpperCase()}"`, idType: 'BIGINT', valType: 'VARCHAR(80)', upperName: true, singleRowInsert: true, planSql: EXPLAIN_SELECT },
+  KingbaseES: { execDb: 'magic_test', dbNode: 'magic_test', schemaNode: 'public', q: n => `"${n}"`, colQ: n => `"${n}"`, idType: 'BIGINT', valType: 'VARCHAR(80)', planSql: EXPLAIN_SELECT },
+  openGauss: { execDb: 'magic_test', dbNode: 'magic_test', schemaNode: 'public', q: n => `"${n}"`, colQ: n => `"${n}"`, idType: 'BIGINT', valType: 'VARCHAR(80)', planSql: EXPLAIN_SELECT },
+  ClickHouse: { execDb: 'default', dbNode: 'default', q: n => `\`${n}\``, colQ: n => `\`${n}\``, idType: 'Int64', valType: 'String', createSuffix: ' ENGINE = MergeTree ORDER BY `id`', supportsCrud: false, planSql: EXPLAIN_SELECT },
 }
 
 const TABLE_FOLDER = /^表(?:\s*\(\d[\d,]*\))?$/
@@ -116,7 +139,22 @@ async function gridRowCount(page: Page): Promise<number> {
   return page.locator('.result-area .el-table__row, .result-grid .el-table__row, .ag-center-cols-container .ag-row').count()
 }
 
-for (const engine of ['MySQL', 'PostgreSQL', 'SQLServer', 'Oracle'] as Engine[]) {
+/** 建表 SQL：ClickHouse 不能带 PRIMARY KEY（MergeTree 用 ORDER BY 代替），需 ENGINE 尾缀 */
+function makeCreateSql(d: Dialect, t: string): string {
+  const pk = d.createSuffix ? '' : ' PRIMARY KEY'
+  return `CREATE TABLE ${d.q(t)} (${d.colQ('id')} ${d.idType}${pk}, ${d.colQ('name')} ${d.valType})${d.createSuffix ?? ''}`
+}
+
+/** 生成表名：Oracle/DM 元数据里未加引号的标识符是大写，树节点与断言需对齐 */
+function makeTableName(d: Dialect, engine: Engine, prefix: string): string {
+  const suffix = Date.now().toString(36)
+  return d.upperName
+    ? `${prefix}_${suffix.toUpperCase()}`
+    : `${prefix.toLowerCase()}_${engine.toLowerCase()}_${suffix}`
+}
+
+for (const engine of ['MySQL', 'PostgreSQL', 'SQLServer', 'Oracle',
+  'MariaDB', 'TiDB', 'DM', 'KingbaseES', 'openGauss', 'ClickHouse'] as Engine[]) {
   const d = DIALECTS[engine]
   const dbCfg = () => getDatabaseByType(engine)
 
@@ -126,19 +164,36 @@ for (const engine of ['MySQL', 'PostgreSQL', 'SQLServer', 'Oracle'] as Engine[])
     test('T1 SQL 执行与 CRUD 全链路（INSERT→UPDATE→DELETE 逐步行数验证）', async ({ page, request }) => {
       test.skip(!dbCfg(), `${engine} 无可用配置`)
       const dsId = await apiCreateDataSource(request, { ...dbCfg()!, name: `E2E-Core-${engine}-${Date.now()}` })
-      const t = (engine === 'Oracle' ? `CORE_${Date.now().toString(36).toUpperCase()}` : `core_${engine.toLowerCase()}_${Date.now().toString(36)}`)
+      const t = makeTableName(d, engine, 'CORE')
       try {
-        await apiExecuteSql(request, { dataSourceId: dsId, databaseName: d.execDb,
-          sql: `CREATE TABLE ${d.q(t)} (${d.colQ('id')} ${d.idType} PRIMARY KEY, ${d.colQ('name')} ${d.valType})` })
+        await apiExecuteSql(request, { dataSourceId: dsId, databaseName: d.execDb, sql: makeCreateSql(d, t) })
         await apiEvictMetadataCache(request, dsId)
         await openWorkspace(page, dsId, `E2E-Core-${engine}`, d.dbNode)
 
-        // INSERT（Oracle 不支持多行 VALUES，用多条单行语句，拆批器逐条执行）
-        const insertSql = engine === 'Oracle'
-          ? [1, 2, 3].map(i => `INSERT INTO ${d.q(t)} (${d.colQ('ID')}, ${d.colQ('NAME')}) VALUES (${i}, '${['alpha', 'beta', 'gamma'][i - 1]}')`).join(';\n')
+        if (d.supportsCrud === false) {
+          // ClickHouse：能力清单 tableDataEdit=false，产品语义是写入走「数据导入」而非 SQL 编辑器。
+          // 契约断言：SELECT 只读链路可用；INSERT 被能力门禁以 422 拒绝且文案明确（不静默成功）。
+          await setEditorSql(page, `SELECT ${d.colQ('id')}, ${d.colQ('name')} FROM ${d.q(t)}`)
+          const sel = await runSql(page)
+          expect(sel.data?.success ?? sel.success, '空表 SELECT 应成功').toBe(true)
+
+          await setEditorSql(page, `INSERT INTO ${d.q(t)} (${d.colQ('id')}, ${d.colQ('name')}) VALUES (1, 'alpha')`)
+          const [res] = await Promise.all([
+            page.waitForResponse(r => r.url().includes('/api/sql/execute') && r.request().method() === 'POST', { timeout: 60_000 }),
+            page.locator('.sql-ico-run').first().click(),
+          ])
+          const b = await res.json()
+          expect(b.code, 'INSERT 应被能力清单拒绝（422）').toBe(422)
+          expect(String(b.message ?? ''), '应给出能力清单文案').toContain('表数据编辑')
+          return
+        }
+
+        // INSERT（Oracle/DM 不支持多行 VALUES，用多条单行语句，拆批器逐条执行）
+        const insertSql = d.singleRowInsert
+          ? [1, 2, 3].map(i => `INSERT INTO ${d.q(t)} (${d.colQ('id')}, ${d.colQ('name')}) VALUES (${i}, '${['alpha', 'beta', 'gamma'][i - 1]}')`).join(';\n')
           : `INSERT INTO ${d.q(t)} (${d.colQ('id')}, ${d.colQ('name')}) VALUES (1, 'alpha'), (2, 'beta'), (3, 'gamma')`
         await setEditorSql(page, insertSql)
-        if (engine === 'Oracle') {
+        if (d.singleRowInsert) {
           // 多语句走 run-all；run 只执行光标所在语句
           const [res] = await Promise.all([
             page.waitForResponse(r => r.url().includes('/api/sql/execute') && r.request().method() === 'POST', { timeout: 60_000 }),
@@ -184,19 +239,22 @@ for (const engine of ['MySQL', 'PostgreSQL', 'SQLServer', 'Oracle'] as Engine[])
     test('T2 多语句批量执行 + 执行历史面板', async ({ page, request }) => {
       test.skip(!dbCfg(), `${engine} 无可用配置`)
       const dsId = await apiCreateDataSource(request, { ...dbCfg()!, name: `E2E-Multi-${engine}-${Date.now()}` })
-      const t = (engine === 'Oracle' ? `MULTI_${Date.now().toString(36).toUpperCase()}` : `multi_${engine.toLowerCase()}_${Date.now().toString(36)}`)
+      const t = makeTableName(d, engine, 'MULTI')
       try {
-        await apiExecuteSql(request, { dataSourceId: dsId, databaseName: d.execDb,
-          sql: `CREATE TABLE ${d.q(t)} (${d.colQ('id')} ${d.idType} PRIMARY KEY, ${d.colQ('name')} ${d.valType})` })
+        await apiExecuteSql(request, { dataSourceId: dsId, databaseName: d.execDb, sql: makeCreateSql(d, t) })
         await apiEvictMetadataCache(request, dsId)
         await openWorkspace(page, dsId, `E2E-Multi-${engine}`, d.dbNode)
 
-        // 三条语句一批（run-all 按钮）
-        await setEditorSql(page, [
-          `INSERT INTO ${d.q(t)} (${d.colQ('id')}, ${d.colQ('name')}) VALUES (10, 'm1')`,
-          `INSERT INTO ${d.q(t)} (${d.colQ('id')}, ${d.colQ('name')}) VALUES (20, 'm2')`,
-          `INSERT INTO ${d.q(t)} (${d.colQ('id')}, ${d.colQ('name')}) VALUES (30, 'm3')`,
-        ].join(';\n'))
+        // 三条语句一批（run-all 按钮）。ClickHouse 写操作被能力清单拒绝（T1 已断言该契约），
+        // 这里改用三条 SELECT 验证「多语句拆分 + 批量执行 + 历史记录」同样成立。
+        const batchStatements = d.supportsCrud === false
+          ? ['SELECT 1', 'SELECT 2', 'SELECT 3']
+          : [
+            `INSERT INTO ${d.q(t)} (${d.colQ('id')}, ${d.colQ('name')}) VALUES (10, 'm1')`,
+            `INSERT INTO ${d.q(t)} (${d.colQ('id')}, ${d.colQ('name')}) VALUES (20, 'm2')`,
+            `INSERT INTO ${d.q(t)} (${d.colQ('id')}, ${d.colQ('name')}) VALUES (30, 'm3')`,
+          ]
+        await setEditorSql(page, batchStatements.join(';\n'))
         const [res] = await Promise.all([
           page.waitForResponse(r => r.url().includes('/api/sql/execute') && r.request().method() === 'POST', { timeout: 60_000 }),
           page.locator('.sql-ico-run-all').first().click(),
@@ -206,9 +264,11 @@ for (const engine of ['MySQL', 'PostgreSQL', 'SQLServer', 'Oracle'] as Engine[])
         expect(items.length, '应拆为 3 条批次').toBe(3)
         expect(items.filter((i: any) => i.success).length, '3 条全部成功').toBe(3)
 
-        const cnt = await apiExecuteSql(request, { dataSourceId: dsId, databaseName: d.execDb,
-          sql: `SELECT COUNT(*) AS c FROM ${d.q(t)}` })
-        expect(Number(nextVal(cnt)), '批量插入后应 3 行').toBe(3)
+        if (d.supportsCrud !== false) {
+          const cnt = await apiExecuteSql(request, { dataSourceId: dsId, databaseName: d.execDb,
+            sql: `SELECT COUNT(*) AS c FROM ${d.q(t)}` })
+          expect(Number(nextVal(cnt)), '批量插入后应 3 行').toBe(3)
+        }
 
         // 执行历史面板：侧边栏入口
         const historyBtn = page.locator('.menu-btn').filter({ hasText: '执行历史' }).first()
@@ -231,14 +291,16 @@ for (const engine of ['MySQL', 'PostgreSQL', 'SQLServer', 'Oracle'] as Engine[])
 
     test('T3 服务端分页（12 行翻页页间不同）+ 打开数据网格', async ({ page, request }) => {
       test.skip(!dbCfg(), `${engine} 无可用配置`)
+      // ClickHouse 写操作被能力清单门禁拒绝（T1 已断言契约），无法播种 12 行做翻页；
+      // 其树导航由 02 号覆盖，分页机制由 33 号 MySQL 覆盖。诚实跳过，不伪造覆盖。
+      test.skip(d.supportsCrud === false, `${engine} 写入门禁，无法播种分页数据（T1 已验证能力契约）`)
       const connName = `E2E-Page-${engine}-${Date.now()}`
       const dsId = await apiCreateDataSource(request, { ...dbCfg()!, name: connName })
-      const t = (engine === 'Oracle' ? `PAGE_${Date.now().toString(36).toUpperCase()}` : `page_${engine.toLowerCase()}_${Date.now().toString(36)}`)
+      const t = makeTableName(d, engine, 'PAGE')
       try {
-        await apiExecuteSql(request, { dataSourceId: dsId, databaseName: d.execDb,
-          sql: `CREATE TABLE ${d.q(t)} (${d.colQ('id')} ${d.idType} PRIMARY KEY, ${d.colQ('name')} ${d.valType})` })
-        // 12 行（Oracle 无多行 VALUES，拆成 API 逐条）
-        if (engine === 'Oracle') {
+        await apiExecuteSql(request, { dataSourceId: dsId, databaseName: d.execDb, sql: makeCreateSql(d, t) })
+        // 12 行（Oracle/DM 无多行 VALUES，拆成 API 逐条）
+        if (d.singleRowInsert) {
           for (let i = 1; i <= 12; i++) {
             await apiExecuteSql(request, { dataSourceId: dsId, databaseName: d.execDb,
               sql: `INSERT INTO ${d.q(t)} (${d.colQ('ID')}, ${d.colQ('NAME')}) VALUES (${i}, 'row-${String(i).padStart(2, '0')}')` })
@@ -299,16 +361,10 @@ for (const engine of ['MySQL', 'PostgreSQL', 'SQLServer', 'Oracle'] as Engine[])
     test('T4 执行计划端点方言级验证', async ({ page, request }) => {
       test.skip(!dbCfg(), `${engine} 无可用配置`)
       const dsId = await apiCreateDataSource(request, { ...dbCfg()!, name: `E2E-Plan-${engine}-${Date.now()}` })
-      const t = (engine === 'Oracle' ? `PLAN_${Date.now().toString(36).toUpperCase()}` : `plan_${engine.toLowerCase()}_${Date.now().toString(36)}`)
+      const t = makeTableName(d, engine, 'PLAN')
       try {
-        await apiExecuteSql(request, { dataSourceId: dsId, databaseName: d.execDb,
-          sql: `CREATE TABLE ${d.q(t)} (${d.colQ('id')} ${d.idType} PRIMARY KEY, ${d.colQ('name')} ${d.valType})` })
-        const planSql = {
-          MySQL: `EXPLAIN SELECT * FROM ${d.q(t)}`,
-          PostgreSQL: `EXPLAIN SELECT * FROM ${d.q(t)}`,
-          SQLServer: `SELECT * FROM ${d.q(t)}`,
-          Oracle: `EXPLAIN PLAN FOR SELECT * FROM ${d.q(t)}`,
-        }[engine]
+        await apiExecuteSql(request, { dataSourceId: dsId, databaseName: d.execDb, sql: makeCreateSql(d, t) })
+        const planSql = d.planSql(d.q, t)
 
         // UI 可视化执行计划消费的端点：/api/sql/explain
         const res = await request.post(`/api/sql/explain`, { data: {

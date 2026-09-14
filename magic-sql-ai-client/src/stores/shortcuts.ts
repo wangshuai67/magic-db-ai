@@ -34,7 +34,8 @@ export const definitions: ShortcutDefinition[] = [
   // 设置页把 Ctrl+K 标成「命令面板」（与编辑器里的实际行为矛盾），
   // 且 findCollisions 会判定冲突，导致用户无法把 Ctrl+K 显式绑给 AI 生成 SQL。
   // 若将来真做命令面板，用 Ctrl+Shift+P，不要再占 Ctrl+K。
-  // Component-scoped: displayed in settings for reference only
+  { id: 'workbench.refreshTree', group: '工作台', label: '刷新对象树', defaultBinding: { altKey: true, key: 'F5' }, scope: 'component' },
+  // Component-scoped: handled by the owning component
   { id: 'ai.send', group: 'AI 助手', label: '发送消息', defaultBinding: { key: 'Enter' }, scope: 'component' },
   { id: 'ai.newline', group: 'AI 助手', label: '换行', defaultBinding: { shiftKey: true, key: 'Enter' }, scope: 'component' },
 ]

@@ -108,6 +108,15 @@ public class SqlExecutorServiceImpl implements SqlExecutorService {
 
     @Override
     public SqlResultVO execute(SqlExecuteDTO dto) {
+        return executeInternal(dto, false);
+    }
+
+    @Override
+    public SqlResultVO executeImport(SqlExecuteDTO dto) {
+        return executeInternal(dto, true);
+    }
+
+    private SqlResultVO executeInternal(SqlExecuteDTO dto, boolean importExecution) {
         long startTime = System.currentTimeMillis();
 
         DataSource dataSource = dataSourceMapper.selectById(dto.getDataSourceId());
@@ -119,7 +128,7 @@ public class SqlExecutorServiceImpl implements SqlExecutorService {
         String sqlType = detectSqlType(sql);
         String executionId = resolveExecutionId(dto);
         List<String> statements = splitStatements(dataSource.getDbType(), sql);
-        enforceExecutionCapabilities(dataSource.getDbType(), statements, dto);
+        enforceExecutionCapabilities(dataSource.getDbType(), statements, dto, importExecution);
 
         if (sqlSafetyConfig.isGuardEnabled()
                 && !areVerifiedReadResultCommands(dataSource.getDbType(), statements)) {
@@ -746,11 +755,19 @@ public class SqlExecutorServiceImpl implements SqlExecutorService {
         result.setStatus("error");
     }
 
-    /** 沿 cause 链找 {@link java.sql.SQLTimeoutException}，Spring 会把它包在 DataAccessException 里。 */
+    /**
+     * 沿 cause 链识别 JDBC 查询超时。
+     * PostgreSQL JDBC 的 Statement.setQueryTimeout 会抛普通 SQLException，SQLState=57014，
+     * 而不是 SQLTimeoutException；主动取消已在调用方通过 registration 标记优先判定。
+     */
     private static boolean isTimeout(Throwable error) {
         Throwable cause = error;
         while (cause != null) {
             if (cause instanceof java.sql.SQLTimeoutException) {
+                return true;
+            }
+            if (cause instanceof java.sql.SQLException sqlException
+                    && "57014".equals(sqlException.getSQLState())) {
                 return true;
             }
             if (cause.getCause() == cause) {
@@ -1163,9 +1180,17 @@ public class SqlExecutorServiceImpl implements SqlExecutorService {
     }
 
     private void enforceExecutionCapabilities(String dbType, List<String> statements, SqlExecuteDTO dto) {
+        enforceExecutionCapabilities(dbType, statements, dto, false);
+    }
+
+    private void enforceExecutionCapabilities(String dbType, List<String> statements, SqlExecuteDTO dto,
+                                              boolean importExecution) {
         DatabaseCapabilityDto capability = DatabaseCapabilityManifest.resolve(dbType);
         if (!capability.knownType()) {
             throw new BusinessException(422, "[能力清单] 未知数据库类型，拒绝执行 SQL: " + dbType);
+        }
+        if (importExecution) {
+            enforceCapability(dbType, "数据导入", capability.features().importData());
         }
         if (Boolean.TRUE.equals(dto.getTransactional())) {
             enforceCapability(dbType, "事务执行", capability.features().transactions());
@@ -1179,8 +1204,11 @@ public class SqlExecutorServiceImpl implements SqlExecutorService {
             switch (kind) {
                 case "QUERY" -> enforceQueryCapability(dbType);
                 case "DDL" -> enforceCapability(dbType, "DDL", capability.features().ddl());
-                case "INSERT", "UPDATE", "DELETE" -> enforceCapability(
-                        dbType, "表数据编辑", capability.features().tableDataEdit());
+                case "INSERT", "UPDATE", "DELETE" -> {
+                    if (!importExecution) {
+                        enforceCapability(dbType, "表数据编辑", capability.features().tableDataEdit());
+                    }
+                }
                 default -> enforceOtherStatementCapability(dbType, sql, capability);
             }
         }

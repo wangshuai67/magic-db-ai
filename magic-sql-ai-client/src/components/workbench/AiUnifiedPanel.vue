@@ -360,8 +360,16 @@ function clampDockPos(x: number, y: number) {
 
 // 无保存位置时返回空对象，沿用 CSS 默认的 right/bottom 定位
 const dockStyle = computed(() => {
-  if (!dockPos.value) return {}
-  return { left: `${dockPos.value.x}px`, top: `${dockPos.value.y}px`, right: 'auto', bottom: 'auto' }
+  if (dockPos.value) {
+    return { left: `${dockPos.value.x}px`, top: `${dockPos.value.y}px`, right: 'auto', bottom: 'auto' }
+  }
+  // 面板展开时默认位置（视口右下）正好压进面板内部：发送按钮被 dock 遮挡点不动
+  // （2026-09-10 e2e 实测 elementFromPoint 命中 ai-dock-button-sql）。展开时把 dock
+  // 移到面板左缘外侧；用户拖过位置（dockPos）则尊重用户选择。
+  if (!props.collapsed) {
+    return { right: `calc(${props.width}px + 24px)` }
+  }
+  return {}
 })
 
 function wake() {

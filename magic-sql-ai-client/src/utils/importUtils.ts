@@ -120,6 +120,14 @@ function qualifiedTableName(tableName: string, schemaName?: string, dbType?: str
   return schemaName ? `${q(schemaName, dbType)}.${q(tableName, dbType)}` : q(tableName, dbType)
 }
 
+function insertBatchSql(table: string, targetColumns: string[], valuesList: string[], dbType?: string): string {
+  const normalized = String(dbType || '').toUpperCase().replace(/[\s_-]/g, '')
+  if (['ORACLE', 'DM', 'DAMENG', 'OCEANBASEORACLE', 'ORACLEAUTONOMOUS'].includes(normalized)) {
+    return valuesList.map(values => `INSERT INTO ${table} (${targetColumns.join(', ')}) VALUES ${values};`).join('\n')
+  }
+  return `INSERT INTO ${table} (${targetColumns.join(', ')}) VALUES\n${valuesList.join(',\n')};`
+}
+
 export interface ImportMapping {
   sourceIndex: number
   targetColumn: string
@@ -438,7 +446,12 @@ export function generateImportSql(
     })
     if (!valuesList.length) continue
     const sourceStartRow = Math.max(0, skipRows) + batchStart + 2
-    const sql = `INSERT INTO ${qualifiedTableName(tableName, schemaName, dbType)} (${targetColumns.join(', ')}) VALUES\n${valuesList.join(',\n')};`
+    const sql = insertBatchSql(
+      qualifiedTableName(tableName, schemaName, dbType),
+      targetColumns,
+      valuesList,
+      dbType,
+    )
     batches.push({
       index: batches.length,
       sourceStartRow,

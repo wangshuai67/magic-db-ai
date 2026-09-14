@@ -117,6 +117,7 @@
       "magic-sql-ai-client/benchmarks/reports",
       "magic-sql-ai-client/data",
       "magic-sql-ai-client/e2e/.auth",
+      "magic-sql-ai-client/e2e/artifacts",
       "magic-sql-ai-client/e2e/coverage",
       "magic-sql-ai-client/e2e/official-screenshots",
       "magic-sql-ai-client/e2e/report",
@@ -200,6 +201,10 @@
       "tests/scan_reachable.py",
       "tests/smoke_installed_app.py",
       "tests/cleanup_leaked_e2e_objects.py",
+      "magic-sql-ai-client/e2e/tests/38-driver-center-hive-real.spec.ts",
+      "magic-sql-ai-client/e2e/tests/52-vector-qdrant-real-ui.spec.ts",
+      "magic-sql-ai-client/e2e/tests/55-mq-middleware-ui.spec.ts",
+      "magic-sql-ai-client/e2e/tests/56-kafka-ui-real.spec.ts",
       "tests/data/README.md",
       "tests/data/ai_config.json",
       "tests/data/connections.json",
@@ -400,7 +405,7 @@
     "reviewedExampleWindowsPaths": [
       {
         "path": "scripts/public-snapshot-manifest.json",
-        "pathPrefixes": ["E:\\magic-db", "E:\\Apps", "D:\\folder", "D:/folder", "D:\\legacy-folder", "C:\\Program Files\\Google\\Chrome"],
+        "pathPrefixes": ["E:\\magic-db", "E:\\Apps", "D:\\folder", "D:/folder", "D:\\legacy-folder", "C:\\Program Files\\Google\\Chrome", "C:/tmp"],
         "reason": "This policy file must quote the very literals it waives; same self-exemption as internalTermExemptPaths"
       },
       {
@@ -417,6 +422,11 @@
         "path": "magic-sql-ai-client/playwright.local-chrome.config.ts",
         "pathPrefixes": ["C:\\Program Files\\Google\\Chrome"],
         "reason": "Standard OS install location for Chrome, named in a comment to explain why channel:'chrome' is used instead of a bundled browser; no developer or machine path"
+      },
+      {
+        "path": "magic-sql-ai-client/src/__tests__/connections-database-selector.spec.ts",
+        "pathPrefixes": ["C:/tmp"],
+        "reason": "Synthetic H2 file-mode fixture path used only to assert JDBC URL and payload construction; no machine path"
       }
     ],
     "reviewedTestFindingExemptions": [

@@ -1,18 +1,20 @@
 """配置档案（同步/传输 Profile CRUD）"""
-from tests.config import MYSQL_DS_ID, MYSQL_DB
-from tests.utils import api_get, api_post, api_delete, ok, fail, run_module, get_module_name
+import uuid
+
+from tests.config import MYSQL_DB
+from tests.utils import api_get, api_post, api_delete, ok, fail, skip, run_module, get_module_name
 
 _sync_id = None
 _transfer_id = None
 
 
-def _create_and_verify(path, name, mod, label):
+def _create_and_verify(path, name, mod, label, datasource_id):
     """创建 Profile 并回读验证落库;返回 id(失败返回 None)"""
     data = api_post(path, {
         "name": name,
-        "sourceDatasourceId": MYSQL_DS_ID,
+        "sourceDatasourceId": datasource_id,
         "sourceDatabaseName": MYSQL_DB,
-        "targetDatasourceId": MYSQL_DS_ID,
+        "targetDatasourceId": datasource_id,
         "targetDatabaseName": MYSQL_DB,
     })
     result = data["data"]
@@ -41,7 +43,24 @@ def _delete_and_verify(path, rid, mod, label):
 
 def test_all():
     global _sync_id, _transfer_id
+    _sync_id = _transfer_id = None
     mod = get_module_name()
+    fixture_id = None
+    suffix = uuid.uuid4().hex[:10]
+    try:
+        created = api_post("/api/datasource", {
+            "name": f"profile_h2_{suffix}",
+            "dbType": "H2",
+            "host": "localhost",
+            "port": 0,
+            "username": "sa",
+            "password": "",
+            "databaseName": f"profile_h2_{suffix}",
+            "url": f"jdbc:h2:mem:profile_h2_{suffix};DB_CLOSE_DELAY=-1",
+        })
+        fixture_id = created["data"]["id"]
+    except Exception as e:
+        fail("创建 Profile 数据源前置", e, mod)
 
     # === 同步 Profile ===
 
@@ -54,10 +73,15 @@ def test_all():
         fail("同步 Profile 列表", e, mod)
 
     # 2. 创建 + 回读
-    try:
-        _sync_id = _create_and_verify("/api/profile/sync", "auto_test_sync_profile", mod, "创建同步 Profile")
-    except Exception as e:
-        fail("创建同步 Profile", e, mod)
+    if fixture_id:
+        try:
+            _sync_id = _create_and_verify(
+                "/api/profile/sync", "auto_test_sync_profile", mod, "创建同步 Profile", fixture_id
+            )
+        except Exception as e:
+            fail("创建同步 Profile", e, mod)
+    else:
+        skip("创建同步 Profile", "前置 H2 数据源创建失败")
 
     # 3. 删除 + 回读
     if _sync_id:
@@ -77,10 +101,15 @@ def test_all():
         fail("传输 Profile 列表", e, mod)
 
     # 5. 创建 + 回读
-    try:
-        _transfer_id = _create_and_verify("/api/profile/transfer", "auto_test_transfer_profile", mod, "创建传输 Profile")
-    except Exception as e:
-        fail("创建传输 Profile", e, mod)
+    if fixture_id:
+        try:
+            _transfer_id = _create_and_verify(
+                "/api/profile/transfer", "auto_test_transfer_profile", mod, "创建传输 Profile", fixture_id
+            )
+        except Exception as e:
+            fail("创建传输 Profile", e, mod)
+    else:
+        skip("创建传输 Profile", "前置 H2 数据源创建失败")
 
     # 6. 删除 + 回读
     if _transfer_id:
@@ -88,6 +117,12 @@ def test_all():
             _delete_and_verify("/api/profile/transfer", _transfer_id, mod, "删除传输 Profile")
         except Exception as e:
             fail("删除传输 Profile", e, mod)
+
+    if fixture_id:
+        try:
+            api_delete(f"/api/datasource/{fixture_id}")
+        except Exception as e:
+            fail("清理 Profile 数据源前置", e, mod)
 
 
 if __name__ == "__main__":

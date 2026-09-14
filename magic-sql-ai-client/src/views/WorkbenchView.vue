@@ -46,7 +46,21 @@
           class="tree-search wb-input"
           :prefix-icon="Search"
         />
-        <el-scrollbar class="tree-scroll">
+        <div v-if="treeSearch.trim()" class="metadata-search-results" role="status">
+          <el-skeleton v-if="metadataSearchLoading" :rows="3" animated />
+          <el-alert v-else-if="metadataSearchError" type="error" :closable="false" :title="metadataSearchError">
+            <el-button size="small" @click="refreshMetadataSearch">重试</el-button>
+          </el-alert>
+          <template v-else>
+            <p v-if="!metadataSearchScope">请选择数据库和 Schema 后搜索</p>
+            <p v-if="metadataSearchResults.length >= 100">显示前 100 项，请缩小搜索范围</p>
+            <button type="button" v-for="item in metadataSearchResults" :key="`${item.kind}:${item.name}`" class="metadata-search-result" @click="openMetadataSearchResult(item)">
+              <span>{{ item.name }}</span><small>{{ metadataKindLabel(item.kind) }} · {{ item.database }}<template v-if="item.schema"> / {{ item.schema }}</template></small>
+            </button>
+            <el-empty v-if="metadataSearchScope && !metadataSearchResults.length" :description="'当前库/Schema 无匹配对象'" :image-size="48" />
+          </template>
+        </div>
+        <el-scrollbar class="tree-scroll" v-show="!treeSearch.trim()">
           <el-tree
             ref="treeRef"
             class="resource-tree"
@@ -61,6 +75,7 @@
             :filter-node-method="filterTreeNode"
             @node-click="onTreeNodeClick"
             @node-expand="onTreeNodeExpand"
+            @keydown="onTreeKeydown"
           >
             <template #default="{ data }">
               <span
@@ -83,7 +98,11 @@
                 <el-icon v-else class="tree-ico" :class="treeIconClass(data)">
                   <component :is="treeIcon(data)" />
                 </el-icon>
-                <span class="tree-label">{{ data.name }}</span>
+                <span class="tree-label" :title="treeNodeTooltip(data)">{{ data.name }}</span>
+                <template v-if="data.nodeKind === 'folder' && data.folderKind === 'tables' && tableFolderError(data)">
+                  <span class="tree-error" role="alert">加载失败</span>
+                  <button class="tree-retry" type="button" :disabled="tableFolderLoading(data)" @click.stop="retryTableFolder(data)">{{ tableFolderLoading(data) ? '加载中…' : '重试' }}</button>
+                </template>
                 <span v-if="isSqlContextNode(data)" class="tree-sql-badge">SQL</span>
                 <span v-if="formatDimensionBadge(data.vectorDimension)" class="tree-sql-badge">{{ formatDimensionBadge(data.vectorDimension) }}</span>
               </span>
@@ -1116,7 +1135,7 @@ import {
 } from '../utils/workbench/editableSelect'
 import { useResultTotalCount } from '../composables/useResultTotalCount'
 import { useGlobalShortcut } from '../composables/useGlobalShortcut'
-import { getTableDetail, getTables, exportDatabaseDdl, getSchemaHint, createDatabase, renameObject, evictMetadataCache, getSchemaContextForSql, getPackageMembers, getTriggerTable, getDatabaseVersion } from '../api/metadata'
+import { getViews, getTriggers, getDbObjects, getTableDetail, getTables, exportDatabaseDdl, getSchemaHint, createDatabase, renameObject, evictMetadataCache, getSchemaContextForSql, getPackageMembers, getTriggerTable, getDatabaseVersion } from '../api/metadata'
 import { getMySqlPartitions } from '../api/mysqlPartitions'
 import {
   mongoExecute, redisExecute,
@@ -1143,7 +1162,7 @@ import type { CellChange, RowData } from '../utils/dmlGenerator'
 import { generateDropTableSql } from '../utils/ddlGenerator'
 import { qualifiedNameParts, needsSchemaSelector, getSchemaStrategy } from '../utils/dbSchemaStrategy'
 import { scopeNodeToExecutionContext } from '../utils/aiContextScope'
-import { generateSql, generateSqlStream, explainSqlStream, fixSql, optimizeSql, designTable, executeWithSnapshot } from '../api/ai'
+import { generateSql, generateSqlStream, explainSqlStream, fixSql, optimizeSql, designTable, executeWithSnapshot, rewriteSql, riskCheckSql } from '../api/ai'
 import type { AiFixResult, OptimizeSqlResult, DesignTableResult } from '../api/ai'
 import { listSavedQueries, createSavedQuery, updateSavedQuery, deleteSavedQuery } from '../api/saved-queries'
 import {
@@ -1188,6 +1207,8 @@ import {
   treeIconClass,
 } from '../composables/useWorkbenchTree'
 import { useWorkbenchExecution } from '../composables/useWorkbenchExecution'
+import { useTableFolderRetry } from '../composables/useTableFolderRetry'
+import { useMetadataSearch, type MetadataSearchSource } from '../composables/useMetadataSearch'
 import { useWorkbenchContextMenu } from '../composables/useWorkbenchContextMenu'
 import type { CtxCellPayload } from '../composables/useWorkbenchContextMenu'
 import { useResultExport } from '../utils/resultExport'
@@ -1542,6 +1563,7 @@ const databaseCapabilities = useDatabaseCapabilitiesStore()
 const shortcutStore = useShortcutStore()
 const sqlEditorHost = ref<HTMLElement>()
 let sqlEditor: monaco.editor.IStandaloneCodeEditor | null = null
+const editorSqlForAi = ref('')
 let sqlCompletionDisposable: monaco.IDisposable | null = null
 let aiInlineCompletionDisposable: monaco.IDisposable | null = null
 // Below this table count, eagerly load full columns so AI schema context stays
@@ -1980,14 +2002,23 @@ function initSqlEditor() {
     }
   }
 
+  const syncEditorSqlForAi = () => {
+    editorSqlForAi.value = sqlEditor?.getValue() || tabStore.activeTab?.sql || ''
+  }
+
   sqlEditor.onDidChangeModelContent(() => {
     const tab = tabStore.activeTab
     if (tab) tabStore.updateTabSql(tab.id, sqlEditor!.getValue())
+    syncEditorSqlForAi()
     refreshSqlEditorSlashHint()
     scheduleSqlSyntaxCheck()
   })
-  // 切换 Tab 会 setModel 换 model（不触发 content 事件），这里统一重新校验
-  sqlEditor.onDidChangeModel(() => { void runSqlSyntaxCheck() })
+  // 切换 Tab 会 setModel 换 model（不触发 content 事件），这里统一同步 AI 上下文并重新校验
+  sqlEditor.onDidChangeModel(() => {
+    syncEditorSqlForAi()
+    void runSqlSyntaxCheck()
+  })
+  syncEditorSqlForAi()
   refreshSqlEditorSlashHint()
   void runSqlSyntaxCheck()
 
@@ -2543,6 +2574,54 @@ const selectedWorkbenchSchema = computed({
 })
 
 const treeSearch = ref('')
+const metadataSearchScope = computed(() => selectedConn.value && selectedWorkbenchDb.value
+  ? { connId: selectedConn.value, database: selectedWorkbenchDb.value, schema: selectedWorkbenchSchema.value || undefined }
+  : null)
+const metadataSearch = useMetadataSearch(treeSearch, metadataSearchScope, async scope => {
+  const dbType = connections.value.find(c => c.id === scope.connId)?.dbType
+  const supports = (kind: DbObjectFolderKind) => isDbObjectFolderSupported(dbType, kind)
+  const [tables, views, functions, procedures, packages, triggers] = await Promise.all([
+    supports('tables') ? getTables(scope.connId, scope.database, scope.schema) : [],
+    supports('views') ? getViews(scope.connId, scope.database, scope.schema) : [],
+    supports('functions') ? getDbObjects(scope.connId, scope.database, scope.schema, 'function') : [],
+    supports('procedures') ? getDbObjects(scope.connId, scope.database, scope.schema, 'procedure') : [],
+    supports('packages') ? getDbObjects(scope.connId, scope.database, scope.schema, 'package') : [],
+    supports('triggers') ? getTriggers(scope.connId, scope.database, scope.schema) : [],
+  ])
+  return { tables, views, functions, procedures, packages, triggers } satisfies MetadataSearchSource
+})
+const metadataSearchResults = metadataSearch.results
+const metadataSearchLoading = metadataSearch.loading
+const metadataSearchError = metadataSearch.error
+const refreshMetadataSearch = metadataSearch.refresh
+function metadataKindLabel(kind: string) { return ({ table: '表', view: '视图', function: '函数', procedure: '存储过程', package: '程序包', trigger: '触发器' } as Record<string, string>)[kind] || kind }
+function tableFolderError(node: NavNode) {
+  const key = node.schemaName ? `${node.dbName}/${node.schemaName}` : node.dbName || ''
+  return Boolean(key && dsStore.getConnectionState(node.connId).tablesErrors?.[key])
+}
+function tableFolderLoading(node: NavNode) {
+  const key = node.schemaName ? `${node.dbName}/${node.schemaName}` : node.dbName || ''
+  return Boolean(key && dsStore.getConnectionState(node.connId).tablesLoading?.[key])
+}
+const tableRetry = useTableFolderRetry<NavNode, string[]>(
+  node => dsStore.loadTablesForDatabase(node.connId, node.dbName || '', node.schemaName),
+  node => treeRef.value?.getNode(node.id)?.data === node && !tableFolderError(node),
+  (node, tables) => {
+    const folder = buildDbChildren(node.connId, node.dbName || '', tables, node.schemaName, node.dbType).find(item => item.folderKind === 'tables')
+    if (folder) {
+      Object.assign(node, folder, { id: node.id })
+      treeRef.value?.updateKeyChildren(node.id, folder.children || [])
+    }
+  }
+)
+async function retryTableFolder(node: NavNode) {
+  if (tableFolderLoading(node)) return
+  await tableRetry.retry(node)
+}
+function openMetadataSearchResult(item: any) {
+  const node: NavNode = { id: `search-${item.kind}-${item.name}`, name: item.name, nodeKind: item.kind === 'table' ? 'table' : 'dbObject', objectKind: item.kind as any, tableKey: item.kind === 'table' ? item.name : undefined, dbType: connections.value.find(c => c.id === item.connId)?.dbType, connId: item.connId, dbName: item.database, schemaName: item.schema, isLeaf: true }
+  void onTreeNodeClick(node)
+}
 const treeRef = ref<InstanceType<typeof ElTree>>()
 const outputPanelRef = ref<{
   clearEditState?: () => void
@@ -2564,39 +2643,55 @@ watch(
 )
 
 // Ensure active connection's data is loaded in the store
+let metadataWatchToken = 0
 watch(
   [selectedConn, selectedWorkbenchDb, selectedWorkbenchSchema, () => activeConnObj.value?.dbType],
   async () => {
+    const token = ++metadataWatchToken
     const connId = selectedConn.value
     const dbType = activeConnObj.value?.dbType
     if (!connId || !dbType) return
     await dsStore.loadDatabasesForConnection(connId)
+    if (token !== metadataWatchToken || selectedConn.value !== connId) return
     if (isNoSqlDbType(dbType) || isKafkaDbType(dbType) || isVectorDbType(dbType)) return
     const db = selectedWorkbenchDb.value
+    const schema = selectedWorkbenchSchema.value || undefined
     if (!db) return
     // 需要 schema 的方言先取 schema 列表（供工具栏第三级下拉），并按 schema 取表，
     // 否则表列表会落在 dbName 这个错误的缓存键上，且拿到的是默认 schema 的表
     if (needsSchemaSelector(dbType)) {
       const strategy = await dsStore.loadStrategyForConnection(connId)
+      if (token !== metadataWatchToken || selectedConn.value !== connId || selectedWorkbenchDb.value !== db) return
       if (strategy === 'CATALOG_THEN_SCHEMA') await dsStore.loadSchemasForDatabase(connId, db)
     }
-    await dsStore.loadTablesForDatabase(connId, db, selectedWorkbenchSchema.value || undefined)
+    if (
+      token !== metadataWatchToken ||
+      selectedConn.value !== connId ||
+      selectedWorkbenchDb.value !== db ||
+      (selectedWorkbenchSchema.value || undefined) !== schema
+    ) return
+    await dsStore.loadTablesForDatabase(connId, db, schema)
   },
   { immediate: true }
 )
 
 // Refresh schema hint for Monaco SQL completion
+let schemaHintWatchToken = 0
 watch(
   [selectedConn, selectedWorkbenchDb, () => wb.activeSchema, () => activeConnObj.value?.dbType],
   async () => {
+    const token = ++schemaHintWatchToken
+    const isCurrent = () => token === schemaHintWatchToken
     const connId = selectedConn.value
     if (!connId) {
+      if (!isCurrent()) return
       schemaHintData.value = null
       registerSqlCompletion({ databases: [], tables: [] })
       return
     }
     const dbType = activeConnObj.value?.dbType
     if (!dbType || isNoSqlDbType(dbType) || isKafkaDbType(dbType) || isVectorDbType(dbType)) {
+      if (!isCurrent()) return
       schemaHintData.value = null
       registerSqlCompletion({ databases: backendDbOptions.value, tables: [] })
       return
@@ -2609,6 +2704,7 @@ watch(
     // 不带库名去问 schema-hint 等于让后端在整个实例范围内找表：Oracle 上实测要上百秒、
     // 占满连接池，而且拿到的表名跨 schema 混杂，对补全毫无用处。等库名到位再请求。
     if (!db) {
+      if (!isCurrent()) return
       schemaHintData.value = null
       registerSqlCompletion({ databases: backendDbOptions.value, tables: [] })
       return
@@ -2618,6 +2714,7 @@ watch(
       // are lazy-loaded per table on demand via the resolver when a table enters
       // SQL scope or `alias.` is typed.
       const hint = await getSchemaHint(connId, db, schema, false)
+      if (!isCurrent() || selectedConn.value !== connId || (selectedWorkbenchDb.value || undefined) !== db || (wb.activeSchema || undefined) !== schema) return
       schemaHintData.value = hint
       const tables: SqlHintSchema['tables'] = (hint.tables || []).map(name => ({
         name,
@@ -2642,16 +2739,13 @@ watch(
         try {
           const full = await getSchemaHint(connId, db, schema, true)
           // Guard against a context switch during the await.
-          if (
-            selectedConn.value === connId &&
-            (selectedWorkbenchDb.value || undefined) === db &&
-            (wb.activeSchema || undefined) === schema
-          ) {
+          if (isCurrent() && selectedConn.value === connId && (selectedWorkbenchDb.value || undefined) === db && (wb.activeSchema || undefined) === schema) {
             schemaHintData.value = full
           }
         } catch { /* non-critical: completion still works via lazy resolver */ }
       }
     } catch {
+      if (!isCurrent() || selectedConn.value !== connId || (selectedWorkbenchDb.value || undefined) !== db || (wb.activeSchema || undefined) !== schema) return
       schemaHintData.value = null
       registerSqlCompletion({ databases: backendDbOptions.value, tables: [] })
     }
@@ -4407,9 +4501,7 @@ const {
 
 const contextPanelCollapsed = ref(true)
 
-const currentSqlForAi = computed(() => {
-  return sqlEditor?.getValue() || ''
-})
+const currentSqlForAi = computed(() => editorSqlForAi.value)
 
 const resultSummaryForAi = computed(() => {
   if (!resultGridColumns.value || resultGridColumns.value.length === 0) {
@@ -5049,6 +5141,49 @@ function currentSqlForAiAction(): string {
   return sqlEditor.getValue()
 }
 
+async function handleRewriteSqlQuick(sql: string) {
+  if (!sql.trim()) return
+  try {
+    const result = await rewriteSql({
+      sql: sql.trim(),
+      rewriteType: 'FORMAT',
+      dbType: activeConnObj.value?.dbType || undefined,
+      modelProvider: ui.aiDefaultProvider || undefined,
+      schemaContext: await buildSqlAiSchemaContext(sql)
+    })
+    const rewritten = result.rewrittenSql?.trim() || extractSqlFromAiText(result.rawResponse)
+    aiQuickResponseContent.value = rewritten || result.explanation || result.rawResponse || 'AI 未返回改写结果'
+  } catch (error: any) {
+    aiQuickResponseContent.value = `请求失败：${error?.message || 'AI 改写请求失败'}`
+  } finally {
+    aiQuickResponseLoading.value = false
+  }
+}
+
+async function handleRiskCheckSqlQuick(sql: string) {
+  if (!sql.trim()) return
+  try {
+    const result = await riskCheckSql({
+      sql: sql.trim(),
+      dbType: activeConnObj.value?.dbType || undefined,
+      modelProvider: ui.aiDefaultProvider || undefined,
+      schemaContext: await buildSqlAiSchemaContext(sql)
+    })
+    const sections = [
+      result.riskLevel ? `风险等级：${result.riskLevel}` : '',
+      result.reasons?.length ? `风险原因：\n${result.reasons.join('\n')}` : '',
+      result.preview ? `预览：\n${result.preview}` : '',
+      result.recommendations?.length ? `建议：\n${result.recommendations.join('\n')}` : '',
+      result.rawResponse || ''
+    ].filter(Boolean)
+    aiQuickResponseContent.value = sections.join('\n\n') || 'AI 未返回风险分析结果'
+  } catch (error: any) {
+    aiQuickResponseContent.value = `请求失败：${error?.message || 'AI 风险检查请求失败'}`
+  } finally {
+    aiQuickResponseLoading.value = false
+  }
+}
+
 async function openAiActionWithQuickResponse(
   actionType: 'explain' | 'optimize' | 'rewrite' | 'risk',
   command: string
@@ -5181,18 +5316,44 @@ async function onAiMoreCommand(command: string) {
       }
       break
     case 'rewrite':
-      await openAiActionWithQuickResponse('rewrite', kind === 'redis'
-        ? '/rewrite 请改写这段 Redis 命令，使其更规范'
-        : kind === 'mongo'
-          ? '/rewrite 请改写这段 MongoDB 脚本，使其更规范'
-          : '/rewrite 请改写这段 SQL，使其更规范')
+      if (kind === 'sql') {
+        const sql = currentSqlForAiAction().trim()
+        if (!sql) {
+          ElMessage.warning(editorToolbarText.value.emptyWarning)
+          return
+        }
+        if (blockAiSessionMutationWhileGenerating()) return
+        aiQuickActionType.value = 'rewrite'
+        aiQuickResponseContent.value = ''
+        aiQuickResponseLoading.value = true
+        aiQuickResponseVisible.value = true
+        aiQuickPendingSql.value = sql
+        void handleRewriteSqlQuick(sql)
+      } else {
+        await openAiActionWithQuickResponse('rewrite', kind === 'redis'
+          ? '/rewrite 请改写这段 Redis 命令，使其更规范'
+          : '/rewrite 请改写这段 MongoDB 脚本，使其更规范')
+      }
       break
     case 'risk':
-      await openAiActionWithQuickResponse('risk', kind === 'redis'
-        ? '/risk 请详细分析这段 Redis 命令的风险等级（LOW/MEDIUM/HIGH/CRITICAL），包括风险原因和优化建议'
-        : kind === 'mongo'
-          ? '/risk 请详细分析这段 MongoDB 脚本的风险等级（LOW/MEDIUM/HIGH/CRITICAL），包括风险原因和优化建议'
-          : '/risk 请详细分析这段 SQL 的风险等级（LOW/MEDIUM/HIGH/CRITICAL），包括风险原因和优化建议')
+      if (kind === 'sql') {
+        const sql = currentSqlForAiAction().trim()
+        if (!sql) {
+          ElMessage.warning(editorToolbarText.value.emptyWarning)
+          return
+        }
+        if (blockAiSessionMutationWhileGenerating()) return
+        aiQuickActionType.value = 'risk'
+        aiQuickResponseContent.value = ''
+        aiQuickResponseLoading.value = true
+        aiQuickResponseVisible.value = true
+        aiQuickPendingSql.value = sql
+        void handleRiskCheckSqlQuick(sql)
+      } else {
+        await openAiActionWithQuickResponse('risk', kind === 'redis'
+          ? '/risk 请详细分析这段 Redis 命令的风险等级（LOW/MEDIUM/HIGH/CRITICAL），包括风险原因和优化建议'
+          : '/risk 请详细分析这段 MongoDB 脚本的风险等级（LOW/MEDIUM/HIGH/CRITICAL），包括风险原因和优化建议')
+      }
       break
     case 'toggle-selection-toolbar':
       aiSelectionToolbarEnabled.value = !aiSelectionToolbarEnabled.value
@@ -5450,13 +5611,14 @@ function sqlLineCount(sql: string): number {
 }
 
 function currentEditorSnippet(): string {
-  if (!sqlEditor) return ''
+  const editorSql = editorSqlForAi.value
+  if (!sqlEditor) return editorSql.trim()
   const sel = sqlEditor.getSelection()
   const valInSel = sel ? sqlEditor.getModel()?.getValueInRange(sel) ?? '' : ''
   if (valInSel.trim()) return valInSel.trim()
   const stmt = extractStatementAtCursor()
   if (stmt) return stmt
-  return sqlEditor.getValue().trim()
+  return editorSql.trim()
 }
 
 function stopAiGeneration() {
@@ -6847,8 +7009,8 @@ async function loadTreeNode(node: any, resolve: (data: NavNode[]) => void) {
   }
 }
 
-watch(treeSearch, val => {
-  treeRef.value?.filter(val)
+watch(treeSearch, () => {
+  if (!treeSearch.value.trim()) treeRef.value?.filter('')
 })
 
 watch(selectedConn, () => {
@@ -7143,6 +7305,22 @@ function openVectorTab(connectionId: number, collection: string, dbType?: string
   })
 }
 
+function onTreeKeydown(event: KeyboardEvent) {
+  const binding = shortcutStore.getBinding('workbench.refreshTree')
+  if (!binding.key || event.isComposing || event.repeat || event.defaultPrevented) return
+  if (event.key.toLowerCase() !== binding.key.toLowerCase()
+    || Boolean(event.ctrlKey || event.metaKey) !== Boolean(binding.ctrlKey)
+    || event.shiftKey !== Boolean(binding.shiftKey)
+    || event.altKey !== Boolean(binding.altKey)) return
+  const target = event.target as HTMLElement | null
+  if (target?.closest('input, textarea, [contenteditable="true"]')) return
+  const data = treeRef.value?.getCurrentNode() as NavNode | undefined
+  if (!data || data.nodeKind === 'loadMore') return
+  event.preventDefault()
+  event.stopPropagation()
+  void refreshTree(data)
+}
+
 async function onTreeRowClick(event: MouseEvent, data: NavNode) {
   if (data.nodeKind !== 'loadMore' && !isTreeLeaf(data)) {
     const content = (event.currentTarget as HTMLElement | null)?.closest('.el-tree-node__content')
@@ -7155,32 +7333,22 @@ async function onTreeRowClick(event: MouseEvent, data: NavNode) {
 /**
  * Mongo 生成脚本（单击集合 / 生成 find() / countDocuments()）的落点。
  *
- * 只有当前 tab 是绑定该集合「同连接 + 同库」的 query/script tab 才原地写入；
- * 否则新建/复用一个绑定该 Mongo 连接与库的查询 tab。否则 mongo 语法会被当成
- * SQL 发到当前 tab 的连接上——Oracle JDBC 会抛 ORA-17034「不支持的 SQL92 标记」，
- * AI 自动修复也会按错误方言（Oracle）给建议。
+ * 原地替换仅用于同连接、同库的空白 query/script；非空草稿和后台页签保留。
+ * 生成脚本的插入操作可在匹配的活动页签追加，其他情况新建绑定目标上下文的页签。
  */
 function openMongoScriptTab(data: NavNode, script: string) {
   const dbName = String(data.dbName || '')
-  let tab = tabStore.tabs.find(t =>
-    (t.mode === 'query' || t.mode === 'script')
-    && Number(t.connectionId || 0) === Number(data.connId || 0)
-    && String(t.database || '') === dbName
-  )
-  if (!tab) {
-    tab = tabStore.createTab({
-      mode: 'query',
-      connectionId: data.connId,
-      database: dbName,
-      sql: script,
-      title: dbName || 'Mongo 查询'
-    })
-  }
+  const tab = tabStore.createTab({
+    mode: 'query',
+    connectionId: data.connId,
+    database: dbName,
+    sql: script,
+    title: data.tableKey || dbName || 'Mongo 查询'
+  })
   tabStore.switchTab(tab.id)
   const model = getOrCreateModel(tab.modelUri, script)
   if (sqlEditor) {
     sqlEditor.setModel(model)
-    // 复用既有 tab 时 model 里还是旧内容，显式覆盖成本次脚本
     sqlEditor.setValue(script)
   }
   tabStore.updateTabSql(tab.id, script)
@@ -7194,9 +7362,11 @@ function writeMongoScriptToWorkbench(data: NavNode, script: string, insert: bool
     && String(tab.database || '') === String(data.dbName || '')) {
     if (insert) {
       insertToEditor(`${script}\n`, false)
-    } else {
+    } else if (!tab.sql.trim() && !(sqlEditor?.getValue() || '').trim()) {
       sqlEditor?.setValue(script)
       tabStore.updateTabSql(tab.id, script)
+    } else {
+      openMongoScriptTab(data, script)
     }
     return
   }
@@ -7291,20 +7461,21 @@ async function onTreeNodeClick(data: NavNode) {
   // Data/meta/ddl tabs are locked to their original connection — never corrupt them.
   if (data.nodeKind === 'folder' && (data.folderKind === 'tables' || data.name.startsWith('表'))) {
     if (tabStore.activeTab) tabStore.updateTabResultUi(tabStore.activeTab.id, { showDataTab: false, showTableListTab: true })
-    const tables = dsStore.getConnectionState(connId).tablesMap[dbName] ?? []
+    const tablesKey = data.schemaName ? `${dbName}/${data.schemaName}` : dbName
+    if (tableFolderError(data)) {
+      setResultState({ breadcrumb: `对象浏览 · ${data.schemaName || dbName} · 表`, subtitle: '加载失败，请在对象树点击重试', kind: 'code', columns: [], rows: [], code: dsStore.getConnectionState(connId).tablesErrors?.[tablesKey] || '元数据加载失败' })
+      return
+    }
+    const tables = dsStore.getConnectionState(connId).tablesMap[tablesKey] ?? []
     setResultState({
       breadcrumb: `对象浏览 · ${data.schemaName ? `${data.schemaName} · ` : ''}表`,
       subtitle: tables.length > 0 ? `共 ${tables.length.toLocaleString('zh-CN')} 张表` : '暂无表',
       kind: 'grid',
       viewType: 'data',
       columns: [
-        { prop: 'tableName', label: '表名', minWidth: 200 },
-        { prop: 'rows', label: '行数', width: 90 },
-        { prop: 'engine', label: '引擎', width: 110 },
-        { prop: 'dataLength', label: '数据长度', width: 110 },
-        { prop: 'createdAt', label: '创建时间', width: 160 }
+        { prop: 'tableName', label: '表名', minWidth: 240 }
       ],
-      rows: tables.map(t => ({ tableName: t, rows: '-', engine: '-', dataLength: '-', createdAt: '-' })) as any
+      rows: tables.map(tableName => ({ tableName })) as any
     })
     activeResultTab.value = 'tables'
     layoutSqlEditor()
@@ -7403,7 +7574,11 @@ async function onTreeNodeClick(data: NavNode) {
   if (data.nodeKind === 'meta' && data.metaKey && data.parentTableKey && data.parentDbName) {
     const metaTitle = `${data.parentTableKey} · ${data.metaKey}`
     const existingMetaTab = tabStore.tabs.find(t =>
-      t.mode === 'meta' && t.title === metaTitle && t.connectionId === (connId || selectedConn.value)
+      t.mode === 'meta' && t.connectionId === (connId || selectedConn.value)
+      && t.database === data.parentDbName
+      && (t.metaInfo?.schemaName ?? t.schemaName ?? '') === (data.schemaName ?? '')
+      && t.metaInfo?.tableKey === data.parentTableKey
+      && t.metaInfo?.metaKey === data.metaKey
     )
     if (existingMetaTab) {
       tabStore.switchTab(existingMetaTab.id)
@@ -7414,6 +7589,7 @@ async function onTreeNodeClick(data: NavNode) {
       mode: 'meta',
       connectionId: connId || selectedConn.value,
       database: data.parentDbName,
+      schemaName: data.schemaName,
       title: metaTitle,
       metaInfo: {
         tableKey: data.parentTableKey,
@@ -7923,7 +8099,7 @@ function vectorTreeMenu(data: NavNode): CtxMenuItem[] {
   if (data.nodeKind === 'conn') {
     return [
       { label: '设为活动连接', action: 'set-active', icon: Connection },
-      { label: translateOr('vector.tree.refreshCollections', '刷新 Collections'), action: 'refresh-tree', shortcut: shortcutStore.bindingLabel(shortcutStore.getBinding('sql.runAllF5')), icon: Refresh },
+      { label: translateOr('vector.tree.refreshCollections', '刷新 Collections'), action: 'refresh-tree', shortcut: shortcutStore.bindingLabel(shortcutStore.getBinding('workbench.refreshTree')), icon: Refresh },
       { label: '复制主机', action: 'copy-host', icon: CopyDocument },
       { divider: true, label: '' },
       { label: '编辑连接…', action: 'open-connection-management', icon: EditPen },
@@ -7947,7 +8123,7 @@ function kafkaTreeMenu(data: NavNode): CtxMenuItem[] {
     return [
       { label: '设置为活动连接', action: 'set-active', icon: Connection },
       { label: '打开 Cluster', action: 'kafka-open-cluster', icon: Grid },
-      { label: '刷新 Kafka', action: 'refresh-tree', shortcut: shortcutStore.bindingLabel(shortcutStore.getBinding('sql.runAllF5')), icon: Refresh },
+      { label: '刷新 Kafka', action: 'refresh-tree', shortcut: shortcutStore.bindingLabel(shortcutStore.getBinding('workbench.refreshTree')), icon: Refresh },
       { label: '复制 Bootstrap', action: 'kafka-copy-bootstrap', icon: CopyDocument },
       { divider: true, label: '' },
       { label: '编辑连接…', action: 'open-connection-management', icon: EditPen },
@@ -8050,7 +8226,7 @@ const ctxMenuItems = computed<CtxMenuItem[]>(() => {
           { label: '客户端列表', action: 'redis-client-list', icon: View },
           { label: '慢日志', action: 'redis-slowlog', icon: Clock },
           { divider: true, label: '' },
-          { label: '刷新数据库', action: 'refresh-tree', shortcut: shortcutStore.bindingLabel(shortcutStore.getBinding('sql.runAllF5')), icon: Refresh },
+          { label: '刷新数据库', action: 'refresh-tree', shortcut: shortcutStore.bindingLabel(shortcutStore.getBinding('workbench.refreshTree')), icon: Refresh },
           { label: '复制主机', action: 'copy-host', icon: CopyDocument },
           { label: '编辑连接…', action: 'open-connection-management', icon: EditPen },
           { label: '断开连接', action: 'disconnect', danger: true, icon: CircleCloseFilled }
@@ -8058,7 +8234,7 @@ const ctxMenuItems = computed<CtxMenuItem[]>(() => {
       }
       return [
         { label: '设为活动连接', action: 'set-active', icon: Connection },
-        { label: '刷新', action: 'refresh-tree', shortcut: shortcutStore.bindingLabel(shortcutStore.getBinding('sql.runAllF5')), icon: Refresh },
+        { label: '刷新', action: 'refresh-tree', shortcut: shortcutStore.bindingLabel(shortcutStore.getBinding('workbench.refreshTree')), icon: Refresh },
         { label: '复制主机', action: 'copy-host', icon: CopyDocument },
         { divider: true, label: '' },
         { label: '新建数据库…', action: 'create-database', icon: Plus },
@@ -9472,7 +9648,7 @@ async function runCtx(item: CtxMenuItem) {
           : upper === 'ORACLE' || upper === 'DM' || upper === 'DAMENG'
             ? `CREATE OR REPLACE FUNCTION ${q('new_function')} RETURN NUMBER IS\nBEGIN\n  RETURN 1;\nEND;\n/\n`
             : upper === 'SQLSERVER' || upper === 'MSSQL'
-              ? `CREATE FUNCTION dbo.${q('new_function')}()\nRETURNS INT\nAS\nBEGIN\n  RETURN 1;\nEND;\nGO\n`
+              ? `CREATE FUNCTION ${q(data.schemaName || 'dbo')}.${q('new_function')}()\nRETURNS INT\nAS\nBEGIN\n  RETURN 1;\nEND;\nGO\n`
               : `CREATE FUNCTION ${q('new_function')}() RETURNS INT AS $$\nBEGIN\n  RETURN 1;\nEND;\n$$ LANGUAGE plpgsql;\n`
         openTemplateTab(sql, '新建函数')
       } else if (folderKind === 'procedures') {
@@ -9503,7 +9679,7 @@ async function runCtx(item: CtxMenuItem) {
           : upper === 'ORACLE' || upper === 'DM' || upper === 'DAMENG'
             ? `CREATE OR REPLACE PROCEDURE ${q('new_procedure')} IS\nBEGIN\n  -- 在此处添加逻辑\n  NULL;\nEND;\n/\n`
             : upper === 'SQLSERVER' || upper === 'MSSQL'
-              ? `CREATE PROCEDURE dbo.${q('new_procedure')}\nAS\nBEGIN\n  -- 在此处添加逻辑\n  SELECT 1;\nEND;\nGO\n`
+              ? `CREATE PROCEDURE ${q(data.schemaName || 'dbo')}.${q('new_procedure')}\nAS\nBEGIN\n  -- 在此处添加逻辑\n  SELECT 1;\nEND;\nGO\n`
               : `CREATE PROCEDURE ${q('new_procedure')}()\nLANGUAGE plpgsql AS $$\nBEGIN\n  -- 在此处添加逻辑\nEND;\n$$;\n`
         openTemplateTab(sql, '新建存储过程')
       } else if (folderKind === 'triggers') {
@@ -9515,7 +9691,7 @@ async function runCtx(item: CtxMenuItem) {
           : upper === 'ORACLE' || upper === 'DM' || upper === 'DAMENG'
             ? `CREATE OR REPLACE TRIGGER ${q('new_trigger')}\n  BEFORE INSERT ON ${q('table_name')}\n  FOR EACH ROW\nBEGIN\n  -- 在此处添加逻辑\n  NULL;\nEND;\n/\n`
             : upper === 'SQLSERVER' || upper === 'MSSQL'
-              ? `CREATE TRIGGER ${q('new_trigger')}\n  ON dbo.${q('table_name')}\n  AFTER INSERT\nAS\nBEGIN\n  -- 在此处添加逻辑\nEND;\nGO\n`
+              ? `CREATE TRIGGER ${q(data.schemaName || 'dbo')}.${q('new_trigger')}\n  ON ${q(data.schemaName || 'dbo')}.${q('table_name')}\n  AFTER INSERT\nAS\nBEGIN\n  -- 在此处添加逻辑\nEND;\nGO\n`
             : `CREATE TRIGGER ${q('new_trigger')}\n  BEFORE INSERT ON ${q('table_name')}\n  FOR EACH ROW\n  EXECUTE FUNCTION trigger_function();\n`
         openTemplateTab(sql, '新建触发器')
       } else if (folderKind === 'queries') {
@@ -11278,6 +11454,12 @@ function nodeContextNames(node: NavNode) {
   return { database, schemaName }
 }
 
+function treeNodeTooltip(node: NavNode): string {
+  const path = [node.connId ? connections.value.find(c => c.id === node.connId)?.name : '', node.dbName, node.schemaName]
+    .filter(Boolean)
+    .join(' · ')
+  return path ? `${node.name} · ${path}` : node.name
+}
 function setBrowserContextFromNode(node: NavNode) {
   if (!node.connId) return
   const c = connections.value.find(x => x.id === node.connId)
@@ -11334,22 +11516,58 @@ function onBeforeUnloadGuard(e: BeforeUnloadEvent) {
   }
 }
 
+let routeSyncAlive = false
+let routeSyncReady = false
+let routeSyncToken = 0
+
+function parseRouteConnectionId(raw: unknown): number | null {
+  const value = Array.isArray(raw) ? raw[0] : raw
+  const id = Number(value)
+  return Number.isInteger(id) && id > 0 ? id : null
+}
+
+async function applyRouteConnectionId(raw: unknown) {
+  const token = ++routeSyncToken
+  const connId = parseRouteConnectionId(raw)
+  if (!connId) return
+  if (!dsStore.dataSourceList.length) {
+    try {
+      await dsStore.fetchDataSources()
+    } catch {
+      return
+    }
+  }
+  if (!routeSyncAlive || token !== routeSyncToken) return
+  if (!connections.value.some(connection => connection.id === connId)) return
+
+  const targetTab = tabStore.tabs.find(tab =>
+    (tab.mode === 'query' || tab.mode === 'script') && tab.connectionId === connId
+  )
+  if (targetTab) {
+    if (tabStore.activeTabId !== targetTab.id) tabStore.switchTab(targetTab.id)
+  } else {
+    tabStore.createTab({ connectionId: connId, database: '', mode: 'query' })
+  }
+  wb.syncFromTabStore()
+  syncActiveConnection()
+  syncEditorToActiveTab()
+}
+
+watch(
+  () => route.query.connectionId,
+  raw => {
+    if (routeSyncAlive && routeSyncReady) void applyRouteConnectionId(raw)
+  }
+)
+
 onMounted(() => {
+  routeSyncAlive = true
   fetchSavedQueries()
   restoreLocalSqlDirectories()
   loadInstalledContextTools(true)
   dsStore.fetchDataSources().then(() => {
-    // Auto-activate connection from URL query
-    const queryConnId = route.query.connectionId
-    if (queryConnId) {
-      const connId = Number(queryConnId)
-      const exists = dsStore.dataSourceList.some((d: any) => d.id === connId)
-      if (exists) {
-        selectedConn.value = connId
-        // Create a new tab bound to this connection
-        tabStore.createTab({ connectionId: connId, database: '' })
-      }
-    }
+    routeSyncReady = true
+    void applyRouteConnectionId(route.query.connectionId)
   }).catch(() => {})
   nextTick(() => {
     initSqlEditor()
@@ -11415,6 +11633,11 @@ function setupElectronCloseConfirm() {
 }
 
 onBeforeUnmount(() => {
+  routeSyncAlive = false
+  routeSyncReady = false
+  routeSyncToken += 1
+  metadataWatchToken += 1
+  schemaHintWatchToken += 1
   aiWorkbenchMounted = false
   aiGenerationToken += 1
   agentMsgRef.value = null
@@ -12219,6 +12442,12 @@ html[data-theme='light'] .sql-action-btn.sql-action-stop:hover {
   --el-tree-node-hover-bg-color: var(--bg-hover);
   --el-tree-text-color: var(--text-primary);
 }
+.metadata-search-results { overflow-y: auto; min-height: 0; padding: 8px; }
+.metadata-search-result { display: flex; flex-direction: column; width: 100%; text-align: left; padding: 8px; border: 0; border-radius: 4px; background: transparent; color: var(--text-primary); cursor: pointer; overflow-wrap: anywhere; }
+.metadata-search-result:hover, .metadata-search-result:focus-visible { background: var(--bg-hover); }
+.metadata-search-result small { color: var(--text-secondary); }
+.tree-error { color: var(--danger); font-size: 11px; }
+.tree-retry { border: 0; background: transparent; color: var(--accent); cursor: pointer; }
 .tree-row {
   display: flex;
   flex: 1;

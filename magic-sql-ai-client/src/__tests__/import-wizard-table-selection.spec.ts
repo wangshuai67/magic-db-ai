@@ -43,8 +43,12 @@ const ButtonStub = defineComponent({
   },
 })
 const EmptyStub = defineComponent({ setup: () => () => h('div') })
+const AlertStub = defineComponent({
+  props: { title: String },
+  setup(props) { return () => h('div', props.title) },
+})
 
-function mountWizard() {
+function mountWizard(dbType = 'POSTGRESQL') {
   return shallowMount(ImportWizard, {
     props: {
       visible: true,
@@ -53,7 +57,7 @@ function mountWizard() {
       schemaName: 'public',
       tableName: 'orders',
       tableColumns: ['id', 'name'],
-      dbType: 'POSTGRESQL',
+      dbType,
     },
     global: {
       renderStubDefaultSlot: true,
@@ -70,7 +74,7 @@ function mountWizard() {
         'el-option': EmptyStub,
         'el-form': EmptyStub,
         'el-form-item': EmptyStub,
-        'el-alert': EmptyStub,
+        'el-alert': AlertStub,
         'el-progress': EmptyStub,
         'el-tag': EmptyStub,
         DIcon: true,
@@ -94,6 +98,27 @@ describe('ImportWizard 固定目标表契约', () => {
     expect(propsContract).toMatch(/\btableColumns:\s*string\[\]/)
     expect(propsContract).not.toMatch(/\btables\s*[?:]:/)
     expect(componentSource).not.toContain('getTableDetail')
+  })
+
+  it('ClickHouse 小文件强制走后台导入，普通关系库仍保持前台路径', async () => {
+    const clickHouse = mountWizard('CLICKHOUSE')
+    const pg = mountWizard('POSTGRESQL')
+    const file = new File(['id,name\n1,Alice\n'], 'orders.csv', { type: 'text/csv' })
+
+    for (const wrapper of [clickHouse, pg]) {
+      const onChange = wrapper.findComponent(UploadStub).props('onChange') as (file: unknown) => Promise<void>
+      await onChange({ raw: file, name: file.name })
+      await flushPromises()
+      await clickButton(wrapper, '下一步')
+      await clickButton(wrapper, '下一步')
+      await clickButton(wrapper, '下一步')
+    }
+
+    expect(clickHouse.text()).toContain('当前数据库通过后台导入任务写入')
+    expect(pg.text()).not.toContain('当前数据库通过后台导入任务写入')
+
+    clickHouse.unmount()
+    pg.unmount()
   })
 
   it('给定固定目标表后可从上传预览推进至执行导入', async () => {

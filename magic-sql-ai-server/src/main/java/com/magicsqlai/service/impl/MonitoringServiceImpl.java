@@ -76,6 +76,9 @@ public class MonitoringServiceImpl implements MonitoringService {
             collectGenericStatus(jt, dbType, metrics);
         }
 
+        if (metrics.isEmpty() || metrics.stream().allMatch(metric -> "?".equals(metric.getValue()))) {
+            throw new BusinessException("服务器状态不可用，请检查数据库连接和监控权限");
+        }
         vo.setMetrics(metrics);
         return vo;
     }
@@ -303,13 +306,13 @@ public class MonitoringServiceImpl implements MonitoringService {
         String dbType = ds.getDbType().toUpperCase();
 
         if (isMySQLFamily(dbType)) {
-            StringBuilder sb = new StringBuilder("SELECT DIGEST_TEXT, MAX_TIMER_READ/1000000000 AS exec_ms, SUM_ROWS_EXAMINED, SUM_ROWS_SENT, " +
+            StringBuilder sb = new StringBuilder("SELECT DIGEST_TEXT, MAX_TIMER_WAIT/1000000000 AS exec_ms, SUM_ROWS_EXAMINED, SUM_ROWS_SENT, " +
                     "SCHEMA_NAME, FIRST_SEEN FROM performance_schema.events_statements_summary_by_digest " +
                     "WHERE SCHEMA_NAME IS NOT NULL");
             if (databaseName != null && !databaseName.isBlank()) {
                 sb.append(" AND SCHEMA_NAME = '").append(databaseName.replace("'", "''")).append("'");
             }
-            sb.append(" ORDER BY MAX_TIMER_READ DESC LIMIT ").append(limit);
+            sb.append(" ORDER BY MAX_TIMER_WAIT DESC LIMIT ").append(limit);
             final String mysqlSql = sb.toString();
 
             return jt.execute((Connection conn) -> {
@@ -326,10 +329,14 @@ public class MonitoringServiceImpl implements MonitoringService {
                         item.setStartTime(rs.getString(6));
                         items.add(item);
                     }
-                } catch (Exception e) {
-                    // performance_schema may not be enabled
+            } catch (Exception e) {
+                if (isPermissionDenied(e)) {
+                    throw new BusinessException("读取 MySQL 慢查询需要 performance_schema 查询权限，请联系管理员授权后重试", e);
                 }
-                return items;
+                // performance_schema 可能未启用；权限、连接和其他 SQL 错误不能伪装成空结果。
+                throw new BusinessException("读取 MySQL 慢查询失败，请检查 performance_schema 配置: " + rootMessage(e), e);
+            }
+            return items;
             });
         } else if (isPGFamily(dbType)) {
             StringBuilder sb2 = new StringBuilder("SELECT query, total_exec_time::text, rows, " +
@@ -360,8 +367,14 @@ public class MonitoringServiceImpl implements MonitoringService {
                     return items;
                 });
             } catch (Exception e) {
-                // pg_stat_statements extension may not be installed
-                return Collections.emptyList();
+                if (isPermissionDenied(e)) {
+                    throw new BusinessException("读取 PostgreSQL 慢查询需要 pg_stat_statements 查询权限，请联系管理员授权后重试", e);
+                }
+                if (isMissingPgStatsExtension(e)) {
+                    // 扩展未安装时保留兼容降级，但不掩盖权限、连接或其他 SQL 错误。
+                    return Collections.emptyList();
+                }
+                throw new BusinessException("读取 PostgreSQL 慢查询失败，请检查 pg_stat_statements 配置: " + rootMessage(e), e);
             }
         } else if (isSqlServer(dbType)) {
             int safeLimit = Math.max(1, Math.min(limit, 200));
@@ -417,6 +430,11 @@ public class MonitoringServiceImpl implements MonitoringService {
                         item.setStartTime(rs.getString(6));
                         items.add(item);
                     }
+                } catch (Exception e) {
+                    if (isPermissionDenied(e) || rootMessage(e).contains("ORA-00942")) {
+                        throw new BusinessException("读取 Oracle 慢查询需要 v$sql 访问权限，请联系管理员授权后重试", e);
+                    }
+                    throw new BusinessException("读取 Oracle 慢查询失败: " + rootMessage(e), e);
                 }
                 return items;
             });
@@ -552,6 +570,49 @@ public class MonitoringServiceImpl implements MonitoringService {
         } catch (Exception e) {
             return "?";
         }
+    }
+
+    private boolean isPermissionDenied(Throwable error) {
+        for (Throwable current = error; current != null; current = current.getCause()) {
+            if (current instanceof SQLException sqlException && "42501".equals(sqlException.getSQLState())) {
+                return true;
+            }
+            String message = current.getMessage();
+            if (message != null && message.toLowerCase(Locale.ROOT).contains("permission denied")) {
+                return true;
+            }
+            if (message != null && message.toLowerCase(Locale.ROOT).contains("access denied")) {
+                return true;
+            }
+            if (message != null && message.contains("ORA-01031")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean isMissingPgStatsExtension(Throwable error) {
+        for (Throwable current = error; current != null; current = current.getCause()) {
+            if (current instanceof SQLException sqlException && "42P01".equals(sqlException.getSQLState())) {
+                return true;
+            }
+            String message = current.getMessage();
+            if (message == null) continue;
+            String normalized = message.toLowerCase(Locale.ROOT);
+            if (normalized.contains("pg_stat_statements")
+                    && (normalized.contains("does not exist")
+                    || normalized.contains("undefined table")
+                    || normalized.contains("not installed"))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private String rootMessage(Throwable error) {
+        Throwable root = error;
+        while (root.getCause() != null) root = root.getCause();
+        return root.getMessage() == null ? root.getClass().getSimpleName() : root.getMessage();
     }
 
     private DataSource getDataSource(Long id) {

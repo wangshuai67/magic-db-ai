@@ -368,6 +368,30 @@ describe('generateImportSql', () => {
     expect(postgres.sql).toContain("(1, 'Alice')")
   })
 
+  it('uses single-row INSERT statements for Oracle-family databases while preserving batch accounting', () => {
+    for (const dbType of ['Oracle', 'DM', 'OceanBase Oracle']) {
+      const result = generateImportSql(
+        ['id', 'name'],
+        [['1', 'alpha'], ['2', 'beta'], ['3', 'gamma']],
+        { ...baseOptions, dbType, batchSize: 100 },
+      )
+      expect(result.batches).toHaveLength(1)
+      expect(result.batches[0].rowCount).toBe(3)
+      expect(result.batches[0].sourceStartRow).toBe(2)
+      expect(result.batches[0].sourceEndRow).toBe(4)
+      expect(result.batches[0].sql.match(/INSERT INTO/g)).toHaveLength(3)
+      expect(result.batches[0].sql).not.toContain('),\n(')
+    }
+
+    const mysql = generateImportSql(
+      ['id', 'name'],
+      [['1', 'alpha'], ['2', 'beta'], ['3', 'gamma']],
+      { ...baseOptions, dbType: 'MySQL', batchSize: 100 },
+    )
+    expect(mysql.batches[0].sql.match(/INSERT INTO/g)).toHaveLength(1)
+    expect(mysql.batches[0].sql).toContain('),\n(')
+  })
+
   it('returns a localized error when no active mappings exist', () => {
     const result = generateImportSql(
       ['id'],

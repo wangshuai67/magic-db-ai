@@ -75,6 +75,8 @@ export default {
     compareRunningMessage: '正在对比 {database}',
     compareCompletedTitle: '结构对比已完成',
     compareCompletedMessage: '{count} 张表存在差异',
+    partialCompareWarning: '结构对比不完整，以下对象无法读取，不能把结果视为完整一致',
+    partialCompareBlocked: '结构对比存在未读取对象，请补充数据库读取权限后再生成同步脚本',
     compareFailedTitle: '结构对比失败',
     compareProcessError: '对比过程中发生错误',
     compareFailedMessage: '对比失败：{error}',

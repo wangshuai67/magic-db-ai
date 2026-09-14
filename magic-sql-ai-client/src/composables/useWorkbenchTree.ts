@@ -90,8 +90,13 @@ export function isTreeLeaf(data: NavNode): boolean {
  * 过滤树节点（搜索）
  */
 export function filterTreeNode(value: string, data: NavNode): boolean {
-  if (!value) return true
-  return data.name.toLowerCase().includes(value.trim().toLowerCase())
+  const query = value.trim().toLowerCase()
+  if (!query) return true
+  if (data.name.toLowerCase().includes(query)) return true
+  // 表文件夹保留完整对象索引，搜索时无需先渲染所有表节点。
+  return data.nodeKind === 'folder'
+    && data.folderKind === 'tables'
+    && data.allTables?.some(table => table.toLowerCase().includes(query)) === true
 }
 
 /**

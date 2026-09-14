@@ -5,11 +5,12 @@ from tests.utils import api_post, api_post_ai, ok, fail, skip, run_module, get_m
 
 def test_all():
     mod = get_module_name()
+    datasource_id = MYSQL_DS_ID or 0  # generate-sql 仅要求非空 ID，不读取数据源记录
 
     # 1. 同步 NL2SQL（需要配置 AI API Key）
     try:
         data = api_post_ai("/api/ai/generate-sql", {
-            "dataSourceId": MYSQL_DS_ID,
+            "dataSourceId": datasource_id,
             "databaseName": "mysql",
             "description": "查询所有用户",
         }, timeout=60)
@@ -28,7 +29,7 @@ def test_all():
         import requests
         from tests.config import BASE_URL
         r = requests.post(f"{BASE_URL}/api/ai/generate-sql/stream", json={
-            "dataSourceId": MYSQL_DS_ID,
+            "dataSourceId": datasource_id,
             "databaseName": "mysql",
             "description": "查询用户数量",
         }, stream=True, timeout=30)

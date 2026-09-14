@@ -9,12 +9,16 @@ import com.magicsqlai.dto.agent.AiChatRequest;
 import com.magicsqlai.dto.agent.AiChatResponse;
 import com.magicsqlai.dto.agent.AiToolCall;
 import com.magicsqlai.dto.agent.AiToolDefinition;
+import com.magicsqlai.entity.AiProviderConfig;
 import com.magicsqlai.service.AiProviderConfigService;
 import com.magicsqlai.service.LlmGatewayService;
 import com.magicsqlai.service.tool.AiToolNameCodec;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.http.MediaType;
@@ -118,6 +122,37 @@ class OpenAiCompatibleGatewayAgentTest {
     }
 
     @Test
+    void kimiCoding_forcesRequiredTemperature() throws Exception {
+        AiModelProperties.ProviderConfig kimi = new AiModelProperties.ProviderConfig();
+        kimi.setBaseUrl("https://api.kimi.com/coding");
+        kimi.setCompletionsPath("/v1/chat/completions");
+        kimi.setModel("kimi-for-coding");
+        kimi.setApiKey("fake-key");
+        kimi.setTemperature(0.2);
+        kimi.setMaxTokens(8);
+
+        AiModelProperties props = new AiModelProperties();
+        props.setDefaultProvider("kimi");
+        props.setProviders(Map.of("kimi", kimi));
+        AiProviderConfigService providerConfigService = mock(AiProviderConfigService.class);
+        when(providerConfigService.findByKey("kimi")).thenReturn(null);
+        when(providerConfigService.getDefault()).thenReturn(null);
+        gateway = new OpenAiCompatibleGatewayServiceImpl(
+                restTemplate, props, providerConfigService, HttpClient.newHttpClient());
+
+        AtomicReference<JsonNode> captured = new AtomicReference<>();
+        server.expect(requestTo("https://api.kimi.com/coding/v1/chat/completions"))
+                .andExpect(request -> captured.set(MAPPER.readTree(
+                        ((org.springframework.mock.http.client.MockClientHttpRequest) request).getBodyAsString())))
+                .andRespond(withSuccess(assistantContentResponse("OK"), MediaType.APPLICATION_JSON));
+
+        gateway.chatWithUsage("sys", "user", "kimi");
+
+        assertEquals(1.0d, captured.get().get("temperature").asDouble(), 1e-9);
+        server.verify();
+    }
+
+    @Test
     void legacyChat_blankContent_throwsSameBusinessException() {
         server.expect(requestTo(URL))
                 .andRespond(withSuccess("{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"   \"}}]}",
@@ -143,6 +178,96 @@ class OpenAiCompatibleGatewayAgentTest {
         BusinessException ex = assertThrows(BusinessException.class,
                 () -> gateway.chatWithUsage("sys", "user", null));
         assertTrue(ex.getMessage().startsWith("模型调用失败"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "deepseek, deepseek-v4-flash, true",
+            "deepseek, deepseek-chat, false",
+            "deepseek, deepseek-reasoner, false",
+            "deepseek, deepseek-v4-pro, false",
+            "deepseek, deepseek-v4-flash-custom, false",
+            "openai-compatible, deepseek-v4-flash, false",
+            "openai, gpt-4o-mini, false"
+    })
+    void legacyChat_thinkingDisabledOnlyForVerifiedDeepSeekModel(
+            String provider, String model, boolean disabled) throws Exception {
+        configureThinkingProvider(provider, model);
+        AtomicReference<JsonNode> captured = expectOnce(assistantContentResponse("SELECT 1"));
+
+        LlmGatewayService.ChatResult result = gateway.chatWithUsage("sys", "user", provider);
+
+        assertEquals("SELECT 1", result.content());
+        JsonNode body = captured.get();
+        assertEquals(model, body.get("model").asText());
+        assertEquals(800, body.get("max_tokens").asInt());
+        assertEquals(0.2, body.get("temperature").asDouble(), 1e-9);
+        assertFalse(body.has("tools"));
+        assertFalse(body.has("tool_choice"));
+        if (disabled) {
+            assertEquals(MAPPER.readTree("{\"type\":\"disabled\"}"), body.get("thinking"));
+        } else {
+            assertFalse(body.has("thinking"), "不支持的供应商/模型必须完全省略 thinking");
+        }
+        server.verify();
+    }
+
+    @Test
+    void legacyChat_defaultDeepSeekDisablesThinkingAndPreservesOverrides() throws Exception {
+        configureThinkingProvider("deepseek", "deepseek-v4-flash");
+        AtomicReference<JsonNode> captured = expectOnce(assistantContentResponse("SELECT 1"));
+
+        gateway.chatWithUsage("sys", "user", null, -1, 0.7);
+
+        assertEquals(MAPPER.readTree("{\"type\":\"disabled\"}"), captured.get().get("thinking"));
+        assertFalse(captured.get().has("max_tokens"));
+        assertEquals(0.7, captured.get().get("temperature").asDouble(), 1e-9);
+        server.verify();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void agentChat_deepSeekKeepsDefaultThinkingWithAndWithoutTools(boolean withTools) throws Exception {
+        configureThinkingProvider("deepseek", "deepseek-v4-flash");
+        AtomicReference<JsonNode> captured = expectOnce(
+                withTools ? toolCallResponseJson() : assistantContentResponse("SELECT 1"));
+        List<AiToolDefinition> tools = withTools
+                ? List.of(AiToolDefinition.readOnly("metadata.tables", "List tables", Map.of("type", "object"), true))
+                : null;
+
+        AiChatResponse result = gateway.chat(new AiChatRequest(
+                List.of(AiChatMessage.system("sys"), AiChatMessage.user("user")),
+                tools, null, null, 800, null));
+
+        JsonNode body = captured.get();
+        assertFalse(body.has("thinking"), "Agent 即使没有 tools 也必须保留模型默认思考行为");
+        assertEquals(800, body.get("max_tokens").asInt());
+        assertEquals(withTools, body.has("tools"));
+        assertEquals(withTools, body.has("tool_choice"));
+        if (withTools) {
+            assertEquals("tool_calls", result.finishReason());
+            assertTrue(result.message().hasToolCalls());
+        } else {
+            assertEquals("SELECT 1", result.message().content());
+        }
+        server.verify();
+    }
+
+    private void configureThinkingProvider(String provider, String model) {
+        AiProviderConfig config = new AiProviderConfig();
+        config.setProviderKey(provider);
+        config.setEnabled(1);
+        config.setModel(model);
+        config.setBaseUrl("https://fake-llm.local/v1");
+        config.setCompletionsPath("/chat/completions");
+        config.setApiKey("fake-key");
+        config.setMaxTokens(800);
+        config.setTemperature(0.2);
+        AiProviderConfigService service = mock(AiProviderConfigService.class);
+        when(service.getDefault()).thenReturn(config);
+        when(service.findByKey(provider)).thenReturn(config);
+        gateway = new OpenAiCompatibleGatewayServiceImpl(
+                restTemplate, new AiModelProperties(), service, HttpClient.newHttpClient());
     }
 
     // ===== 2. 多轮 role 顺序保持 =====

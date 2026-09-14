@@ -489,6 +489,54 @@ describe('ConnectionsView database selector catalog', () => {
     expect(vm.form.databaseName).toBe('')
   })
 
+  it('covers H2 server, file, and memory modes with correct URLs and save payloads', async () => {
+    const wrapper = await openCreateDialog()
+    const vm = wrapper.vm as any
+
+    await wrapper.find('[data-db-type-name="H2"]').trigger('click')
+    vm.form.name = 'h2-server'
+    vm.form.host = 'localhost'
+    vm.form.port = 9092
+    vm.form.databaseName = '~/test'
+    vm.form.username = 'sa'
+    vm.form.password = 'secret'
+    await flushPromises()
+    expect(wrapper.find('.jdbc-input').attributes('value')).toBe('jdbc:h2:tcp://localhost:9092/~/test')
+    expect(vm.form.h2Mode).toBe('server')
+
+    vm.onH2ModeChange('file')
+    vm.form.h2Mode = 'file'
+    vm.form.filePath = 'C:/tmp/magicdb-h2'
+    await flushPromises()
+    expect(vm.form.username).toBe('')
+    expect(vm.form.password).toBe('')
+    expect(wrapper.find('.jdbc-input').attributes('value')).toBe('jdbc:h2:file:C:/tmp/magicdb-h2')
+    await wrapper.findAll('button').find(button => button.text() === '保存')!.trigger('click')
+    await flushPromises()
+    expect(hoisted.createMock.mock.calls.at(-1)?.[0]).toEqual(expect.objectContaining({
+      dbType: 'H2', databaseName: 'C:/tmp/magicdb-h2', url: 'jdbc:h2:file:C:/tmp/magicdb-h2',
+      properties: expect.stringContaining('"h2Mode":"file"')
+    }))
+
+    const memoryWrapper = await openCreateDialog()
+    const memoryVm = memoryWrapper.vm as any
+    await memoryWrapper.find('[data-db-type-name="H2"]').trigger('click')
+    memoryVm.form.name = 'h2-memory'
+    memoryVm.onH2ModeChange('memory')
+    memoryVm.form.h2Mode = 'memory'
+    memoryVm.form.databaseName = 'test_memory'
+    await flushPromises()
+    expect(memoryWrapper.find('.jdbc-input').attributes('value')).toBe('jdbc:h2:mem:test_memory')
+    expect(memoryWrapper.find('[data-testid="generic-username-field"]').exists()).toBe(false)
+    expect(memoryWrapper.find('[data-testid="generic-password-field"]').exists()).toBe(false)
+    await memoryWrapper.findAll('button').find(button => button.text() === '保存')!.trigger('click')
+    await flushPromises()
+    expect(hoisted.createMock.mock.calls.at(-1)?.[0]).toEqual(expect.objectContaining({
+      dbType: 'H2', databaseName: 'test_memory', url: 'jdbc:h2:mem:test_memory',
+      properties: expect.stringContaining('"h2Mode":"memory"')
+    }))
+  })
+
   it('applies graph presets, previews vendor URLs, and saves displayName-compatible payloads', async () => {
     const wrapper = await openCreateDialog()
 

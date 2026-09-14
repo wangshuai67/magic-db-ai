@@ -157,12 +157,28 @@ const abortedRequest = /(?:ERR_ABORTED|aborted|cancelled|canceled)/i
  * 组件卸载（关对话框、切 Tab、用例结束导航）时浏览器会中止这条尚未完成的请求，
  * 表现为 `[requestfailed] .../editor.worker.js?worker_file&type=module — net::ERR_ABORTED`。
  * 生产构建里 worker 是预打包静态资源，不存在这条路径，所以放行它不会掩盖线上问题。
+ *
+ * 内联补全会在用户继续输入时取消旧请求；旧请求的 requestfailed 是预期行为，
+ * 但只允许放行这个精确 API 路径和 aborted/cancelled failure，不能覆盖其他 AI 请求。
  */
 function devServerNoiseAllowlist(): ErrorAllowRule[] {
   return [
     {
       kind: 'requestfailed',
       url: /\/monaco-editor\/.*worker.*(?:\?|$)/i,
+      text: abortedRequest,
+    },
+    {
+      // Vite dep 缓存里的 sql parser 在组件卸载/导航时同样会被中止（50 号真实复验
+      // 实测 `/node_modules/.vite/deps/dt-sql-parser.js?v=... — net::ERR_ABORTED`）。
+      // 与 monaco worker 同理是 dev-server 现编译资源的预期中止，生产构建不存在此路径。
+      kind: 'requestfailed',
+      url: /\/node_modules\/\.vite\/deps\//i,
+      text: abortedRequest,
+    },
+    {
+      kind: 'requestfailed',
+      url: apiUrl('/api/ai/inline-complete'),
       text: abortedRequest,
     },
   ]

@@ -273,6 +273,36 @@ describe('generateInsertSql — 方言矩阵', () => {
         .toContain('WHERE "id" = TRUE')
     })
 
+    it('MySQL 家族保留反斜杠，其他核心数据库不额外转义反斜杠', () => {
+      const value = "path\\segment O'Reilly"
+      const mysqlInsert = generateInsertSql('t', { id: 1, name: value }, 'MySQL')
+      expect(mysqlInsert).toContain("'path\\\\segment O''Reilly'")
+
+      for (const dbType of ['PostgreSQL', 'SQLServer', 'Oracle']) {
+        const insert = generateInsertSql('t', { id: 1, name: value }, dbType)
+        const prefix = dbType === 'SQLServer' ? 'N' : ''
+        expect(insert, dbType).toContain(`${prefix}'path\\segment O''Reilly'`)
+        expect(insert, dbType).not.toContain('path\\\\segment')
+      }
+
+      const sqlServerRow = { id: 1, name: '更新中文\\value' }
+      const sqlServerUpdate = generateUpdateSql('t', sqlServerRow, [{
+        row: sqlServerRow,
+        colKey: 'name',
+        oldValue: 'old',
+        newValue: sqlServerRow.name,
+      }], ['id'], 'SQLServer')
+      expect(sqlServerUpdate).toContain("SET [name] = N'更新中文\\value'")
+
+      const row = { id: "pk\\1", name: value }
+      const change = { row, colKey: 'name', oldValue: 'old', newValue: value }
+      const mysqlUpdate = generateUpdateSql('t', row, [change], ['id'], 'MySQL')
+      const mysqlDelete = generateDeleteSql('t', row, ['id'], 'MySQL')
+      expect(mysqlUpdate).toContain("SET `name` = 'path\\\\segment O''Reilly'")
+      expect(mysqlUpdate).toContain("WHERE `id` = 'pk\\\\1'")
+      expect(mysqlDelete).toContain("WHERE `id` = 'pk\\\\1'")
+    })
+
     it('非纯数字的类数字串仍加引号', () => {
       const sql = generateInsertSql('t', { v: '42abc' }, 'MySQL')
       expect(sql).toContain("'42abc'")

@@ -143,6 +143,7 @@ const activeTab = reactive<any>({
  * （data / meta / redis / kafka 分支都有这条判定）时，往里 push 目标 tab。
  */
 const openTabs = reactive<any[]>([activeTab])
+let treeRefreshBinding = { ctrlKey: false, shiftKey: false, altKey: true, key: 'F5' }
 
 /**
  * 把 activeTab 换成目标 tab（createTab / switchTab 共用）。
@@ -349,9 +350,11 @@ vi.mock('../../stores/shortcuts', () => ({
         'sql.runCurrent': { ctrlKey: true, shiftKey: false, altKey: false, key: 'Enter' },
         'sql.runAll': { ctrlKey: true, shiftKey: true, altKey: false, key: 'Enter' },
         'sql.runAllF5': { ctrlKey: false, shiftKey: false, altKey: false, key: 'F5' },
+        'workbench.refreshTree': treeRefreshBinding,
       }
       return bindings[id] ?? { ctrlKey: false, shiftKey: false, altKey: false, key: '' }
     }),
+    eventToBinding: (event: KeyboardEvent) => ({ key: event.key, ctrlKey: event.ctrlKey || event.metaKey, shiftKey: event.shiftKey, altKey: event.altKey }),
     bindingLabel: vi.fn((binding: any) => (binding?.key ? `Ctrl+${binding.key}` : '')),
   }),
 }))
@@ -362,7 +365,7 @@ vi.mock('../../stores/datasource', () => ({
     dataSources: dataSourceList,
     getConnectionState: vi.fn(() => ({
       status: 'online',
-      tablesMap: { demo: ['orders', 'users'] },
+      tablesMap: { demo: ['orders', 'users'], 'analytics/public': ['public_orders'], 'analytics/audit': ['audit_events', 'audit_users'] },
       viewsMap: {
         demo: ['v_orders', 'v_customers'],
         'analytics/public': ['v_orders', 'v_daily_revenue'],
@@ -432,6 +435,9 @@ vi.mock('../../api/sql', () => ({
 vi.mock('../../api/metadata', () => ({
   getTableDetail: hoisted.getTableDetailMock,
   getTables: hoisted.getTablesMock,
+  getViews: vi.fn().mockResolvedValue([]),
+  getTriggers: vi.fn().mockResolvedValue([]),
+  getDbObjects: vi.fn().mockResolvedValue([]),
   exportDatabaseDdl: hoisted.exportDatabaseDdlMock,
   getSchemaHint: vi.fn().mockResolvedValue({ tables: [], columns: {}, columnDetails: {} }),
   getSchemaContextForSql: vi.fn().mockResolvedValue({ tables: [], columns: {}, columnDetails: {} }),
@@ -605,6 +611,7 @@ const ElTreeStub = defineComponent({
     expose({
       store: { nodesMap: treeNodesMap },
       filter: vi.fn(),
+      getCurrentNode: () => extraTreeNodes[0],
       updateKeyChildren: hoisted.updateKeyChildrenMock,
     })
     return () => h('div', { class: 'el-tree-stub' },
@@ -1040,6 +1047,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   resetTreeNodesMap()
   editorText = 'select 1'
+  treeRefreshBinding = { ctrlKey: false, shiftKey: false, altKey: true, key: 'F5' }
   // openInWorkbench 会往 sessionStorage 写 pendingSql，必须逐例清空
   sessionStorage.clear()
   delete activeTab.savedQueryId
@@ -4348,5 +4356,145 @@ describe('更多工具与插件 → launch-tool', () => {
       database: 'demo', objectName: 'orders', objectKind: 'table', source: 'tree',
     }))
     expect(hoisted.requestToolLaunchMock).toHaveBeenCalledWith(expect.any(String))
+  })
+})
+
+
+describe('对象树第一批修复', () => {
+  it.each([
+    ['database', 'archive', 'public', 'columns'],
+    ['schema', 'analytics', 'audit', 'columns'],
+    ['kind', 'analytics', 'public', 'indexes'],
+  ])('meta %s 不同不复用，同一对象重复点击复用', async (_, database, schemaName, metaKey) => {
+    const node = { id: 'meta-target', name: '字段', nodeKind: 'meta', connId: 6, dbType: 'POSTGRESQL',
+      parentTableKey: 'orders', parentDbName: 'analytics', schemaName: 'public', metaKey: 'columns', isLeaf: true }
+    openTabs.push({ id: 'existing-meta', mode: 'meta', title: 'orders · columns', connectionId: 6, database,
+      metaInfo: { tableKey: 'orders', dbName: database, schemaName, metaKey } })
+    const w = await boot(node)
+    const row = w.findAll('.tree-row').find(r => r.text() === '字段')!
+    await row.trigger('click')
+    expect(createdTabs.at(-1)).toMatchObject({ mode: 'meta', database: 'analytics', schemaName: 'public',
+      metaInfo: { tableKey: 'orders', schemaName: 'public', metaKey: 'columns' } })
+    const count = createdTabs.length
+    await row.trigger('click')
+    expect(createdTabs).toHaveLength(count)
+  })
+
+  it('兼容仅在 metaInfo 保存 Schema 的已有元数据页签', async () => {
+    const node = { id: 'meta-legacy', name: '外键', nodeKind: 'meta', connId: 6, dbType: 'POSTGRESQL',
+      parentTableKey: 'orders', parentDbName: 'analytics', schemaName: 'audit', metaKey: 'foreign keys', isLeaf: true }
+    openTabs.push({ id: 'legacy-meta', mode: 'meta', title: '自定义标题', connectionId: 6, database: 'analytics',
+      metaInfo: { tableKey: 'orders', schemaName: 'audit', metaKey: 'foreign keys' } })
+    const w = await boot(node)
+    await w.findAll('.tree-row').find(r => r.text() === '外键')!.trigger('click')
+    expect(hoisted.createTabMock).not.toHaveBeenCalled()
+    expect(hoisted.switchTabMock).toHaveBeenCalledWith('legacy-meta')
+  })
+
+  it('两个 Schema 的表目录读取各自表集合和数量', async () => {
+    const folders = ['public', 'audit'].map(schemaName => ({ id: 'tables-' + schemaName, name: schemaName + ' 表',
+      nodeKind: 'folder', folderKind: 'tables', connId: 6, dbType: 'POSTGRESQL', dbName: 'analytics', schemaName }))
+    const w = await boot(...folders)
+    await w.findAll('.tree-row').find(r => r.text() === 'public 表')!.trigger('click')
+    expect(activeTab.resultState.rows.map((r: any) => r.tableName)).toEqual(['public_orders'])
+    expect(activeTab.resultState.subtitle).toBe('共 1 张表')
+    await w.findAll('.tree-row').find(r => r.text() === 'audit 表')!.trigger('click')
+    expect(activeTab.resultState.rows.map((r: any) => r.tableName)).toEqual(['audit_events', 'audit_users'])
+    expect(activeTab.resultState.subtitle).toBe('共 2 张表')
+  })
+
+  it.each(['query', 'script'])('Mongo 当前同库非空 %s 草稿保留，包括同一集合', async mode => {
+    const w = await boot(nodes.mongoCollection)
+    Object.assign(activeTab, { mode, connectionId: 5, database: 'app', sql: 'db.users.find({draft: true})', savedSql: '' })
+    editorText = activeTab.sql
+    const originalId = activeTab.id
+    await w.findAll('.tree-row').find(r => r.text() === 'users')!.trigger('click')
+    expect(hoisted.updateTabSqlMock.mock.calls.filter(([id]: any[]) => id === originalId)).toEqual([])
+    expect(createdTabs.at(-1)).toMatchObject({ mode: 'query', connectionId: 5, database: 'app', sql: 'db.users.find({}).limit(20)' })
+    expect(activeTab.id).not.toBe(originalId)
+  })
+
+  it('Mongo 编辑器尚未同步到 store 的内容也不能被替换', async () => {
+    const w = await boot(nodes.mongoCollection)
+    Object.assign(activeTab, { mode: 'query', connectionId: 5, database: 'app', sql: '' })
+    editorText = 'db.users.find({unsynced: true})'
+    await pick(w, 'users', '打开查询')
+    expect(createdTabs.at(-1)).toMatchObject({ connectionId: 5, database: 'app' })
+  })
+
+  it('Mongo 后台同库非空草稿不复用，生成脚本另建页签', async () => {
+    const draft = { id: 'mongo-background', mode: 'query', connectionId: 5, database: 'app',
+      sql: 'db.users.find({keep: true})', savedSql: '', modelUri: 'inmemory://mongo-background' }
+    openTabs.push(draft)
+    const w = await boot(nodes.mongoCollection)
+    await pick(w, 'users', '生成 find()')
+    expect(draft.sql).toBe('db.users.find({keep: true})')
+    expect(hoisted.switchTabMock).not.toHaveBeenCalledWith(draft.id)
+    expect(hoisted.updateTabSqlMock.mock.calls.filter(([id]: any[]) => id === draft.id)).toEqual([])
+    expect(createdTabs.at(-1)).toMatchObject({ connectionId: 5, database: 'app' })
+  })
+
+  it.each(['audit', 'audit]team', 'dbo'])('SQL Server 新建模板使用 %s Schema', async schemaName => {
+    const kinds = [
+      ['functions', '函数', 'new_function', 'FUNCTION'],
+      ['procedures', '存储过程', 'new_procedure', 'PROCEDURE'],
+      ['triggers', '触发器', 'new_trigger', 'TRIGGER'],
+    ]
+    const folders = kinds.map(([folderKind, name]) => ({ id: 'sqlserver-' + folderKind, name, folderKind,
+      nodeKind: 'folder', connId: 7, dbType: 'SQLSERVER', dbName: 'sales', schemaName }))
+    const w = await boot(...folders)
+    const quotedSchema = '[' + schemaName.replace(/\]/g, ']]') + ']'
+    for (const [, name, objectName, keyword] of kinds) {
+      await pick(w, name!, '新建 ' + name + '…')
+      const tab = createdTabs.at(-1)
+      expect(tab).toMatchObject({ connectionId: 7, database: 'sales', schemaName })
+      expect(tab.sql).toContain('CREATE ' + keyword + ' ' + quotedSchema + '.[' + objectName + ']')
+      if (keyword === 'TRIGGER') expect(tab.sql).toContain('ON ' + quotedSchema + '.[table_name]')
+    }
+  })
+
+  it('刷新绑定仅在树内生效，并使用自定义快捷键', async () => {
+    treeRefreshBinding = { ctrlKey: true, shiftKey: true, altKey: false, key: 'R' }
+    const w = await boot(nodes.pgSchema)
+    hoisted.evictMetadataCacheMock.mockClear()
+    const outside = new KeyboardEvent('keydown', { key: 'R', ctrlKey: true, shiftKey: true, bubbles: true })
+    document.dispatchEvent(outside)
+    expect(hoisted.evictMetadataCacheMock).not.toHaveBeenCalled()
+    await w.get('.el-tree-stub').trigger('keydown', { key: 'F5' })
+    expect(hoisted.evictMetadataCacheMock).not.toHaveBeenCalled()
+    await w.get('.el-tree-stub').trigger('keydown', { key: 'R', ctrlKey: true, shiftKey: true })
+    expect(hoisted.evictMetadataCacheMock).toHaveBeenCalledWith(6)
+    expect(hoisted.executeSqlMock).not.toHaveBeenCalled()
+  })
+})
+
+
+describe('搜索和对象概览真实组件回归', () => {
+  it('搜索结果按钮打开第 500 张表，清空搜索保留对象树', async () => {
+    hoisted.getTablesMock.mockResolvedValue(Array.from({ length: 500 }, (_, i) => 'table_' + i))
+    const w = await boot(nodes.mongoCollection)
+    const state = (w.vm as any).$?.setupState
+    state.treeSearch = 'table_499'
+    await new Promise(resolve => setTimeout(resolve, 250))
+    await flushPromises()
+    const result = w.find('.metadata-search-result')
+    expect(result.exists()).toBe(true)
+    expect(result.text()).toContain('table_499')
+    await result.trigger('click')
+    expect(createdTabs.at(-1)).toMatchObject({ mode: 'data', title: 'table_499', database: 'demo' })
+    state.treeSearch = ''
+    await nextTick()
+    expect(w.find('.el-tree-stub').exists()).toBe(true)
+  })
+
+  it('表概览只含可靠表名列，长名称提示包含完整上下文', async () => {
+    const node = { id: 'audit-tables', name: '表', nodeKind: 'folder', folderKind: 'tables', connId: 6, dbType: 'POSTGRESQL', dbName: 'analytics', schemaName: 'audit' }
+    const w = await boot(node)
+    const row = w.findAll('.tree-row').find(r => r.text() === '表')!
+    expect(row.find('.tree-label').attributes('title')).toContain('analytics')
+    expect(row.find('.tree-label').attributes('title')).toContain('audit')
+    await row.trigger('click')
+    expect(activeTab.resultState.columns.map((c: any) => c.prop)).toEqual(['tableName'])
+    expect(activeTab.resultState.rows[0]).toEqual({ tableName: 'audit_events' })
   })
 })

@@ -143,9 +143,25 @@ async function executeSql(page: Page) {
   const json = await response.json()
   expect(json.code).toBe(200)
 
-  // 等待结果显示
-  await page.waitForTimeout(1000)
+  await expect(page.locator('.result-grid-wrap').first()).toBeVisible({ timeout: 30000 })
   return json.data
+}
+
+async function setResultPageSize(page: Page, pageSize: number) {
+  const select = page.locator('.result-page-size').first()
+  await select.click()
+  const option = page.locator('.el-select-dropdown__item').filter({ hasText: `${pageSize}/页` }).last()
+  await expect(option).toBeVisible({ timeout: 10000 })
+  await option.click()
+  await expect(select).toContainText(`${pageSize}/页`, { timeout: 10000 })
+}
+
+async function waitForNextPageReady(page: Page, expectedTotal: number) {
+  await expect(page.locator('.result-grid-wrap').first()).toBeVisible({ timeout: 30000 })
+  await expect(page.locator('.result-pager-total').first()).toContainText(String(expectedTotal), { timeout: 30000 })
+  const nextButton = page.locator('.result-data-pager button.btn-next').first()
+  await expect(nextButton).toBeEnabled({ timeout: 30000 })
+  return nextButton
 }
 
 async function getCellValue(page: Page, rowIndex: number, colId: string): Promise<string> {
@@ -216,8 +232,9 @@ test.describe('工作台 - 数据正确性验证', () => {
 
     await setEditorSql(page, `SELECT id, name FROM \`${ctx.tableName}\` ORDER BY id`)
     await executeSql(page)
+    await setResultPageSize(page, 100)
 
-    // 默认每页 100 条，记录第 1 页的前 3 行数据
+    // 测试固定每页 100 条，记录第 1 页的前 3 行数据
     const page1Row1 = await getCellValue(page, 0, 'id')
     const page1Row2 = await getCellValue(page, 1, 'id')
     const page1Row3 = await getCellValue(page, 2, 'id')
@@ -226,10 +243,13 @@ test.describe('工作台 - 数据正确性验证', () => {
     expect(page1Row2).toBe('2')
     expect(page1Row3).toBe('3')
 
+    // 总数请求异步完成后，下一页按钮才会从 disabled 变为可用。
+    const nextButton = await waitForNextPageReady(page, 203)
+
     // 切换到第 2 页，并确认请求了 offset=100 的下一页。
     const [pageResponse] = await Promise.all([
       page.waitForResponse(res => res.url().includes('/api/sql/execute/select') && res.request().method() === 'POST', { timeout: 30000 }),
-      page.locator('.result-data-pager button.btn-next').click(),
+      nextButton.click(),
     ])
     const pagePayload = JSON.parse(pageResponse.request().postData() || '{}')
     expect(pagePayload.offset).toBe(100)
@@ -329,16 +349,16 @@ test.describe('工作台 - 数据正确性验证', () => {
     expect(requestBody.offset).toBeGreaterThanOrEqual(0)
     expect(requestBody.limit).toBeGreaterThan(0)
 
-    await page.waitForTimeout(1000)
+    await setResultPageSize(page, 100)
+    const nextButton = await waitForNextPageReady(page, 203)
 
     // 切换到下一页并验证 offset 变化
-    await page.locator('.el-pagination button.btn-next').first().click()
-
     const response2Promise = page.waitForResponse(res =>
       res.url().includes('/api/sql/execute') &&
       res.request().method() === 'POST',
       { timeout: 30000 }
     )
+    await nextButton.click()
 
     const response2 = await response2Promise
     const requestBody2 = JSON.parse(response2.request().postData() || '{}')

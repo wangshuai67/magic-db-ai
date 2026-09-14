@@ -512,4 +512,35 @@ class DataGeneratorServiceImplTest {
                 "近似数不该被当成整数，否则 FLOAT 列会退化成 RANDOM_INT");
         assertFalse(DataGeneratorServiceImpl.isScaleFreeNumeric("varchar", null));
     }
+
+    /**
+     * 布尔规则必须产出 Boolean 而非 0/1 整数：PostgreSQL 的真 BOOLEAN 列拒绝 integer 绑定
+     * （ERROR: column "enabled" is of type boolean but expression is of type integer，
+     * 2026-09-10 五引擎生成器 e2e 实测）。MySQL TINYINT(1)/SQLServer BIT 对 Boolean
+     * 绑定兼容，不受影响。
+     */
+    @Test
+    void generateValue_booleanRule_yieldsBoolean() throws Exception {
+        Method method = DataGeneratorServiceImpl.class.getDeclaredMethod(
+                "generateValue", DataGeneratorDTO.ColumnRule.class, int.class, int.class,
+                java.util.Random.class, Map.class);
+        method.setAccessible(true);
+
+        DataGeneratorDTO.ColumnRule rule = new DataGeneratorDTO.ColumnRule();
+        rule.setColumnName("enabled");
+        rule.setRuleType("BOOLEAN");
+        rule.setNullable(false);
+
+        java.util.Random rnd = new java.util.Random(42);
+        boolean seenTrue = false;
+        boolean seenFalse = false;
+        for (int i = 0; i < 200; i++) {
+            Object val = method.invoke(dataGeneratorService, rule, i, 0, rnd, new java.util.HashMap<>());
+            assertNotNull(val);
+            assertTrue(val instanceof Boolean,
+                    "BOOLEAN 规则应产出 Boolean，实际 " + val.getClass().getName());
+            if ((Boolean) val) seenTrue = true; else seenFalse = true;
+        }
+        assertTrue(seenTrue && seenFalse, "200 次采样应同时覆盖 true/false");
+    }
 }

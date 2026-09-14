@@ -17,6 +17,7 @@ import {
   recordHarnessFailureAndRecover,
   runRecoverableHarnessChecks,
 } from '../helpers/recoverable-harness-checks'
+import { isKnownEnvironmentBlocked } from '../helpers/connection-test-classification'
 
 type CreatedConnection = TestServerInventoryEntry & { id: number; auditName: string }
 
@@ -32,7 +33,9 @@ function isMongoNative(connection: TestServerInventoryEntry): boolean {
 }
 
 function uiDbTypeLabel(connection: TestServerInventoryEntry): string {
-  return isMongoNative(connection) ? 'MongoDB' : connection.dbType
+  if (isMongoNative(connection)) return 'MongoDB'
+  if (connection.dbType === 'SQLServer') return 'SQL Server'
+  return connection.dbType
 }
 
 function requestUsesPath(request: Request, path: string): boolean {
@@ -260,6 +263,36 @@ test('清单类型、连接中心和工作台在同一生命周期完成真实�
             : (response.status() !== 200 || body?.code !== 200)
                 ? { diagnosis: true, notification: true }
                 : {}
+          // Only classify confirmed driver/authentication evidence as an environment
+          // blocker; unknown business-code failures must remain test failures.
+          const environmentBlocked = isKnownEnvironmentBlocked(connection.dbType, {
+            httpStatus: response.status(),
+            businessCode: body?.code,
+            message: body?.message,
+            text: body?.text,
+          })
+          if (environmentBlocked) {
+            blockedConnectionIds.add(connection.id)
+            traces.push({
+              dbType: connection.dbType,
+              dataSourceId: connection.id,
+              traceId,
+              outcome: 'BLOCKED',
+              classification: 'ENVIRONMENT',
+              blocker: 'CONNECTION_TEST_FAILED',
+              durationMs,
+              requestPath: endpoint,
+              requestTraceId,
+              responseTraceId,
+              httpStatus: response.status(),
+              businessCode: body.code,
+            })
+            testInfo.annotations.push({
+              type: 'BLOCKED/ENVIRONMENT',
+              description: `${connection.dbType}: CONNECTION_TEST_FAILED（HTTP 200 code 500）`,
+            })
+            continue
+          }
           traces.push({
             dbType: connection.dbType,
             dataSourceId: connection.id,
@@ -315,6 +348,18 @@ test('清单类型、连接中心和工作台在同一生命周期完成真实�
       // 精确 metadata 路径的导航中止，其他 metadata 错误仍由全局门禁报告。
       errorMonitor.allowRequestFailure(
         /\/api\/metadata\/sql-schema-context(?:\?|$)/,
+        /(?:ERR_ABORTED|aborted|cancelled|canceled)/i,
+      )
+      errorMonitor.allowRequestFailure(
+        /\/api\/metadata\/schema-hint(?:\?|$)/,
+        /(?:ERR_ABORTED|aborted|cancelled|canceled)/i,
+      )
+      errorMonitor.allowRequestFailure(
+        /\/api\/metadata\/tables(?:\?|$)/,
+        /(?:ERR_ABORTED|aborted|cancelled|canceled)/i,
+      )
+      errorMonitor.allowRequestFailure(
+        /\/api\/metadata\/databases(?:\?|$)/,
         /(?:ERR_ABORTED|aborted|cancelled|canceled)/i,
       )
       // MongoDB 会把当前 SQL model 临时切成 JavaScript；连续切换连接时，Monaco

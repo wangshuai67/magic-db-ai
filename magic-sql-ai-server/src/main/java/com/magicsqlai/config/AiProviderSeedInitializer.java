@@ -63,10 +63,11 @@ public class AiProviderSeedInitializer {
                     INSERT INTO ai_provider_config
                         (provider_key, provider_name, provider_type, base_url, completions_path, model,
                          temperature, max_tokens, timeout_seconds, is_default, is_builtin, enabled, region, sort_order)
-                    VALUES (?, ?, ?, ?, ?, ?, 0.2, 8000, 60, 0, 1, 1, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, 8000, 60, 0, 1, 1, ?, ?)
                     """,
                     preset.providerKey(), preset.providerName(), preset.providerType(),
                     preset.baseUrl(), preset.completionsPath(), preset.defaultModel(),
+                    defaultTemperatureOf(preset),
                     preset.region(), preset.sortOrder());
             inserted++;
         }
@@ -106,7 +107,17 @@ public class AiProviderSeedInitializer {
                 WHERE provider_key = 'deepseek' AND model = 'deepseek-chat'
                 """, defaultModelOf("deepseek"));
 
-        // claude-3-5-sonnet is not a valid model id and always returns HTTP 400.
+        // Kimi Coding replaced the Moonshot API host and requires temperature=1.
+        // Match only the untouched historical seed so a user-edited provider remains intact.
+        n += jdbcTemplate.update("""
+                UPDATE ai_provider_config
+                SET base_url = ?, model = ?, temperature = 1
+                WHERE provider_key = 'kimi'
+                  AND base_url = 'https://api.moonshot.cn'
+                  AND model = 'kimi-latest'
+                  AND temperature = 0.2
+                """, defaultBaseUrlOf("kimi"), defaultModelOf("kimi"));
+
         n += jdbcTemplate.update("""
                 UPDATE ai_provider_config SET model = ?
                 WHERE provider_key = 'claude' AND model = 'claude-3-5-sonnet'
@@ -144,7 +155,15 @@ public class AiProviderSeedInitializer {
         return preset == null ? null : preset.defaultModel();
     }
 
-    /** 保证有且只有一个启用中的默认供应商。 */
+    private String defaultBaseUrlOf(String providerKey) {
+        AiProviderCatalog.Preset preset = AiProviderCatalog.find(providerKey);
+        return preset == null ? null : preset.baseUrl();
+    }
+
+    private double defaultTemperatureOf(AiProviderCatalog.Preset preset) {
+        return "kimi".equals(preset.providerKey()) ? 1.0 : 0.2;
+    }
+
     void ensureSingleDefault() {
         List<Long> defaults = jdbcTemplate.queryForList(
                 "SELECT id FROM ai_provider_config WHERE is_default = 1 AND enabled = 1 ORDER BY id",

@@ -34,17 +34,17 @@ class ResultQueryPreparedExecutionTest {
         jdbc.execute("CREATE TABLE people (id BIGINT PRIMARY KEY, name VARCHAR(100), score INT)");
         jdbc.update("INSERT INTO people VALUES (?, ?, ?)", 1, "Alice", 90);
         jdbc.update("INSERT INTO people VALUES (?, ?, ?)", 2, "Bob", 70);
-        jdbc.update("INSERT INTO people VALUES (?, ?, ?)", 3, "A%_\\' OR 1=1 --", 80);
+        jdbc.update("INSERT INTO people VALUES (?, ?, ?)", 3, "A%_!\\' OR 1=1 --", 80);
     }
 
     @Test
     @SuppressWarnings("unchecked")
-    void preparedPageBindsInjectionLikeValueAndPaginationParameters() throws Exception {
+    void preparedPageAndCountExecuteEscapedLikeWithSpecialCharacters() throws Exception {
         ResultQueryDTO dto = query();
         ResultFilterRuleDTO filter = new ResultFilterRuleDTO();
         filter.setColumn("NAME");
-        filter.setOperator("EQ");
-        filter.setValue("A%_\\' OR 1=1 --");
+        filter.setOperator("CONTAINS");
+        filter.setValue("A%_!\\' OR 1=1 --");
         dto.setFilters(List.of(filter));
         dto.setSorts(new ArrayList<>());
         dto.setLimit(10);
@@ -59,6 +59,11 @@ class ResultQueryPreparedExecutionTest {
         assertEquals(1, rows.size());
         assertEquals(3, ((Number) rows.get(0).get("ID")).intValue());
         assertFalse(compiled.previewSql().contains("OR 1=1"));
+        assertTrue(compiled.filteredSql().contains("LIKE ? ESCAPE '!'"));
+
+        ResultQueryCompiler.CompileResult countCompiled = compiler.compile(dto, "H2", true);
+        long total = (long) invoke("executePreparedCount", countCompiled.pageSql(), countCompiled.parameters());
+        assertEquals(1L, total);
     }
 
     @Test

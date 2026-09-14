@@ -1,6 +1,7 @@
 import { expect, test, type APIRequestContext, type APIResponse, type Locator, type Page } from '../fixtures/authenticated.fixture'
 import { apiExecuteSelect, apiGetDatabases, apiTestConnection } from '../helpers/api-helpers'
-import { cleanupDataSource, prepareToolDataSource, runToolCleanupLifo } from '../helpers/tools-helpers'
+import { cleanupDataSource, prepareConfiguredToolDataSource, runToolCleanupLifo } from '../helpers/tools-helpers'
+import { requireFourDbConfigs, type FourDbEngine } from '../config/four-db-matrix'
 
 test.skip(!/^(1|true|yes|on)$/i.test(process.env.ENABLE_REAL_DB_TESTS?.trim() || ''), '真实 DB 测试需显式开启')
 test.use({ trace: 'off', screenshot: 'off', video: 'off' })
@@ -252,6 +253,21 @@ async function openMonitorEntry(
   }
 }
 
+async function updateMonitorDataSource(
+  request: APIRequestContext,
+  id: number,
+  base: Record<string, unknown>,
+  patch: Record<string, unknown> = {},
+): Promise<void> {
+  const response = await request.put(`${API_BASE_URL.replace(/\/api$/, '')}/api/datasource/${id}`, {
+    data: { ...base, ...patch },
+    timeout: 30_000,
+  })
+  const body = await response.json() as { code?: number; message?: string }
+  expect(response.ok(), body.message).toBe(true)
+  expect(body.code, body.message).toBe(200)
+}
+
 async function refreshProcessUntilVisible(dialog: Locator, marker: string): Promise<Locator> {
   const page = dialog.page()
   const row = dialog.locator('.el-table__row').filter({ hasText: marker }).first()
@@ -281,7 +297,9 @@ async function readProcessIdFromRow(row: Locator): Promise<string> {
  * 按方言参数化，方言相关的期望值集中放在这里。
  */
 type MonitorDialect = {
-  /** databases.ts 里的 dbType */
+  /** 四库发布门禁里的引擎标识 */
+  engine: FourDbEngine
+  /** 产品数据源使用的 dbType */
   dbType: string
   /** 面板 .conn-info 里显示的类型文本 */
   connInfoLabel: string
@@ -304,18 +322,21 @@ type MonitorDialect = {
 
 const MONITOR_DIALECTS: MonitorDialect[] = [
   {
-    dbType: 'Percona Server for MySQL',
+    engine: 'MySQL',
+    dbType: 'MySQL',
     connInfoLabel: 'MySQL',
     knownVariable: 'max_connections',
     longQuery: marker => `SELECT SLEEP(60) /* ${marker} */`,
   },
   {
+    engine: 'PostgreSQL',
     dbType: 'PostgreSQL',
     connInfoLabel: 'PostgreSQL',
     knownVariable: 'max_connections',
     longQuery: marker => `SELECT pg_sleep(60) /* ${marker} */`,
   },
   {
+    engine: 'SQLServer',
     dbType: 'SQLServer',
     connInfoLabel: 'SQLServer',
     // sys.configurations 里没有 max_connections，对应项叫 user connections
@@ -331,6 +352,7 @@ const MONITOR_DIALECTS: MonitorDialect[] = [
       `(SELECT TOP 16 name FROM sys.all_objects) c ORDER BY NEWID()`,
   },
   {
+    engine: 'Oracle',
     dbType: 'Oracle',
     connInfoLabel: 'Oracle',
     // v$parameter 用 sessions 而不是 max_connections
@@ -344,17 +366,21 @@ const MONITOR_DIALECTS: MonitorDialect[] = [
   },
 ]
 
+function requireMonitorConfig(dialect: MonitorDialect) {
+  const target = requireFourDbConfigs().find(candidate => candidate.engine === dialect.engine)
+  if (!target) throw new Error(`四库监控门禁缺少 ${dialect.engine} 配置`)
+  return target.config
+}
+
 test.describe('真实 DB - 服务器监控与 Kill 加固', () => {
   for (const dialect of MONITOR_DIALECTS) {
     test(`[${dialect.dbType}] 连接节点七个入口、真实刷新、区域恢复、连接切换和定时器清理`, async ({ page, request }) => {
       test.setTimeout(180_000)
-      let prepared: Awaited<ReturnType<typeof prepareToolDataSource>>
-      try {
-        prepared = await prepareToolDataSource(request, 'server-monitor-entry', dialect.dbType)
-      } catch (error) {
-        test.skip(true, `${dialect.dbType} 无可用配置：${(error as Error).message}`)
-        return
-      }
+      const prepared = await prepareConfiguredToolDataSource(
+        request,
+        'server-monitor-entry',
+        requireMonitorConfig(dialect),
+      )
       const { dsId, name, db } = prepared
 
       try {
@@ -455,6 +481,33 @@ test.describe('真实 DB - 服务器监控与 Kill 加固', () => {
           dialog.locator('.el-table__row').filter({ hasText: dialect.knownVariable }).first(),
         ).toBeVisible({ timeout: 30_000 })
 
+        await updateMonitorDataSource(request, dsId, { ...db, name }, {
+          host: '127.0.0.1',
+          port: 1,
+          url: dialect.engine === 'SQLServer'
+            ? 'jdbc:sqlserver://127.0.0.1:1;databaseName=master;encrypt=false;loginTimeout=2'
+            : undefined,
+        })
+        const failedStatus = page.waitForResponse(response =>
+          response.url().includes('/api/monitoring/status') && response.url().includes(`dataSourceId=${dsId}`),
+        { timeout: 30_000 })
+        await dialog.getByRole('button', { name: '刷新状态' }).click()
+        const failedStatusResponse = await failedStatus
+        const failedStatusBody = await failedStatusResponse.json() as { code?: number; message?: string }
+        expect(failedStatusBody.code, '真实断线后的监控状态请求不能报告成功').not.toBe(200)
+        const statusAlert = dialog.locator('.status-region .el-alert--error')
+        await expect(statusAlert).toBeVisible({ timeout: 30_000 })
+
+        await updateMonitorDataSource(request, dsId, { ...db, name })
+        const recoveredStatus = page.waitForResponse(response =>
+          response.url().includes('/api/monitoring/status') && response.url().includes(`dataSourceId=${dsId}`),
+        )
+        await statusAlert.getByRole('button', { name: '重试' }).click()
+        const recoveredStatusBody = await (await recoveredStatus).json() as { code?: number; message?: string }
+        expect(recoveredStatusBody.code, recoveredStatusBody.message).toBe(200)
+        await expect(statusAlert).toBeHidden({ timeout: 30_000 })
+        await expect(dialog.locator('.metrics-grid')).toBeVisible({ timeout: 30_000 })
+
         const sqliteOptionName = '演示：SQLite 示例库（内置）'
         await selectMonitorConnection(page, dialog, sqliteOptionName)
         await expect(dialog).toContainText('SQLite 是嵌入式数据库，不支持服务器进程、慢查询、变量监控和 Kill。')
@@ -499,11 +552,10 @@ test.describe('真实 DB - 服务器监控与 Kill 加固', () => {
   // 进程 ID 结束后可能被复用，禁止再向已经结束的旧 ID 发送 Kill。
   test('[MySQL] 长查询被 UI Kill，仅终止本轮进程且连接恢复', async ({ page, request }) => {
     test.setTimeout(150_000)
-    const { dsId, name, db, runId } = await prepareToolDataSource(
+    const { dsId, name, db, runId } = await prepareConfiguredToolDataSource(
       request,
       'server-monitor-kill',
-      'Percona Server for MySQL',
-      'magic_test',
+      requireMonitorConfig(MONITOR_DIALECTS.find(dialect => dialect.engine === 'MySQL')!),
     )
     const killMarker = `mdb_e2e_${runId}_server_monitor_kill`
     expect(killMarker).toMatch(/^mdb_e2e_[a-z0-9_]+_server_monitor_kill$/)
@@ -577,16 +629,14 @@ test.describe('真实 DB - 服务器监控与 Kill 加固', () => {
   // "Query execution was interrupted" 文案），不适合直接套到其他方言。
   // 这里为非 MySQL 方言补一条只覆盖 Kill 主路径的用例：
   // 起长查询 → 在 UI 进程列表里找到 → Kill → 确认真的消失。
-  for (const dialect of MONITOR_DIALECTS.filter(d => d.dbType !== 'Percona Server for MySQL' && d.longQuery)) {
+  for (const dialect of MONITOR_DIALECTS.filter(d => d.engine !== 'MySQL' && d.longQuery)) {
     test(`[${dialect.dbType}] 真实长查询能在 UI 进程列表里被 Kill 掉`, async ({ page, request }) => {
       test.setTimeout(180_000)
-      let prepared: Awaited<ReturnType<typeof prepareToolDataSource>>
-      try {
-        prepared = await prepareToolDataSource(request, 'server-monitor-kill', dialect.dbType)
-      } catch (error) {
-        test.skip(true, `${dialect.dbType} 无可用配置：${(error as Error).message}`)
-        return
-      }
+      const prepared = await prepareConfiguredToolDataSource(
+        request,
+        'server-monitor-kill',
+        requireMonitorConfig(dialect),
+      )
       const { dsId, name, db, runId } = prepared
 
       try {
@@ -635,9 +685,9 @@ test.describe('真实 DB - 服务器监控与 Kill 加固', () => {
         await expect(killMessage, 'Kill 必须给出成功提示；出现错误提示说明后端没杀掉')
           .not.toHaveClass(/el-message--error/)
 
-        // Oracle 杀掉会话后 SID 会被新会话复用（serial# 递增），按进程 ID 判
-        // "消失"永远等不到；按 marker 判才准——那条被杀的查询不会再出现。
-        if (dialect.dbType === 'Oracle') {
+        // Oracle SID 与 SQL Server session_id 都可能被连接池的新会话快速复用；
+        // Kill 的正确终态是本轮唯一 SQL marker 消失，而不是数字 ID 永远不存在。
+        if (dialect.dbType === 'Oracle' || dialect.dbType === 'SQLServer') {
           await waitForProcessMarkerGone(request, dsId, killMarker, 40_000)
         } else {
           await waitForProcessGone(request, dsId, liveUiProcessId, 40_000)

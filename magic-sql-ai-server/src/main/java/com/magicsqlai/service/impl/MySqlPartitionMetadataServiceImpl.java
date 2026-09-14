@@ -54,7 +54,7 @@ public class MySqlPartitionMetadataServiceImpl implements MySqlPartitionMetadata
             throw new BusinessException("数据源不存在");
         }
         if (!isNativeMySql(config.getDbType())) {
-            throw new BusinessException("当前仅支持原生 MySQL 分区元数据");
+            throw new BusinessException("当前仅支持 MySQL 兼容分区元数据");
         }
 
         JdbcTemplate jdbc = jdbcTemplate(config);
@@ -65,7 +65,12 @@ public class MySqlPartitionMetadataServiceImpl implements MySqlPartitionMetadata
     }
 
     static boolean isNativeMySql(String dbType) {
-        return dbType != null && "MYSQL".equals(dbType.trim().toUpperCase(Locale.ROOT));
+        if (dbType == null) return false;
+        String normalized = dbType.trim().toUpperCase(Locale.ROOT).replaceAll("[ _-]", "");
+        return normalized.equals("MYSQL")
+                || normalized.equals("MARIADB")
+                || normalized.equals("PERCONA")
+                || normalized.equals("PERCONASERVERFORMYSQL");
     }
 
     static List<MySqlPartitionVO> mapRows(ResultSet rs) throws SQLException {

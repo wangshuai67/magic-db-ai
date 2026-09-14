@@ -1,4 +1,5 @@
 import io
+import json
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -12,6 +13,57 @@ import tests.utils as u
 class TestFrameworkStatusTest(unittest.TestCase):
     def setUp(self):
         u.reset_counters()
+
+    def test_request_and_response_logs_redact_authentication_fields(self):
+        messages = []
+        request_secrets = (
+            "request-password",
+            "request-api-key",
+            "request-token",
+            "request-uri-password",
+        )
+        response_secrets = (
+            "response-password",
+            "response-authorization",
+            "response-uri-password",
+            "response-property-password",
+        )
+        body = {
+            "host": "db.example.test",
+            "dbType": "MYSQL",
+            "sql": "SELECT 1",
+            "password": request_secrets[0],
+            "apiKey": request_secrets[1],
+            "connectionString": (
+                f"jdbc:mysql://tester:{request_secrets[3]}@db.example.test:3306/sample"
+            ),
+        }
+        params = {"access_token": request_secrets[2], "database": "sample"}
+        response = type("Response", (), {
+            "status_code": 200,
+            "text": json.dumps({
+                "host": "db.example.test",
+                "sql": "SELECT 1",
+                "password": response_secrets[0],
+                "Authorization": f"Bearer {response_secrets[1]}",
+                "connectionString": (
+                    f"jdbc:postgresql://tester:{response_secrets[2]}@db.example.test/sample;"
+                    f"password={response_secrets[3]}"
+                ),
+            }),
+        })()
+
+        with patch.object(u._log, "info", side_effect=messages.append):
+            u._log_req("POST", "http://api.example.test/query", params=params, body=body)
+            u._log_res("POST", "http://api.example.test/query", response)
+
+        log_text = "\n".join(messages)
+        for secret in request_secrets + response_secrets:
+            self.assertNotIn(secret, log_text)
+        self.assertIn("db.example.test", log_text)
+        self.assertIn("MYSQL", log_text)
+        self.assertIn("SELECT 1", log_text)
+        self.assertIn("***", log_text)
 
     def test_registered_modules_are_unique_importable_and_have_test_all(self):
         module_names = [module_name for _, module_name in runner.MODULES]

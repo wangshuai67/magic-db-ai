@@ -84,6 +84,25 @@ class SqlExecutorCapabilityGuardTest {
     }
 
     @Test
+    void clickHouseRegularDmlIsRejectedButServerImportGuardAllowsIt() {
+        BusinessException regular = assertThrows(
+                BusinessException.class,
+                () -> invokeGuard("CLICKHOUSE", "INSERT INTO t VALUES (1)", false));
+        assertEquals(422, regular.getCode());
+        assertTrue(regular.getMessage().contains("表数据编辑"), regular.getMessage());
+
+        // 导入是仅服务端内部入口：能力清单 importData=true 时允许 INSERT，
+        // HTTP 普通 execute 仍由上面的三参数 guard 拒绝。
+        ReflectionTestUtils.invokeMethod(
+                service,
+                "enforceExecutionCapabilities",
+                "CLICKHOUSE",
+                List.of("INSERT INTO t VALUES (1)"),
+                dto("CLICKHOUSE", "INSERT INTO t VALUES (1)", false),
+                true);
+    }
+
+    @Test
     void mysqlFamilyProfileKeepsWriteCapabilitiesOpen() {
         invokeGuard("MYSQL", "INSERT INTO t VALUES (1)", false);
         invokeGuard("MYSQL", "CREATE TABLE t (id INT)", false);

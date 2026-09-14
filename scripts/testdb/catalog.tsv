@@ -1,0 +1,46 @@
+# key	display	compose_file	profile	service	endpoint	auth	note
+mysql	MySQL	docker-compose.test.yml	default	mysql	127.0.0.1:13306	magic/Sample_Magic_2026	MySQL 8.4
+mariadb	MariaDB	docker-compose.test.yml	default	mariadb	127.0.0.1:13307	magic/Sample_Magic_2026	MariaDB 11.8
+postgresql	PostgreSQL	docker-compose.test.yml	default	postgres	127.0.0.1:15432	magic/Sample_Magic_2026	alias: postgres
+clickhouse	ClickHouse	docker-compose.test.yml	default	clickhouse	127.0.0.1:18123	magic/Sample_Magic_2026	HTTP; native 19000
+sqlserver	SQL Server	docker-compose.test.yml	heavy	sqlserver	127.0.0.1:11433	sa/Sample_Magic_2026	heavy
+oracle	Oracle Free	docker-compose.test.yml	heavy	oracle	127.0.0.1:11521	system/Sample_Magic_2026	heavy
+
+iotdb	Apache IoTDB	docker-compose.extended-db.test.yml	default	iotdb	127.0.0.1:16667	root/root	JDBC
+kwdb	KWDB	docker-compose.extended-db.test.yml	p1	kwdb	127.0.0.1:22657	insecure	PostgreSQL wire
+
+greatsql	GreatSQL	docker-compose.extended-db.test.yml	p1	greatsql	127.0.0.1:13308	magic/Sample_Magic_2026	MySQL wire
+questdb	QuestDB	docker-compose.extended-db.test.yml	p1	questdb	127.0.0.1:18812	admin/quest	PostgreSQL wire
+manticore	Manticore Search	docker-compose.extended-db.test.yml	p1	manticore	127.0.0.1:19306	no password	MySQL wire; HTTP 19308
+trino	Trino	docker-compose.extended-db.test.yml	p1	trino	127.0.0.1:18090	user magic	memory.default
+
+redis	Redis	docker-compose.representative-db.test.yml	core	redis	127.0.0.1:26379	Sample_Magic_2026	RESP
+mongodb	MongoDB	docker-compose.representative-db.test.yml	core	mongodb	127.0.0.1:27027	magic/Sample_Magic_2026	admin auth DB
+meilisearch	Meilisearch	docker-compose.representative-db.test.yml	core	meilisearch	127.0.0.1:17700	Sample_Magic_2026_Meili_Key	HTTP
+cockroachdb	CockroachDB	docker-compose.representative-db.test.yml	core	cockroachdb	127.0.0.1:22658	insecure	PostgreSQL wire; Web 18085
+dolt	Dolt	docker-compose.representative-db.test.yml	core	dolt	127.0.0.1:13309	magic/Sample_Magic_2026	MySQL wire
+rqlite	RQLite	docker-compose.representative-db.test.yml	core	rqlite	127.0.0.1:14001	no auth	HTTP
+firebird	Firebird	docker-compose.representative-db.test.yml	core	firebird	127.0.0.1:13050	magic/Sample_Magic_2026	magic_test.fdb
+etcd	etcd	docker-compose.representative-db.test.yml	core	etcd	127.0.0.1:12379	no auth	HTTP/gRPC
+zookeeper	ZooKeeper	docker-compose.representative-db.test.yml	core	zookeeper	127.0.0.1:12181	no auth	client port
+consul	Consul KV	docker-compose.representative-db.test.yml	core	consul	127.0.0.1:18500	no auth	HTTP
+cassandra	Cassandra	docker-compose.representative-db.test.yml	heavy	cassandra	127.0.0.1:19042	cassandra/cassandra	CQL
+elasticsearch	Elasticsearch	docker-compose.representative-db.test.yml	heavy	elasticsearch	127.0.0.1:19201	no auth	HTTP
+easysearch	Easysearch	docker-compose.representative-db.test.yml	heavy	easysearch	127.0.0.1:19202	admin/Sample@Magic2026	HTTPS
+databend	Databend	docker-compose.representative-db.test.yml	heavy	databend	127.0.0.1:13310	root/no password	MySQL wire; HTTP 18001
+neo4j	Neo4j	docker-compose.representative-db.test.yml	heavy	neo4j	127.0.0.1:17688	neo4j/Sample_Magic_2026	Bolt; HTTP 17475
+doris	Apache Doris	docker-compose.representative-db.test.yml	heavy	doris	127.0.0.1:19030	root/no password	image pending; SelectDB protocol precheck
+spark	Apache Spark Thrift	docker-compose.representative-db.test.yml	heavy	spark-thrift	127.0.0.1:11000	user magic	image pending; alias: spark-thrift
+
+tidb	TiDB	docker-compose.vendor-db.test.yml	vendor	tidb	127.0.0.1:14000	root/no password	MySQL wire; status 18080
+oceanbase	OceanBase CE	docker-compose.vendor-db.test.yml	vendor	oceanbase	127.0.0.1:12881	root@sys/Sample_Magic_2026	MySQL wire
+opengauss	openGauss	docker-compose.vendor-db.test.yml	vendor	opengauss	127.0.0.1:15433	magic/Sample@Magic2026	PostgreSQL wire
+starrocks	StarRocks	docker-compose.vendor-db.test.yml	vendor	starrocks	127.0.0.1:19031	root/no password	MySQL wire; FE Web 18031
+tdengine	TDengine	docker-compose.vendor-db.test.yml	vendor	tdengine	127.0.0.1:16030	root/taosdata	native; REST 16041
+hive	Apache Hive	docker-compose.vendor-db.test.yml	vendor	hive	127.0.0.1:11001	user magic	HiveServer2
+influxdb	InfluxDB	docker-compose.vendor-db.test.yml	vendor	influxdb	127.0.0.1:18086	magic/Sample_Magic_2026	org magic; bucket magic_test
+nacos	Nacos	docker-compose.vendor-db.test.yml	vendor	nacos	127.0.0.1:18849	no auth	HTTP; gRPC 19849
+kingbase	KingBaseES	docker-compose.vendor-db.test.yml	vendor	kingbase	127.0.0.1:25434	system/Sample_Magic_2026	community image
+
+dm	DM8	docker-compose.vendor-db.test.yml	vendor	dm8	127.0.0.1:15236	SYSDBA/Sample_Magic_2026	alias: dm8; community image
+gbase	GBase 8s	docker-compose.vendor-db.test.yml	vendor	gbase8s	127.0.0.1:19089	image defaults	alias: gbase8s; Informix protocol

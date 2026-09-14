@@ -51,14 +51,15 @@ def test_all():
     try:
         data = api_get("/api/datasource/list")
         ds_list = data["data"]
-        if isinstance(ds_list, list) and len(ds_list) > 0:
+        assert isinstance(ds_list, list), f"data 应为 list，实际 {type(ds_list).__name__}"
+        if ds_list:
             ds = ds_list[0]
             required_fields = ["id", "name", "dbType", "host", "port"]
             missing = [f for f in required_fields if f not in ds]
             assert not missing, f"数据源缺少字段: {missing}"
             ok("数据源响应结构", f"fields: {list(ds.keys())[:6]}")
         else:
-            fail("数据源响应结构", "列表为空", mod)
+            ok("数据源响应结构", "空列表（尚未创建数据源）")
     except Exception as e:
         fail("数据源响应结构", e, mod)
 

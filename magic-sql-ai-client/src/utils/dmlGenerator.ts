@@ -69,7 +69,15 @@ function sqlValue(v: unknown, dbType?: string): string {
   const s = String(v)
   // 纯数字字符串不加引号，避免数字列类型不匹配（如 INT 列插入 '2' 在某些严格模式下会警告）
   if (/^-?\d+(\.\d+)?$/.test(s)) return s
-  return `'${s.replace(/'/g, "''")}'`
+  const upper = (dbType || 'MYSQL').toUpperCase().replace(/[\s_-]/g, '')
+  const escapedBackslashes = ['MYSQL', 'MARIADB', 'TIDB', 'OCEANBASE', 'PERCONA', 'GREATSQL']
+    .includes(upper)
+    ? s.replace(/\\/g, '\\\\')
+    : s
+  const unicodePrefix = ['SQLSERVER', 'MSSQL', 'AZURESQL', 'AZURESYNAPSE', 'BABELFISH'].includes(upper)
+    ? 'N'
+    : ''
+  return `${unicodePrefix}'${escapedBackslashes.replace(/'/g, "''")}'`
 }
 
 export interface CellChange {

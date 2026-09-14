@@ -116,7 +116,7 @@ public class ExplainPlanServiceImpl implements ExplainPlanService {
                 } else if (dbType.contains("SQLITE") || dbType.contains("DUCKDB")) {
                     return explainSQLite(session, coreSql);
                 } else if (dbType.contains("ORACLE") || dbType.contains("DM") || dbType.contains("KINGBASE")) {
-                    return explainOracle(session, coreSql);
+                    return explainOracle(session, coreSql, dbType);
                 } else if (dbType.contains("SQLSERVER") || dbType.contains("AZURE_SQL")
                         || dbType.contains("AZURE_SYNAPSE") || dbType.contains("BABELFISH")) {
                     return explainSqlServer(session, coreSql);
@@ -345,6 +345,20 @@ public class ExplainPlanServiceImpl implements ExplainPlanService {
     // ── Oracle / DM / KingBase: EXPLAIN PLAN FOR ─────────────────────────────
 
     private ExplainPlanVO explainOracle(ExplainSession session, String sql) {
+        return explainOracle(session, sql, "ORACLE");
+    }
+
+    private ExplainPlanVO explainOracle(ExplainSession session, String sql, String dbType) {
+        if (dbType.contains("DM")) {
+            // DM8（V8 实测 <private-DM-host>:5237）：
+            // - EXPLAIN PLAN FOR → errorCode=-2007 语法错误（不支持）
+            // - 无 DBMS_XPLAN / PLAN_TABLE（所有 schema 查无此表）
+            // - ET('...') 表函数 → 语法错误（需服务器 INI 开启，共享实例不可改）
+            // - V$SQL_PLAN 需 DBA 权限，业务账号无权
+            // EXPLAIN <sql> 语法可执行但不产出可读结果集（JDBC 返回 0 行）。
+            // 结论：当前部署形态下 DM 无法提供执行计划，显式失败而非空数据假成功。
+            throw new BusinessException("DM 当前部署不支持执行计划查询（ET 未开启且无 V$ 权限）");
+        }
         ExplainPlanVO vo = new ExplainPlanVO();
         try {
             session.execute("EXPLAIN PLAN FOR " + sql);

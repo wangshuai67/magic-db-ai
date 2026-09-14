@@ -68,7 +68,26 @@ public class ResultQueryCompiler {
         List<BoundParameter> pageParameters = new ArrayList<>(filterParameters);
         String upperDb = normalizeDbType(dbType);
         String pageSql;
-        if ("QUESTDB".equals(upperDb)) {
+        if (isRownumDialect(upperDb)) {
+            String pageAlias = SqlIdentifierUtils.quoteId("magic_page", dbType, false);
+            String projection = allowedColumns.stream()
+                    .map(column -> pageAlias + "." + SqlIdentifierUtils.quoteId(column, dbType, false))
+                    .collect(java.util.stream.Collectors.joining(", "));
+            if (offset == 0) {
+                pageSql = "SELECT " + projection + " FROM (\n" + sortedSql + "\n) " + pageAlias
+                        + "\nWHERE ROWNUM <= ?";
+                pageParameters.add(BoundParameter.untyped(limit));
+            } else {
+                String innerAlias = SqlIdentifierUtils.quoteId("magic_page_inner", dbType, false);
+                String rowAlias = SqlIdentifierUtils.quoteId("magic_page_rn", dbType, false);
+                pageSql = "SELECT " + projection + " FROM (\nSELECT " + innerAlias + ".*, ROWNUM " + rowAlias
+                        + " FROM (\n" + sortedSql + "\n) " + innerAlias
+                        + "\nWHERE ROWNUM <= ?\n) " + pageAlias
+                        + "\nWHERE " + pageAlias + "." + rowAlias + " > ?";
+                pageParameters.add(BoundParameter.untyped((long) offset + limit));
+                pageParameters.add(BoundParameter.untyped(offset));
+            }
+        } else if ("QUESTDB".equals(upperDb)) {
             // QuestDB LIMIT m,n returns (m,n], so n is the absolute upper bound.
             pageSql = sortedSql + "\nLIMIT ?,?";
             pageParameters.add(BoundParameter.untyped(offset));
@@ -125,11 +144,11 @@ public class ResultQueryCompiler {
                 case "GTE" -> expression = bindOne(ref + " >= ?", column, rule.getValue(), columnType, parameters);
                 case "LT" -> expression = bindOne(ref + " < ?", column, rule.getValue(), columnType, parameters);
                 case "LTE" -> expression = bindOne(ref + " <= ?", column, rule.getValue(), columnType, parameters);
-                case "CONTAINS" -> expression = bindOne(ref + " LIKE ? ESCAPE '\\\\'", column,
+                case "CONTAINS" -> expression = bindOne(ref + " LIKE ? ESCAPE '!'", column,
                         "%" + escapeLike(rule.getValue()) + "%", columnType, parameters);
-                case "STARTS_WITH" -> expression = bindOne(ref + " LIKE ? ESCAPE '\\\\'", column,
+                case "STARTS_WITH" -> expression = bindOne(ref + " LIKE ? ESCAPE '!'", column,
                         escapeLike(rule.getValue()) + "%", columnType, parameters);
-                case "ENDS_WITH" -> expression = bindOne(ref + " LIKE ? ESCAPE '\\\\'", column,
+                case "ENDS_WITH" -> expression = bindOne(ref + " LIKE ? ESCAPE '!'", column,
                         "%" + escapeLike(rule.getValue()), columnType, parameters);
                 case "BETWEEN" -> {
                     requireValue(rule.getValue(), operator);
@@ -270,7 +289,7 @@ public class ResultQueryCompiler {
 
     private static String escapeLike(Object value) {
         requireValue(value, "LIKE");
-        return String.valueOf(value).replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
+        return String.valueOf(value).replace("!", "!!").replace("%", "!%").replace("_", "!_");
     }
 
     private static String cleanSql(String sql) {
@@ -355,9 +374,12 @@ public class ResultQueryCompiler {
         }
     }
 
+    private static boolean isRownumDialect(String dbType) {
+        return dbType.equals("ORACLE") || dbType.equals("DM") || dbType.equals("OCEANBASEORACLE");
+    }
+
     private static boolean isOffsetFetchDialect(String dbType) {
-        return dbType.contains("SQLSERVER") || dbType.contains("ORACLE") || dbType.equals("DM")
-                || dbType.contains("DB2") || dbType.contains("KINGBASE");
+        return dbType.contains("SQLSERVER") || dbType.contains("DB2") || dbType.contains("KINGBASE");
     }
 
     private static String normalizeDbType(String dbType) {

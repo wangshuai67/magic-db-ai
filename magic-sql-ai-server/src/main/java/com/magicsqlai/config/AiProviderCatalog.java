@@ -73,9 +73,9 @@ public final class AiProviderCatalog {
                 "domestic", 2, true));
 
         put(new Preset("kimi", "月之暗面 Kimi", "openai_compatible",
-                "https://api.moonshot.cn", "/v1/chat/completions", "kimi-latest",
+                "https://api.kimi.com/coding", "/v1/chat/completions", "kimi-for-coding",
                 "/v1/models", ModelsAuth.BEARER,
-                List.of("kimi-latest", "moonshot-v1-8k", "moonshot-v1-32k", "moonshot-v1-128k"),
+                List.of("kimi-for-coding", "kimi-for-coding-highspeed", "k3", "k3-256k"),
                 "domestic", 3, true));
 
         put(new Preset("glm", "智谱 AI GLM", "openai_compatible",

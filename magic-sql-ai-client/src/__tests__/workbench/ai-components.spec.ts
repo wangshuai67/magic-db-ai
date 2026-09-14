@@ -2,6 +2,7 @@ import { mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, h, nextTick } from 'vue'
 import AiPromptBar from '../../components/ai/AiPromptBar.vue'
+import AiTableDesignCard from '../../components/ai/AiTableDesignCard.vue'
 import AiQuickResponseCard from '../../components/ai/AiQuickResponseCard.vue'
 import AiMiniToolbar from '../../components/ai/AiMiniToolbar.vue'
 import AiContextPanel from '../../components/workbench/AiContextPanel.vue'
@@ -163,6 +164,29 @@ describe('AiQuickResponseCard', () => {
     expect(wrapper.find('.ai-quick-actions').exists()).toBe(false)
   })
 
+  it('disables all DDL actions when the generated DDL is incomplete', () => {
+    const wrapper = mount(AiTableDesignCard, {
+      props: {
+        visible: true,
+        actionType: 'design-table',
+        result: {
+          ddl: 'CREATE TABLE users (id INT, name VARCHAR(50)',
+          rawResponse: '```sql\nCREATE TABLE users (id INT, name VARCHAR(50)\n```',
+          explanation: 'incomplete',
+          columns: [],
+          tables: []
+        },
+        loading: false
+      } as any,
+      global: globalStubs()
+    })
+
+    expect(wrapper.find('.design-ddl-warning').text()).toContain('DDL 不完整')
+    const buttons = wrapper.findAll('.design-actions button')
+    expect(buttons).toHaveLength(4)
+    expect(buttons.every(button => button.attributes('disabled') !== undefined)).toBe(true)
+  })
+
   it('formats SQL actions and emits replace, append, newTab, and close', async () => {
     const wrapper = mount(AiQuickResponseCard, {
       props: {
@@ -186,6 +210,7 @@ describe('AiQuickResponseCard', () => {
     expect(wrapper.emitted('close')).toHaveLength(3)
   })
 })
+
 
 describe('AiPromptBar', () => {
   beforeEach(() => {

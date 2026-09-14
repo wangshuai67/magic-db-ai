@@ -7,18 +7,12 @@ from tests.utils import api_get, api_post, ok, fail, skip, run_module, get_modul
 def test_all():
     mod = get_module_name()
 
-    # 1. 数据源列表
-    #
-    # 列表非空是产品契约（内置 SQLite 示例库始终存在），MySQL 是否在列表里不是：
-    # MYSQL_DS_ID 只是 office/home 环境的 fixture 约定，换机器或 H2 元数据重建后
-    # 这条数据源可能根本没导入。以前这里无条件断言 MySQL 在列表中，
-    # 在只有 SQLite 的干净环境上会报 “未找到 MySQL id=174” —— 那是 fixture 缺失，
-    # 不是产品缺陷，且下面第 2/3 步本来就用 check_mysql_available() 做了环境跳过。
+    # 1. 数据源列表。新建元数据库允许为空；这里只验证列表契约。
     ds_list = []
     try:
         data = api_get("/api/datasource/list")
         ds_list = data["data"]
-        assert len(ds_list) > 0, "数据源列表为空"
+        assert isinstance(ds_list, list), f"data 应为 list，实际 {type(ds_list).__name__}"
         ok("数据源列表", f"共 {len(ds_list)} 个")
     except Exception as e:
         fail("数据源列表", e, mod)

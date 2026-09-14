@@ -530,7 +530,36 @@ public class DataExportServiceImpl implements DataExportService {
     }
 
     private String buildCountSql(ExportContext ctx) {
-        return "SELECT COUNT(*) FROM (" + ctx.querySql + ") export_count";
+        // SQL Server 不允许派生表内带 ORDER BY（"The ORDER BY clause is invalid in
+        // views, inline functions, derived tables..."）；count 与顺序无关，剥掉即可。
+        // 2026-09-10 四引擎导出实测：SQLServer 因用户 SQL 尾部 ORDER BY 创建任务 500。
+        String inner = ctx.querySql;
+        if (ctx.dbType != null && ctx.dbType.toUpperCase(Locale.ROOT).contains("SQLSERVER")) {
+            inner = stripTrailingOrderBy(inner);
+        }
+        return "SELECT COUNT(*) FROM (" + inner + ") export_count";
+    }
+
+    /** 剥离 SQL 尾部的顶层 ORDER BY 子句（不处理括号内的——count 包装只影响顶层）。 */
+    private String stripTrailingOrderBy(String sql) {
+        String trimmed = sql == null ? "" : sql.trim();
+        if (trimmed.endsWith(";")) {
+            trimmed = trimmed.substring(0, trimmed.length() - 1).trim();
+        }
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("\\)\\s*ORDER\\s+BY\\s+[^()]+$", java.util.regex.Pattern.CASE_INSENSITIVE)
+                .matcher(trimmed);
+        if (m.find()) {
+            return trimmed.substring(0, m.start() + 1);
+        }
+        // 无括号包裹的简单形态：... ORDER BY col1, col2（结尾处、顶层）
+        m = java.util.regex.Pattern
+                .compile("(^|[\\s)])ORDER\\s+BY\\s+[\\w\\s,.`\"\\[\\]]+$", java.util.regex.Pattern.CASE_INSENSITIVE)
+                .matcher(trimmed);
+        if (m.find() && m.start() > 0) {
+            return trimmed.substring(0, m.start());
+        }
+        return trimmed;
     }
 
     private String qualifiedTableName(DataExportRequest request, String dbType) {

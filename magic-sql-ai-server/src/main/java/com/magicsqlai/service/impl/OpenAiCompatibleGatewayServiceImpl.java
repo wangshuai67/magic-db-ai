@@ -90,7 +90,7 @@ public class OpenAiCompatibleGatewayServiceImpl implements LlmGatewayService {
                 maxTokens,
                 temperature
         );
-        AiChatResponse response = chat(request);
+        AiChatResponse response = chat(request, true);
         String content = response.message() == null ? null : response.message().content();
         if (content == null || content.isBlank()) {
             // 旧接口不接受纯工具调用/空文本响应，保持原异常语义
@@ -101,6 +101,10 @@ public class OpenAiCompatibleGatewayServiceImpl implements LlmGatewayService {
 
     @Override
     public AiChatResponse chat(AiChatRequest request) {
+        return chat(request, false);
+    }
+
+    private AiChatResponse chat(AiChatRequest request, boolean legacyText) {
         if (request == null || request.messages() == null || request.messages().isEmpty()) {
             throw new BusinessException("模型请求缺少消息内容");
         }
@@ -113,11 +117,19 @@ public class OpenAiCompatibleGatewayServiceImpl implements LlmGatewayService {
         Integer effectiveMaxTokens = requestedMaxTokens != null
                 ? (requestedMaxTokens == -1 ? null : requestedMaxTokens)
                 : resolvedProvider.maxTokens;
-        Double effectiveTemperature = request.temperature() != null ? request.temperature() : resolvedProvider.temperature;
+        Double effectiveTemperature = normalizeTemperature(resolvedProvider,
+                request.temperature() != null ? request.temperature() : resolvedProvider.temperature);
 
         // tools 为空时不发送 tools/tool_choice，保证旧接口 payload 与原语义一致
         List<ToolPayload> tools = request.hasTools() ? toToolPayloads(request.tools()) : null;
         String toolChoice = tools == null ? null : normalizeToolChoice(request.toolChoice());
+
+        // 已验证的 v4-flash 默认思考会耗尽快捷文本任务预算而不返回 content。
+        // 仅快捷文本入口显式关闭；Agent（即使没有 tools）保留模型默认行为。
+        Map<String, String> thinking = legacyText
+                && "deepseek".equalsIgnoreCase(resolvedProvider.providerName)
+                && "deepseek-v4-flash".equals(resolvedProvider.model)
+                ? Map.of("type", "disabled") : null;
 
         ChatCompletionRequest payload = new ChatCompletionRequest(
                 resolvedProvider.model,
@@ -125,7 +137,8 @@ public class OpenAiCompatibleGatewayServiceImpl implements LlmGatewayService {
                 effectiveTemperature,
                 effectiveMaxTokens,
                 tools,
-                toolChoice
+                toolChoice,
+                thinking
         );
 
         HttpHeaders headers = new HttpHeaders();
@@ -173,6 +186,17 @@ public class OpenAiCompatibleGatewayServiceImpl implements LlmGatewayService {
         return toolChoice.trim();
     }
 
+    private static Double normalizeTemperature(ResolvedProvider provider, Double temperature) {
+        if (temperature == null) {
+            return null;
+        }
+        if ("kimi".equalsIgnoreCase(provider.providerName)
+                && provider.baseUrl != null
+                && provider.baseUrl.toLowerCase().contains("api.kimi.com/coding")) {
+            return 1.0d;
+        }
+        return temperature;
+    }
     private static List<ToolPayload> toToolPayloads(List<AiToolDefinition> definitions) {
         List<ToolPayload> payloads = new ArrayList<>(definitions.size());
         for (AiToolDefinition def : definitions) {
@@ -268,7 +292,9 @@ public class OpenAiCompatibleGatewayServiceImpl implements LlmGatewayService {
                            Consumer<String> onToken, Runnable onComplete, Consumer<Throwable> onError) {
         ResolvedProvider rp = resolveProvider(provider);
         String url = normalizeUrl(rp.baseUrl, rp.completionsPath);
-        Double effectiveTemperature = temperature != null ? temperature : rp.temperature;
+        Double effectiveTemperature = normalizeTemperature(rp, temperature);
+        Map<String, String> thinking = "deepseek".equalsIgnoreCase(rp.providerName)
+                && "deepseek-v4-flash".equals(rp.model) ? Map.of("type", "disabled") : null;
 
         try {
             String requestBody = new ObjectMapper().writeValueAsString(new StreamingChatCompletionRequest(
@@ -276,7 +302,8 @@ public class OpenAiCompatibleGatewayServiceImpl implements LlmGatewayService {
                     List.of(Message.text("system", systemPrompt), Message.text("user", userPrompt)),
                     effectiveTemperature,
                     rp.maxTokens,
-                    true
+                    true,
+                    thinking
             ));
 
             HttpRequest request = HttpRequest.newBuilder()
@@ -420,7 +447,9 @@ public class OpenAiCompatibleGatewayServiceImpl implements LlmGatewayService {
             List<ToolPayload> tools,
             @JsonProperty("tool_choice")
             @JsonInclude(JsonInclude.Include.NON_NULL)
-            String toolChoice
+            String toolChoice,
+            @JsonInclude(JsonInclude.Include.NON_NULL)
+            Map<String, String> thinking
     ) {
     }
 
@@ -455,7 +484,9 @@ public class OpenAiCompatibleGatewayServiceImpl implements LlmGatewayService {
             @JsonProperty("max_tokens")
             @JsonInclude(JsonInclude.Include.NON_NULL)
             Integer maxTokens,
-            boolean stream
+            boolean stream,
+            @JsonInclude(JsonInclude.Include.NON_NULL)
+            Map<String, String> thinking
     ) {
     }
 
