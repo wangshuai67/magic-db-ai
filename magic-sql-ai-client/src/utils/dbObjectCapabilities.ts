@@ -125,6 +125,9 @@ const NO_SQL_ACTIONS: ActionMap = {
 const MYSQL_ROUTINE_TYPES = new Set([
   'MYSQL', 'MARIADB', 'TIDB', 'OCEANBASE', 'GOLDENDB', 'TDSQL', 'POLARDB', 'GREATSQL',
   'SINGLESTORE',
+  // Percona Server for MySQL 与 MySQL 完全同构，52/53/54 真实闭环 spec 在常驻实例验证；
+  // 显示名与规范码两种归一形态都要命中。
+  'PERCONA', 'PERCONASERVERFORMYSQL',
 ])
 const MYSQL_VIEW_ONLY_TYPES = new Set(['STARROCKS'])
 const PG_ROUTINE_TYPES = new Set([
@@ -142,7 +145,7 @@ const P1_CONSERVATIVE_TYPES = new Set([
   'VERTICA', 'TERADATA', 'EXASOL', 'HIGHGO', 'VASTBASE',
   // Protocol-compatible aliases with no live handshake yet — same conservative contract.
   'TIMESCALEDB', 'EDB', 'NEON', 'SUPABASE', 'RISINGWAVE', 'MATERIALIZE', 'CRATEDB',
-  'AURORAPOSTGRESQL', 'PERCONA', 'MATRIXONE', 'GREPTIMEDB', 'AURORAMYSQL',
+  'AURORAPOSTGRESQL', 'MATRIXONE', 'GREPTIMEDB', 'AURORAMYSQL',
   'AZURESQL', 'AZURESYNAPSE', 'BABELFISH', 'ORACLEAUTONOMOUS',
   'SCYLLADB', 'KYUUBI', 'STARBURST', 'BYCONITY',
 ])
@@ -184,6 +187,14 @@ const READ_ONLY_SQL_ACTIONS: ActionMap = {
 
 export function normalizeDbTypeName(dbType?: string): string {
   return String(dbType || '').trim().toUpperCase().replace(/[\s_-]+/g, '')
+}
+
+// MySQL 系分区元数据按 information_schema 查询，Percona 与 MySQL 完全同构；
+// MariaDB/TiDB 分区语义未实测，不在默认集合内。
+const MYSQL_PARTITION_CAPABLE_TYPES = new Set(['MYSQL', 'PERCONA', 'PERCONASERVERFORMYSQL'])
+
+export function supportsMySqlPartitions(dbType?: string): boolean {
+  return MYSQL_PARTITION_CAPABLE_TYPES.has(normalizeDbTypeName(dbType))
 }
 
 function cloneActions(actions: ActionMap): ActionMap {

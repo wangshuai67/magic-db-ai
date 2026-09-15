@@ -483,16 +483,19 @@ test.describe('MySQL AI boundary - real metadata/results with hermetic provider'
         rowCount: 2,
         tableName,
       })
-      expect(answerPayloads[0].sampleRows).toEqual([
-        expect.objectContaining({ region: 'north', amount: 12.5 }),
-        expect.objectContaining({ region: 'south', amount: 25.75 }),
+      // MySQL JDBC 将 DECIMAL 以字符串返回（"12.50"），断言前归一化为数值
+      const numericRows = (rows: unknown) => (Array.isArray(rows) ? rows : []).map(
+        (row: JsonRecord) => ({ region: row.region, amount: Number(row.amount) }))
+      expect(numericRows(answerPayloads[0].sampleRows)).toEqual([
+        { region: 'north', amount: 12.5 },
+        { region: 'south', amount: 25.75 },
       ])
       expect(metadataRequests.some(url => url.includes('/api/metadata/table-detail'))).toBe(true)
 
       const independent = await executeSelect(request, `SELECT region, amount FROM \`${tableName}\` ORDER BY id`)
-      expect(independent.data).toEqual([
-        expect.objectContaining({ region: 'north', amount: 12.5 }),
-        expect.objectContaining({ region: 'south', amount: 25.75 }),
+      expect(numericRows(independent.data)).toEqual([
+        { region: 'north', amount: 12.5 },
+        { region: 'south', amount: 25.75 },
       ])
     })
   })

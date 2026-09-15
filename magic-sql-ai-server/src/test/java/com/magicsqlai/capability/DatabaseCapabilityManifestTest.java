@@ -172,6 +172,15 @@ class DatabaseCapabilityManifestTest {
         DatabaseCapabilityDto percona = DatabaseCapabilityManifest.forType(DbTypeEnum.PERCONA);
         assertTrue(percona.features().tableDataEdit().supported());
         assertTrue(percona.features().ddl().supported());
+        // Percona 与 MySQL 全量同档：真实闭环 spec（52/53/54）在常驻实例上执行
+        // 存储过程/导入/跨库/事务，能力清单不得回退到保守别名档。
+        assertTrue(percona.features().routineExecution().supported());
+        assertTrue(percona.features().importData().supported());
+        assertTrue(percona.features().exportData().supported());
+        assertTrue(percona.features().systemSchemas().supported());
+        assertTrue(percona.features().crossDatabase().supported());
+        assertTrue(percona.features().transactions().supported());
+        assertTrue(percona.features().cancelQuery().supported());
 
         DatabaseCapabilityDto scylla = DatabaseCapabilityManifest.forType(DbTypeEnum.SCYLLADB);
         assertTrue(scylla.features().tableDataEdit().supported());

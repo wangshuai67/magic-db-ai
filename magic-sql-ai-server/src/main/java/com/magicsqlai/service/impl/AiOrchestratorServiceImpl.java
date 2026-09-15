@@ -1103,6 +1103,7 @@ public class AiOrchestratorServiceImpl implements AiOrchestratorService {
             dto.setErrorMessage(snapshot.getErrorMessage());
             dto.setDbType(snapshot.getDbType());
             dto.setModelProvider(snapshot.getModelProvider());
+            dto.setSchemaContext(snapshot.getSchemaContext());
             return fixSql(dto);
         }
 
@@ -1113,6 +1114,7 @@ public class AiOrchestratorServiceImpl implements AiOrchestratorService {
             dto.setDbType(snapshot.getDbType());
             dto.setExplainPlan(snapshot.getExplainPlan());
             dto.setModelProvider(snapshot.getModelProvider());
+            dto.setSchemaContext(snapshot.getSchemaContext());
             return optimizeSql(dto);
         }
 
@@ -1169,7 +1171,7 @@ public class AiOrchestratorServiceImpl implements AiOrchestratorService {
 
         // 7. 解释 SQL：有 selectedSql（兜底）
         if (snapshot.getSelectedSql() != null) {
-            return explainSql(snapshot.getSelectedSql(), snapshot.getModelProvider());
+            return explainSql(snapshot.getSelectedSql(), snapshot.getModelProvider(), snapshot.getSchemaContext());
         }
 
         throw new IllegalArgumentException("无法从 AiContextSnapshot 中推断 AI 任务类型，请至少提供 description、selectedSql、executedSql+columns 或 tableName+tableColumns 之一");

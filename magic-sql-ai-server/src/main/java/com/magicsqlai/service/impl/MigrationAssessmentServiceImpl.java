@@ -166,7 +166,8 @@ public class MigrationAssessmentServiceImpl implements MigrationAssessmentServic
             String upper = dbType.toUpperCase();
 
             if (upper.equals("MYSQL") || upper.equals("MARIADB") || upper.equals("TIDB") ||
-                upper.equals("OCEANBASE") || upper.equals("DORIS") || upper.equals("STARROCKS")) {
+                upper.equals("OCEANBASE") || upper.equals("DORIS") || upper.equals("STARROCKS") ||
+                upper.equals("PERCONA") || upper.equals("PERCONA SERVER FOR MYSQL")) {
                 return jdbc.queryForObject("SELECT VERSION()", String.class);
             }
 
@@ -660,6 +661,7 @@ public class MigrationAssessmentServiceImpl implements MigrationAssessmentServic
         String upper = dbType.toUpperCase();
         return upper.equals("MYSQL") || upper.equals("MARIADB") || upper.equals("TIDB")
                 || upper.equals("DORIS") || upper.equals("STARROCKS") || upper.equals("OCEANBASE")
+                || upper.equals("PERCONA") || upper.equals("PERCONA SERVER FOR MYSQL")
                 || upper.equals("POSTGRESQL") || upper.equals("OPENGAUSS") || upper.equals("GAUSSDB")
                 || upper.equals("KINGBASE") || upper.equals("KINGBASE_ES") || upper.equals("COCKROACHDB")
                 || upper.equals("ORACLE") || upper.equals("DM") || upper.equals("DAMENG")
@@ -670,7 +672,8 @@ public class MigrationAssessmentServiceImpl implements MigrationAssessmentServic
         String upper = dbType.toUpperCase();
 
         if (upper.equals("MYSQL") || upper.equals("MARIADB") || upper.equals("TIDB") ||
-            upper.equals("DORIS") || upper.equals("STARROCKS") || upper.equals("OCEANBASE")) {
+            upper.equals("DORIS") || upper.equals("STARROCKS") || upper.equals("OCEANBASE") ||
+            upper.equals("PERCONA") || upper.equals("PERCONA SERVER FOR MYSQL")) {
             return """
                 SELECT TABLE_NAME as table_name, COLUMN_NAME as column_name,
                        COLUMN_TYPE as data_type
@@ -879,7 +882,8 @@ public class MigrationAssessmentServiceImpl implements MigrationAssessmentServic
             issues.addAll(scanOracleProcedures(jdbc, targetDbType, diagnostics));
             issues.addAll(scanOracleTriggers(jdbc, targetDbType, diagnostics));
             issues.addAll(scanOracleSequences(jdbc, targetDbType, diagnostics));
-        } else if (upper.equals("MYSQL") || upper.equals("MARIADB")) {
+        } else if (upper.equals("MYSQL") || upper.equals("MARIADB")
+                || upper.equals("PERCONA") || upper.equals("PERCONA SERVER FOR MYSQL")) {
             issues.addAll(scanMySQLRoutines(jdbc, database, targetDbType, diagnostics));
             issues.addAll(scanMySQLTriggers(jdbc, database, targetDbType, diagnostics));
         } else if (upper.equals("POSTGRESQL") || upper.equals("OPENGAUSS") || upper.equals("KINGBASE") || upper.equals("KINGBASE_ES")) {

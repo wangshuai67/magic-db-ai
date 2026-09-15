@@ -45,10 +45,10 @@ export async function openImportWizard(
   await expandTreeNode(page, databaseTarget)
   await expandTreeNode(page, tableFolderTarget)
 
-  const search = page.locator('.left-panel input').first()
-  await expect(search).toBeVisible({ timeout: 10_000 })
-  await search.fill(tableName)
-  await expect(treeNode(page, target)).toBeVisible({ timeout: 20_000 })
+  // 树内搜索 UX 已改为独立结果面板（treeSearch 非空时整棵树 v-show 隐藏），
+  // 旧「填搜索框 → 树内过滤定位」链路会让节点永远 hidden；
+  // 定位由上方展开链与调用方（如 53 的 prepareTableTarget）的分页加载保证。
+  await expect(treeNode(page, target), `对象树表节点不可见：${tableName}`).toBeVisible({ timeout: 20_000 })
   await openTreeContextMenu(page, target)
   await clickContextMenuPath(page, ['\u5bfc\u5165\u6570\u636e\u2026'])
 

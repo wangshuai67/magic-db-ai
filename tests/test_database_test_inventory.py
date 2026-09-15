@@ -73,10 +73,10 @@ class DatabaseTestInventoryTest(unittest.TestCase):
         self.assertEqual(len(e2e_slots), sum(summary[source] for source in (
             "e2e-confirmed-slots", "e2e-nosql-slots", "e2e-docker-slots"
         )))
-        self.assertEqual(28, summary["test-server-databases"] + summary["test-server-native-services"])
+        self.assertEqual(29, summary["test-server-databases"] + summary["test-server-native-services"])
         self.assertEqual(6, summary["local-databases"])
         self.assertEqual(len(e2e_slots), self.inventory["summary"]["connectionRecordsBySourceFamily"]["e2e"])
-        self.assertEqual(52, self.inventory["connectionCount"])
+        self.assertEqual(53, self.inventory["connectionCount"])
         self.assertEqual(self.inventory["connectionCount"], len(self.all_connections()))
 
     def test_every_connection_has_independent_identity_and_required_shape(self) -> None:
@@ -161,7 +161,7 @@ class DatabaseTestInventoryTest(unittest.TestCase):
         self.assertEqual("OSCAR", oscar[0]["dbType"])
         self.assertEqual(1, len(self.inventory["unmappedConnections"]))
 
-    def test_generator_does_not_read_process_secrets_or_dotenv(self) -> None:
+    def test_generator_reads_only_committed_env_authority_and_never_process_secrets(self) -> None:
         old_env = os.environ.get("MAGIC_TEST_SERVER_MYSQL_PASSWORD")
         os.environ["MAGIC_TEST_SERVER_MYSQL_PASSWORD"] = "DO_NOT_LEAK_THIS_VALUE"
         try:
@@ -173,12 +173,63 @@ class DatabaseTestInventoryTest(unittest.TestCase):
                 os.environ["MAGIC_TEST_SERVER_MYSQL_PASSWORD"] = old_env
         rendered = inventory_generator.render_inventory(generated).decode("utf-8")
         self.assertNotIn("DO_NOT_LEAK_THIS_VALUE", rendered)
-        self.assertNotIn(".env", " ".join(item["path"] for item in generated["sources"]))
+        env_sources = [item["path"] for item in generated["sources"] if ".env" in item["path"]]
+        self.assertEqual(["config/e2e.env"], env_sources)
         mysql_slots = [
             item for item in self.all_connections()
             if item["configurationSlot"] and item["dbType"] == "MYSQL"
         ]
         self.assertEqual("TEST_DB_MYSQL_PASSWORD", mysql_slots[0]["credentials"]["passwordEnv"])
+
+    def test_e2e_env_authority_materializes_slots_and_placeholders(self) -> None:
+        mysql_slots = [
+            item for item in self.all_connections()
+            if item["configurationSlot"] and item["dbType"] == "MYSQL"
+        ]
+        self.assertEqual(1, len(mysql_slots))
+        slot = mysql_slots[0]
+        self.assertEqual("MySQL-Test", slot["name"])
+        self.assertEqual("<private-MySQL-host>", slot["host"])
+        self.assertEqual(3306, slot["ports"][0]["port"])
+        self.assertEqual("testdata", slot["credentials"]["username"])
+        self.assertTrue(slot["credentials"]["password"])
+        self.assertEqual("TEST_DB_MYSQL_PASSWORD", slot["credentials"]["passwordEnv"])
+        self.assertIn("e2e-env-authority", slot["sourceIds"])
+        self.assertTrue(any(source.startswith("config/e2e.env#") for source in slot["sources"]))
+
+        kingbase = next(
+            item for item in self.all_connections()
+            if item["name"] == "test-server-kingbasees"
+        )
+        self.assertTrue(kingbase["credentials"]["password"])
+        self.assertEqual(
+            "MAGIC_TEST_SERVER_KINGBASEES_PASSWORD",
+            kingbase["credentials"]["passwordEnv"],
+        )
+        self.assertIn("e2e-env-authority", kingbase["sourceIds"])
+
+    def test_parse_env_file_skips_comments_quotes_and_invalid_lines(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            env_path = Path(temporary) / "e2e.env"
+            env_path.write_text(
+                "# comment\n"
+                "TEST_DB_MYSQL_HOST=example.test\n"
+                "export TEST_DB_MYSQL_PORT=3306\n"
+                'TEST_DB_MYSQL_PASSWORD="quoted"\n'
+                "TEST_DB_MYSQL_USER='single'\n"
+                "INVALID-LINE\n",
+                encoding="utf-8",
+            )
+            values = inventory_generator.parse_env_file(env_path)
+        self.assertEqual(
+            {
+                "TEST_DB_MYSQL_HOST": "example.test",
+                "TEST_DB_MYSQL_PORT": "3306",
+                "TEST_DB_MYSQL_PASSWORD": "quoted",
+                "TEST_DB_MYSQL_USER": "single",
+            },
+            values,
+        )
 
     def test_check_and_repeated_generation_are_byte_identical(self) -> None:
         expected = inventory_generator.build_bytes()

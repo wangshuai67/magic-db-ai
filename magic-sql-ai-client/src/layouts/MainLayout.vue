@@ -15,11 +15,11 @@
             :show-after="600"
           >
             <button
-              v-if="item.path === '/tools' || item.path === '/settings' || item.path === '/sql-history' || item.path === '/connections'"
+              v-if="item.path === '/tools' || item.path === '/settings' || item.path === '/sql-history' || item.path === '/connections' || item.path === '/ai-history'"
               type="button"
               class="menu-btn"
-              :class="{ active: item.path === '/tools' ? showToolLauncher : item.path === '/settings' ? showSettings : item.path === '/sql-history' ? showSqlHistory : showConnections }"
-              @click="item.path === '/tools' ? (showToolLauncher = true) : item.path === '/settings' ? (showSettings = true) : item.path === '/sql-history' ? (showSqlHistory = true) : openConnectionCenter('list')"
+              :class="{ active: item.path === '/tools' ? showToolLauncher : item.path === '/settings' ? showSettings : item.path === '/sql-history' ? showSqlHistory : item.path === '/ai-history' ? showAiHistory : showConnections }"
+              @click="item.path === '/tools' ? (showToolLauncher = true) : item.path === '/settings' ? (showSettings = true) : item.path === '/sql-history' ? (showSqlHistory = true) : item.path === '/ai-history' ? (showAiHistory = true) : openConnectionCenter('list')"
             >
               <DIcon :name="item.iconName" :size="16" />
               <span class="menu-label">{{ item.label }}</span>
@@ -275,6 +275,15 @@
       </template>
       <SqlHistoryPage @open-ddl-changes="openSchemaChangeFromHistory" />
     </el-dialog>
+    <el-dialog
+      v-model="showAiHistory"
+      width="1200px"
+      top="5vh"
+      class="ai-history-dialog"
+      destroy-on-close
+    >
+      <AiHistoryPage />
+    </el-dialog>
     <ToolHostDialog v-model="showSchemaChangeHistory" :title="schemaChangeTitle" layout="workspace" scroll="content">
       <SchemaChangeHistory
         :initial-data-source-id="schemaChangeContext.dataSourceId"
@@ -402,6 +411,7 @@ import ToolLauncherDialog from '../components/tools/ToolLauncherDialog.vue'
 import ToolHostDialog from '../components/tools/ToolHostDialog.vue'
 import SettingsView from '../views/SettingsView.vue'
 import SqlHistoryPage from '../views/SqlHistoryPage.vue'
+import AiHistoryPage from '../views/AiHistoryPage.vue'
 import SchemaChangeHistory from '../views/SchemaChangeHistory.vue'
 import ConnectionsView from '../views/ConnectionsView.vue'
 import { TOOL_LAUNCH_EVENT, type ToolLaunchRequest } from '../tool-center/events'
@@ -429,6 +439,7 @@ const menus = computed(() => [
   { path: '/workspace', label: translateOr('nav.workspace', '工作台'), iconName: 'database_navigator' },
   { path: '/connections', label: translateOr('nav.connections', '连接中心'), iconName: 'connections' },
   { path: '/sql-history', label: translateOr('nav.sqlHistory', '执行历史'), iconName: 'clock_play' },
+  { path: '/ai-history', label: translateOr('nav.aiHistory', 'AI 历史'), iconName: 'ai_assistant' },
   { path: '/driver-center', label: translateOr('nav.driverCenter', '驱动中心'), iconName: 'driver_manager' },
   { path: '/tools', label: translateOr('nav.tools', '插件市场'), iconName: 'tools' },
   { path: '/ask-data', label: translateOr('nav.askData', 'AI 问数'), iconName: 'ai_assistant' },
@@ -480,6 +491,7 @@ onMounted(() => window.addEventListener(CONNECTION_CENTER_EVENT, onConnectionCen
 onBeforeUnmount(() => window.removeEventListener(CONNECTION_CENTER_EVENT, onConnectionCenterRequest))
 
 const isSqlHistoryFullscreen = ref(false)
+const showAiHistory = ref(false)
 
 function openSchemaChangeFromHistory(payload?: { dataSourceId?: number; databaseName?: string; startTime?: string; endTime?: string; keyword?: string }) {
   schemaChangeContext.dataSourceId = payload?.dataSourceId

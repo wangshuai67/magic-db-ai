@@ -346,7 +346,6 @@ async function openWorkbench(page: Page): Promise<void> {
 }
 
 async function prepareTableTarget(run: MysqlRun, tableName: string): Promise<ObjectTreeNodeTarget> {
-  await openWorkbench(run.page)
   const connectionTarget: ObjectTreeNodeTarget = { type: 'connection', name: run.dataSource.name }
   const databaseTarget: ObjectTreeNodeTarget = {
     type: 'database',
@@ -359,30 +358,46 @@ async function prepareTableTarget(run: MysqlRun, tableName: string): Promise<Obj
     parentNames: [run.dataSource.name, DATABASE_NAME],
   }
   const tableTarget = tableTreeTarget(run.dataSource.name, DATABASE_NAME, tableName)
-  await expandTreeNode(run.page, connectionTarget)
-  await expandTreeNode(run.page, databaseTarget)
-  const folderNode = await expandTreeNode(run.page, folderTarget)
-  const tableNode = treeNode(run.page, tableTarget)
   const loadMoreTarget: ObjectTreeNodeTarget = {
     type: 'loadMore',
     name: /^加载更多/,
     parentNames: [run.dataSource.name, DATABASE_NAME, TABLE_FOLDER_NAME],
     parentTypes: ['connection', 'database', 'folder'],
   }
-  for (let batch = 0; batch < 30 && !(await tableNode.isVisible().catch(() => false)); batch += 1) {
-    const loadMoreNode = treeNode(run.page, loadMoreTarget)
-    if (!(await loadMoreNode.isVisible().catch(() => false))) break
-    const beforeCount = await folderNode.locator(':scope > .el-tree-node__children > .el-tree-node').count()
-    await loadMoreNode.locator(':scope > .el-tree-node__content > .tree-row').click()
-    await expect.poll(async () => {
-      if (await tableNode.isVisible().catch(() => false)) return true
-      return await folderNode.locator(':scope > .el-tree-node__children > .el-tree-node').count() > beforeCount
-    }, { timeout: 15_000, message: `加载更多后对象树未增加节点：${tableName}` }).toBe(true)
+
+  // 对象树存在偶发懒加载竞态：el-tree 的 data prop（navTreeData）与 lazy load 混用，
+  // 初始装载期连接列表/状态刷新会重建根节点，导致「目录 is-expanded 但子节点丢失」
+  // 或「节点在 DOM 但祖先被折叠」。整页重载可确定性重置树状态，故首轮失败后带重载重试一轮。
+  let tableNode: ReturnType<typeof treeNode> | undefined
+  for (let round = 0; round < 2 && !(await tableNode?.isVisible().catch(() => false)); round += 1) {
+    await openWorkbench(run.page)
+    await expandTreeNode(run.page, connectionTarget)
+    await expandTreeNode(run.page, databaseTarget)
+    const folderNode = await expandTreeNode(run.page, folderTarget)
+    tableNode = treeNode(run.page, tableTarget)
+    for (let batch = 0; batch < 30 && !(await tableNode.isVisible().catch(() => false)); batch += 1) {
+      const loadMoreNode = treeNode(run.page, loadMoreTarget)
+      if (!(await loadMoreNode.isVisible().catch(() => false))) break
+      const beforeCount = await folderNode.locator(':scope > .el-tree-node__children > .el-tree-node').count()
+      await loadMoreNode.locator(':scope > .el-tree-node__content > .tree-row').click()
+      await expect.poll(async () => {
+        if (await tableNode!.isVisible().catch(() => false)) return true
+        return await folderNode.locator(':scope > .el-tree-node__children > .el-tree-node').count() > beforeCount
+      }, { timeout: 15_000, message: `加载更多后对象树未增加节点：${tableName}` }).toBe(true)
+    }
+    if (!(await tableNode.isVisible().catch(() => false)) && round === 0) {
+      // 同页幂等重放祖先链，处理「已展开标记未丢但内容折叠」的轻量形态。
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        await expandTreeNode(run.page, connectionTarget)
+        await expandTreeNode(run.page, databaseTarget)
+        await expandTreeNode(run.page, folderTarget)
+        if (await tableNode.isVisible().catch(() => false)) break
+      }
+    }
   }
-  const search = run.page.locator('.left-panel input').first()
-  await expect(search).toBeVisible({ timeout: 10_000 })
-  await search.fill(tableName)
-  await expect(tableNode).toBeVisible({ timeout: 20_000 })
+  // 树内搜索 UX 已改为独立结果面板（treeSearch 非空时整棵树隐藏），
+  // 不能再用「填搜索框 → 断言树节点可见」的旧链路；树内定位由上方 loadMore 分页循环保证。
+  await expect(tableNode, `对象树表节点不可见：${tableName}`).toBeVisible({ timeout: 20_000 })
   return tableTarget
 }
 
@@ -669,7 +684,7 @@ test.describe('MySQL 严格清单数据源全平台数据工具真实闭环', ()
       await registerNewToolRecordCleanup(
         run,
         recordsBefore,
-        record => record.toolType === 'DATA_GENERATOR' && (record.params || '').includes(tableName),
+        record => record.toolType === 'DATA_GENERATOR' && (record.parameters || '').includes(tableName),
         '数据生成器',
       )
 
@@ -767,7 +782,7 @@ test.describe('MySQL 严格清单数据源全平台数据工具真实闭环', ()
       await registerNewToolRecordCleanup(
         run,
         beforeIds,
-        record => record.toolType === 'DATA_COMPARE' && (record.params || '').includes(tableName),
+        record => record.toolType === 'DATA_COMPARE' && (record.parameters || '').includes(tableName),
         '数据对比',
       )
       expect(result.tableName).toBe(tableName)

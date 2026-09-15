@@ -198,9 +198,8 @@ test.describe('T3 real SQLite object-tree exports', () => {
       await expandTreeNode(page, connectionTarget)
       await expandTreeNode(page, databaseTarget)
       await expandTreeNode(page, tableFolderTarget)
-      const search = page.locator('.left-panel input').first()
-      await expect(search).toBeVisible()
-      await search.fill(tableName)
+      // 树内搜索 UX 已改为独立结果面板（treeSearch 非空时整棵树 v-show 隐藏），
+      // 不能再「填搜索框 → 树内过滤定位」；展开链已保证目标表在首页内可见。
       await expect(treeNode(page, tableTarget)).toBeVisible({ timeout: 20_000 })
 
       const csvDownload = await captureDownload(page, () => triggerTableExport(page, tableTarget, '\u5feb\u901f\u5bfc\u51fa CSV'), downloadDir)

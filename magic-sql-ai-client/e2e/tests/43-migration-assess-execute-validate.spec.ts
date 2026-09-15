@@ -489,8 +489,12 @@ test('从插件市场依次完成迁移评估、执行向导和一致性校验�
     payload: {
       sourceConnectionId: 4301,
       sourceDatabase: 'legacy_orders',
+      // MigrationExecuteRequest 携带可选 sourceSchema/targetSchema（PG 等按 Schema 组织的源/目标），
+      // 向导默认空串随表单整体提交——契约需如实断言
+      sourceSchema: '',
       targetConnectionId: 4302,
       targetDatabase: 'dm_orders',
+      targetSchema: '',
       targetVersion: '8.1',
       tables: TABLES,
       migrateStructure: true,

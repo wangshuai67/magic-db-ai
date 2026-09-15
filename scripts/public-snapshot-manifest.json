@@ -405,7 +405,7 @@
     "reviewedExampleWindowsPaths": [
       {
         "path": "scripts/public-snapshot-manifest.json",
-        "pathPrefixes": ["E:\\magic-db", "E:\\Apps", "D:\\folder", "D:/folder", "D:\\legacy-folder", "C:\\Program Files\\Google\\Chrome", "C:/tmp"],
+        "pathPrefixes": ["E:\\magic-db", "E:\\Apps", "D:\\folder", "D:/folder", "D:\\legacy-folder", "C:\\Program Files\\Google\\Chrome", "C:/tmp", "C:/Programs", "C:/Users/me"],
         "reason": "This policy file must quote the very literals it waives; same self-exemption as internalTermExemptPaths"
       },
       {
@@ -427,6 +427,11 @@
         "path": "magic-sql-ai-client/src/__tests__/connections-database-selector.spec.ts",
         "pathPrefixes": ["C:/tmp"],
         "reason": "Synthetic H2 file-mode fixture path used only to assert JDBC URL and payload construction; no machine path"
+      },
+      {
+        "path": "magic-sql-ai-client/e2e/tests/27-mcp-settings-ipc.spec.ts",
+        "pathPrefixes": ["C:/Programs", "C:/Users/me"],
+        "reason": "Synthetic Electron runtime paths used by hermetic IPC fixture; no machine path"
       }
     ],
     "reviewedTestFindingExemptions": [

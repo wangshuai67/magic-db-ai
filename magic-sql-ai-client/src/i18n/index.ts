@@ -9,6 +9,8 @@ import askDataZhCN from './locales/parts/askData.zh-CN'
 import askDataEnUS from './locales/parts/askData.en-US'
 import sqlHistoryZhCN from './locales/parts/sqlHistory.zh-CN'
 import sqlHistoryEnUS from './locales/parts/sqlHistory.en-US'
+import aiHistoryZhCN from './locales/parts/aiHistory.zh-CN'
+import aiHistoryEnUS from './locales/parts/aiHistory.en-US'
 import toolMarketZhCN from './locales/parts/toolMarket.zh-CN'
 import toolMarketEnUS from './locales/parts/toolMarket.en-US'
 import workbenchOutputZhCN from './locales/parts/workbenchOutput.zh-CN'
@@ -88,6 +90,7 @@ const messages = {
     miscViewsZhCN,
     askDataZhCN,
     sqlHistoryZhCN,
+    aiHistoryZhCN,
     toolMarketZhCN,
     workbenchOutputZhCN,
     workbenchZhCN,
@@ -111,6 +114,7 @@ const messages = {
     miscViewsEnUS,
     askDataEnUS,
     sqlHistoryEnUS,
+    aiHistoryEnUS,
     toolMarketEnUS,
     workbenchOutputEnUS,
     workbenchEnUS,

@@ -1211,9 +1211,13 @@
     :answer="resultAiAnswer"
     :error="resultAiError"
     :loading="resultAiLoading"
+    :next-query-candidates="resultAiNextQueryCandidates"
+    :next-query-loading="resultAiNextQueryLoading"
     @result-ai-submit="onResultAiSubmit"
+    @generate-next-query="onResultAiNextQuery"
     @copy="onResultAiCopy"
     @open-sql="onResultAiOpenSql"
+    @open-next-sql="onResultAiOpenNextSql"
   />
 
   <RowCompareDialog
@@ -1423,6 +1427,7 @@ const props = defineProps<{
   aiFixLoading?: boolean
   aiFixResult?: { fixedSql?: string; reason?: string } | null
   resultAiQuestionHandler?: (payload: { question: string; context: Readonly<AiContextSnapshot> }) => string | Promise<string>
+  resultAiNextQueryHandler?: (payload: { intent: string; context: Readonly<AiContextSnapshot> }) => Promise<Array<{ sql: string; explanation?: string }> | null>
   queryMode?: ResultQueryMode
   databaseFilters?: ResultDatabaseFilter[]
   databaseSorts?: ResultDatabaseSort[]
@@ -1768,9 +1773,15 @@ function onAiFix() {
 const resultAiDrawerVisible = ref(false)
 const resultAiRequests = createResultAiRequestRegistry()
 const resultAiStateVersion = ref(0)
+const resultAiNextQueryCandidates = ref<Array<{ sql: string; explanation?: string }>>([])
+const resultAiNextQueryLoading = ref(false)
 const currentResultAiState = computed(() => {
   resultAiStateVersion.value
-  return resultAiRequests.get(props.persistenceKey)
+  const state = resultAiRequests.get(props.persistenceKey)
+  // 注册表对 state 是原地突变：重算若返回同一引用，Vue 的 computed 值相等优化
+  // （Object.is）会让下游 resultAiAnswer/resultAiLoading 不再传播，抽屉将永远
+  // 停留在 loading。这里必须产出新引用让变更可见。
+  return { ...state }
 })
 const resultAiAnswer = computed(() => currentResultAiState.value.answer)
 const resultAiLoading = computed(() => currentResultAiState.value.loading)
@@ -1782,6 +1793,9 @@ watch(() => props.persistenceKey, () => {
 
 function openResultAiDrawer() {
   resultAiDrawerVisible.value = true
+  // 每次打开都是新一轮结果：上一次的下一步 SQL 候选不跨轮残留
+  resultAiNextQueryCandidates.value = []
+  resultAiNextQueryLoading.value = false
 }
 
 function closeResultAiDrawer() {
@@ -1817,6 +1831,30 @@ function onResultAiOpenSql(sql: string) {
   closeResultAiDrawer()
 }
 
+async function onResultAiNextQuery(payload: { intent: string; context: AiContextSnapshot }) {
+  if (!props.resultAiNextQueryHandler) {
+    ElMessage.warning('结果面板未就绪')
+    return
+  }
+  resultAiNextQueryLoading.value = true
+  try {
+    const candidates = await props.resultAiNextQueryHandler(payload)
+    resultAiNextQueryCandidates.value = candidates || []
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : String(error || '生成下一步 SQL 失败')
+    ElMessage.error(message)
+    resultAiNextQueryCandidates.value = []
+  } finally {
+    resultAiNextQueryLoading.value = false
+  }
+}
+
+function onResultAiOpenNextSql(sql: string) {
+  // 候选 SQL 打开新页时使用当前结果上下文（连接/库/Schema），与问数提交上下文同源
+  emit('open-sql', sql, resultAiContext.value)
+  closeResultAiDrawer()
+}
+
 // 构建结果集 AI 问数上下文
 const resultAiContext = computed<AiContextSnapshot>(() => {
   // 从样例数据推断列数据类型
@@ -1836,6 +1874,11 @@ const resultAiContext = computed<AiContextSnapshot>(() => {
       distinctCount: new Set(sampleRows.map(r => String(r[key]))).size
     }
   })
+  // 执行完成会把 running log 清空，而抽屉需要的是「当前结果运行的 SQL」：
+  // 活动运行优先；activeResultRunId 缺省时取最新一次运行
+  const activeRunSql = resultRuns.value.find(run => run.id === props.activeResultRunId)?.sql
+    || resultRuns.value[resultRuns.value.length - 1]?.sql
+    || ''
   return buildAiContextSnapshot(
     {
       dbType: props.dbType,
@@ -1845,7 +1888,7 @@ const resultAiContext = computed<AiContextSnapshot>(() => {
     },
     {},
     {
-      executedSql: props.runningLog?.sql || '',
+      executedSql: props.runningLog?.sql || activeRunSql,
       rowCount: props.displayedRowTotal || props.pagedRows.length,
       columns: cols as any,
       sampleRows

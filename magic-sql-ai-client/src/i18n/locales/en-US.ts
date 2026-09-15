@@ -11,6 +11,7 @@ export default {
     workspace: 'Workbench',
     connections: 'Connections',
     sqlHistory: 'History',
+    aiHistory: 'AI History',
     driverCenter: 'Drivers',
     tools: 'Plugins',
     askData: 'Ask Data',

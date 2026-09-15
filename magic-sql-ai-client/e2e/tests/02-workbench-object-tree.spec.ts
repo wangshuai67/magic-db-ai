@@ -180,10 +180,8 @@ async function openTableContextMenu(page: Page, connName: string, dbName: string
   if (!(await tablesNode.evaluate((el) => el.classList.contains('is-expanded')).catch(() => false))) {
     await tablesNode.locator('.el-tree-node__expand-icon').first().click()
   }
-
-  const search = page.locator('.left-panel input').first()
-  await expect(search).toBeVisible({ timeout: 10000 })
-  await search.fill(tableName)
+  // 树内搜索 UX 已改为独立结果面板（treeSearch 非空时整棵树 v-show 隐藏），
+  // 不能再「填搜索框 → 树内过滤定位」；上方展开链已保证目标表在首页内可见。
 
   const tableNode = await findTreeNode(page, tableName)
   await tableNode.locator('.tree-row, .el-tree-node__content').first().click({ button: 'right', force: true })

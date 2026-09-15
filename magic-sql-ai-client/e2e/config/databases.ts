@@ -8,13 +8,16 @@ import { fileURLToPath } from 'url'
  *
  * 环境变量加载优先级：
  * 1. shell/CI 已存在的 process.env
- * 2. MAGIC_DB_PRIVATE_ROOT/config/e2e.env
- * 3. 仓库同级 magic-db-ai-private/config/e2e.env
- * 4. magic-sql-ai-client/.env.local
- * 5. magic-sql-ai-client/.env
- * 6. 本文件中的安全默认值
+ * 2. 仓库内 config/e2e.env（唯一权威明文口径，实验环境经负责人批准入库）
+ * 3. MAGIC_DB_PRIVATE_ROOT/config/e2e.env
+ * 4. 仓库同级 magic-db-ai-private/config/e2e.env
+ * 5. magic-sql-ai-client/.env.local
+ * 6. magic-sql-ai-client/.env
+ * 7. 本文件中的安全默认值
  *
- * 环境文件只补充尚未定义的变量，绝不会覆盖 shell/CI 已有值。
+ * 环境文件只补充尚未定义的变量，绝不会覆盖 shell/CI 已有值；
+ * 权威文件（第 2 级）先加载，因此私有副本只能补充权威文件未定义的变量，
+ * 不能再制造第二套口径。连接总表见仓库根 TEST-CONNECTIONS.md。
  */
 
 const CLIENT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
@@ -63,6 +66,9 @@ export function loadLocalEnvFiles(
   const siblingPrivateRoot = path.resolve(repositoryRoot, '..', 'magic-db-ai-private')
   const candidates: Array<{ file: string; privateRoot?: string }> = []
 
+  // 仓库内权威明文配置优先于所有私有副本：私有文件只能补充未定义变量，
+  // 防止 magic-db-ai-private 里的旧副本覆盖已提交的统一口径。
+  candidates.push({ file: path.join(repositoryRoot, 'config', 'e2e.env') })
   if (explicitPrivateRoot) {
     candidates.push({
       file: path.join(explicitPrivateRoot, 'config', 'e2e.env'),

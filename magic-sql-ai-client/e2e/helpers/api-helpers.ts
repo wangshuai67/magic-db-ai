@@ -56,12 +56,12 @@ export interface ToolRecord {
   dataSourceName?: string
   databaseName?: string
   status: number
-  params?: string
+  parameters?: string
   resultSummary?: string
   createTime?: string
 }
 
-async function readApiResult<T>(res: Awaited<ReturnType<APIRequestContext['get']>>, operation: string): Promise<Result<T>> {
+async function readApiResultText<T>(res: Awaited<ReturnType<APIRequestContext['get']>>, operation: string): Promise<{ text: string; json: Result<T> }> {
   const responseText = await res.text()
   let result: Result<T>
   try {
@@ -72,10 +72,29 @@ async function readApiResult<T>(res: Awaited<ReturnType<APIRequestContext['get']
   if (!res.ok() || result.code !== 200) {
     throw new Error(`${operation}失败：HTTP ${res.status()}，code=${result.code}，message=${result.message || '无'}，response=${responseText.slice(0, 1000)}`)
   }
-  return result
+  return { text: responseText, json: result }
+}
+
+async function readApiResult<T>(res: Awaited<ReturnType<APIRequestContext['get']>>, operation: string): Promise<Result<T>> {
+  return (await readApiResultText<T>(res, operation)).json
 }
 
 // --- 数据源 API ---
+
+/**
+ * 数据源列表的原始响应体（未经二次序列化）。凭据泄露核验用：
+ * 断言体里不出现 config/e2e.env 下发的明文密码时必须拿 wire 原文，而不是重新 JSON.stringify。
+ */
+export async function apiGetDataSourceListRawBody(request: APIRequestContext): Promise<string> {
+  const res = await request.get(`${BASE_URL}/api/datasource/list`)
+  return (await readApiResultText<DataSource[]>(res, '获取数据源列表响应体')).text
+}
+
+/** 数据源详情的原始响应体，用途同上。 */
+export async function apiGetDataSourceDetailRawBody(request: APIRequestContext, id: number): Promise<string> {
+  const res = await request.get(`${BASE_URL}/api/datasource/${id}`)
+  return (await readApiResultText<DataSource>(res, `获取数据源 ${id} 详情响应体`)).text
+}
 
 // --- Global settings API ---
 

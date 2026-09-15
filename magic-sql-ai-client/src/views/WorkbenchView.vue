@@ -560,6 +560,7 @@
               :ai-fix-loading="aiFixLoading"
               :ai-fix-result="aiFixResult"
               :result-ai-question-handler="handleAiQuestionFromOutput"
+              :result-ai-next-query-handler="handleGenerateNextQueryFromOutput"
               @ai-fix="handleAiFixFromOutput"
               @apply-ai-fix="applyAiFixInline"
               @ai-question="handleAiQuestionFromOutput"
@@ -1162,7 +1163,7 @@ import type { CellChange, RowData } from '../utils/dmlGenerator'
 import { generateDropTableSql } from '../utils/ddlGenerator'
 import { qualifiedNameParts, needsSchemaSelector, getSchemaStrategy } from '../utils/dbSchemaStrategy'
 import { scopeNodeToExecutionContext } from '../utils/aiContextScope'
-import { generateSql, generateSqlStream, explainSqlStream, fixSql, optimizeSql, designTable, executeWithSnapshot, rewriteSql, riskCheckSql } from '../api/ai'
+import { generateSql, generateSqlStream, explainSqlStream, fixSql, optimizeSql, designTable, executeWithSnapshot, rewriteSql, riskCheckSql, generateNextQuery } from '../api/ai'
 import type { AiFixResult, OptimizeSqlResult, DesignTableResult } from '../api/ai'
 import { listSavedQueries, createSavedQuery, updateSavedQuery, deleteSavedQuery } from '../api/saved-queries'
 import {
@@ -1282,6 +1283,7 @@ import {
   isDbObjectActionSupported,
   isDbObjectFolderSupported,
   normalizeDbTypeName,
+  supportsMySqlPartitions,
   type DbObjectFolderKind,
   type DbObjectKind,
 } from '../utils/dbObjectCapabilities'
@@ -5465,7 +5467,10 @@ async function handleOptimizeSql(sql: string) {
     const res = await optimizeSql({
       sql: sql.trim(),
       dbType: activeConnObj.value?.dbType || undefined,
-      schemaContext: await buildSqlAiSchemaContext(sql)
+      schemaContext: await buildSqlAiSchemaContext(sql),
+      // 与 AI 面板 optimize fast path 同口径：尊重用户选择的默认 Provider，
+      // 否则请求落到后端全局默认（可能是慢模型），60s 超时直接失败
+      modelProvider: ui.aiDefaultProvider || undefined
     })
 
     // 后端或模型可能省略 originalSql；弹窗必须始终展示本次提交的原始 SQL。
@@ -5588,6 +5593,20 @@ async function handleAiQuestionFromOutput(payload: { question: string; context: 
     ElMessage.error(message)
     throw error
   }
+}
+
+/** 结果集抽屉「下一步 SQL」：基于已执行 SQL + 结果统计 + 用户意图生成候选。 */
+async function handleGenerateNextQueryFromOutput(payload: { intent: string; context: Readonly<AiContextSnapshot> }) {
+  const context = payload.context
+  const result = await generateNextQuery({
+    executedSql: context.executedSql || '',
+    intent: payload.intent,
+    dbType: context.dbType || undefined,
+    columns: (context.columns || []).map(column => ({ name: column.name, dataType: column.dataType })),
+    rowCount: context.rowCount,
+    modelProvider: ui.aiDefaultProvider || undefined
+  })
+  return result.candidates || []
 }
 
 function openResultAiSql(sql: string, context?: Readonly<AiContextSnapshot>) {
@@ -6670,7 +6689,7 @@ function buildTableNodes(idPrefix: string, connId: number, dbName: string, table
         'columns',
         'indexes',
         'foreign keys',
-        ...(normalizeDbTypeName(dbType) === 'MYSQL' ? ['partitions' as const] : [])
+        ...(supportsMySqlPartitions(dbType) ? ['partitions' as const] : [])
       ] as SchemaMetaKey[]).map((meta, mi) => ({
         id: `meta-${idPrefix}-${ti}-${mi}`,
         name: META_LABEL[meta] ?? String(meta),
@@ -7377,7 +7396,7 @@ function openMySqlPartitionQuery(data: NavNode) {
   const tableName = data.parentTableKey || data.tableKey
   const databaseName = data.parentDbName || data.dbName || ''
   const partitionName = data.parentPartitionName || data.partitionName
-  if (normalizeDbTypeName(data.dbType) !== 'MYSQL' || !tableName || !partitionName) return
+  if (!supportsMySqlPartitions(data.dbType) || !tableName || !partitionName) return
 
   const sql = buildMySqlPartitionSelectSql(tableName, partitionName, databaseName, data.schemaName)
   const displayPartition = data.subpartitionName

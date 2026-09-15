@@ -41,10 +41,16 @@ const DEFAULT_CONFIG_PATH = resolve(
   process.cwd(),
   '../config/datasources.test-server.json',
 )
+// 仓库内唯一权威明文凭据（实验环境经负责人批准入库），与 databases.ts 的加载链同源。
+const DEFAULT_SERVER_ENV_PATH = resolve(
+  process.cwd(),
+  '../config/e2e.env',
+)
 const ENV_REFERENCE = /\$\{([A-Z_][A-Z0-9_]*)\}/g
 
 function loadServerEnvironment(environment: NodeJS.ProcessEnv): void {
   const configPath = environment.MAGIC_TEST_CONFIG_FILE
+    || (existsSync(DEFAULT_SERVER_ENV_PATH) ? DEFAULT_SERVER_ENV_PATH : undefined)
   if (!configPath || !existsSync(configPath)) return
 
   const source = readFileSync(configPath, 'utf8')

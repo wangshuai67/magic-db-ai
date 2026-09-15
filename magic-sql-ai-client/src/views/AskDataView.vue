@@ -363,6 +363,7 @@ import {
   type AskTurn
 } from '../utils/askDataConversation'
 import { shouldAutoFix } from '../utils/askDataRepair'
+import { isSupportedAskDataSourceType } from '../utils/askDataSourceTypes'
 import { buildChartData } from '../utils/chartData'
 import { forecastTrend } from '../utils/trendForecast'
 import AskTurnCard from '../components/askdata/AskTurnCard.vue'
@@ -705,47 +706,8 @@ function exportSession(session: any) {
   }
 }
 
-function normalizeDbType(dbType?: string) {
-  return String(dbType || '').trim().toUpperCase().replace(/[\s_-]+/g, '')
-}
-
 function isSupportedAskDataSource(ds?: DataSource) {
-  const type = normalizeDbType(ds?.dbType)
-  if (!ds?.id || !type) return false
-  const sqlTypes = new Set([
-    'MYSQL',
-    'MARIADB',
-    'POSTGRESQL',
-    'POSTGRES',
-    'SQLITE',
-    'H2',
-    'ORACLE',
-    'SQLSERVER',
-    'MSSQL',
-    'DB2',
-    'CLICKHOUSE',
-    'HIVE',
-    'DORIS',
-    'STARROCKS',
-    'DUCKDB',
-    'OCEANBASE',
-    'OPENGAUSS',
-    'GAUSSDB',
-    'KINGBASE',
-    'DM',
-    'DAMENG',
-    'GBASE',
-    'TIDB',
-    'REDSHIFT',
-    'PRESTO',
-    'TRINO',
-    'BIGQUERY',
-    'KYLIN',
-    'TDENGINE',
-    'INFORMIX',
-    'COCKROACH'
-  ])
-  return sqlTypes.has(type)
+  return Boolean(ds?.id) && isSupportedAskDataSourceType(ds?.dbType)
 }
 
 function captureCurrentScope(schemaContext = ''): Readonly<AiQueryScope> {

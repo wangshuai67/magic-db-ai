@@ -63,9 +63,8 @@ async function expandTreeAndSearch(page: Page, tableName: string): Promise<void>
     name: /^表(?:\s*\(\d[\d,]*\))?$/,
     parentNames: [connectionName, 'main'],
   })
-  const search = page.locator('.left-panel input').first()
-  await expect(search).toBeVisible()
-  await search.fill(tableName)
+  // 树内搜索 UX 已改为独立结果面板（treeSearch 非空时整棵树 v-show 隐藏），
+  // 不能再「填搜索框 → 树内过滤定位」；展开链已保证目标表在首页内可见。
   await expect(treeNode(page, tableTarget(tableName))).toBeVisible({ timeout: 20_000 })
 }
 
@@ -224,11 +223,9 @@ test.describe('对象树表节点右键菜单 — SQLite 真实执行链路', ()
       ).toBe(200)
       await expectSuccessMessage(page, `已重命名为：${newName}`)
 
-      // 树刷新：新名出现、旧名消失
-      const search = page.locator('.left-panel input').first()
-      await search.fill(newName)
+      // 树刷新：新名出现、旧名消失（树内搜索已改为结果面板 UX，
+      // 非空搜索会隐藏整棵树，改名核验直接看树节点）
       await expect(treeNode(page, tableTarget(newName))).toBeVisible({ timeout: 20_000 })
-      await search.fill(oldName)
       await expect(treeNode(page, tableTarget(oldName))).toHaveCount(0, { timeout: 10_000 })
 
       // API 回查：新表存在、旧表不存在、数据保留

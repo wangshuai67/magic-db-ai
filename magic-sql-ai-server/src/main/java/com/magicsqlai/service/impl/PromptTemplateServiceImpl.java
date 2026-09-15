@@ -213,7 +213,14 @@ public class PromptTemplateServiceImpl implements PromptTemplateService {
         prompt.append("需求：").append(description).append("\n\n");
         if (dbType != null && !dbType.isEmpty()) {
             prompt.append("数据库类型：").append(dbType).append("\n");
-            prompt.append(getDialectGuidance(dbType)).append("\n\n");
+            prompt.append(getDialectGuidance(dbType)).append("\n");
+            if (isOracleFamily(dbType)) {
+                prompt.append("【Oracle 设计表专项约束（优先级高于下方通用要求）】目标环境包含 Oracle 11g，本次只输出一条可直接通过 JDBC 执行的 CREATE TABLE 语句：")
+                        .append("不要附加 CREATE INDEX、COMMENT ON、ALTER TABLE、CREATE SEQUENCE、CREATE TRIGGER 或任何第二条语句，索引与注释建议改写在 ```sql``` 代码块外的说明段落里；")
+                        .append("主键列使用 NUMBER(19)，不要使用 IDENTITY / GENERATED AS IDENTITY / AUTO_INCREMENT；")
+                        .append("表名、列名、约束名均不超过 30 个字符。\n");
+            }
+            prompt.append("\n");
         } else {
             prompt.append("数据库类型：通用 SQL（请使用标准 SQL 语法，避免数据库特定扩展语法）\n\n");
         }
@@ -491,7 +498,10 @@ public class PromptTemplateServiceImpl implements PromptTemplateService {
             return "【SQL Server方言】使用 IDENTITY(1,1) 实现自增主键；使用 sp_addextendedproperty 添加注释；使用方括号 [] 包裹标识符；分页使用 OFFSET m ROWS FETCH NEXT n ROWS ONLY；";
         }
         if (isOracleFamily(dbType)) {
-            return "【Oracle方言】使用 SEQUENCE + TRIGGER 或 GENERATED ALWAYS AS IDENTITY 实现自增主键；使用 COMMENT ON 语句添加注释；使用双引号 \"\" 包裹标识符；分页使用 ROWNUM 或 FETCH FIRST n ROWS ONLY；";
+            return "【Oracle方言（默认按 Oracle 11g 兼容语法）】文本列使用 VARCHAR2（不要用 VARCHAR），数值列使用 NUMBER；"
+                    + "自增主键只能用 SEQUENCE + TRIGGER 实现，不要使用 IDENTITY 或 GENERATED AS IDENTITY（Oracle 12c 才支持，11g 报 ORA-02000）；"
+                    + "表名、列名、约束名、索引名等标识符不超过 30 个字符（11g 上限，超长报 ORA-00972）；"
+                    + "注释使用单独的 COMMENT ON 语句；使用双引号 \"\" 包裹标识符（如需区分大小写）；分页使用 ROWNUM（11g 不支持 FETCH FIRST / OFFSET）；";
         }
         if (isSQLite(dbType)) {
             return "【SQLite方言】使用 INTEGER PRIMARY KEY AUTOINCREMENT 实现自增主键；SQLite 不支持标准的 ALTER TABLE ADD COLUMN 之外的大部分修改操作；";

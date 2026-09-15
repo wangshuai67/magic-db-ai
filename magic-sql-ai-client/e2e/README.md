@@ -30,11 +30,12 @@ e2e/
 | 配置来源 | 优先级 | 说明 |
 |---|---:|---|
 | shell / CI `process.env` | 1 | 已存在变量永不被文件覆盖 |
-| `MAGIC_DB_PRIVATE_ROOT/config/e2e.env` | 2 | 推荐的仓库外私有配置 |
-| 仓库同级 `magic-db-ai-private/config/e2e.env` | 3 | 未指定私有根时自动发现 |
-| `magic-sql-ai-client/.env.local` | 4 | 本机兼容入口 |
-| `magic-sql-ai-client/.env` | 5 | 本机兼容入口 |
-| 安全默认值 | 6 | 远程数据库全部 skip，SQLite 写入安全路径 |
+| 主仓 `config/e2e.env` | 2 | **唯一权威明文配置**（实验环境批准入库），总表见仓库根 `TEST-CONNECTIONS.md` |
+| `MAGIC_DB_PRIVATE_ROOT/config/e2e.env` | 3 | 仓库外私有配置，只能补充权威文件未定义的变量 |
+| 仓库同级 `magic-db-ai-private/config/e2e.env` | 4 | 未指定私有根时自动发现 |
+| `magic-sql-ai-client/.env.local` | 5 | 本机兼容入口 |
+| `magic-sql-ai-client/.env` | 6 | 本机兼容入口 |
+| 安全默认值 | 7 | 远程数据库全部 skip，SQLite 写入安全路径 |
 
 远程数据库只有完整提供 `TEST_DB_<TYPE>_HOST`、`_DATABASE`、`_USER`、`_PASSWORD` 后才会进入 active 清单。显式空用户名或空密码仍视为有意配置；空主机或空数据库名始终视为不完整。TiDB、openGauss 和 Docker 待确认数据库还需显式设置对应的 `_SKIP=false`。
 
@@ -139,7 +140,36 @@ $env:CI = "true"
 npx playwright test
 ```
 
-数据库连接键名格式为 `TEST_DB_<TYPE>_<FIELD>`，例如 `TEST_DB_MYSQL_HOST`、`TEST_DB_MYSQL_PASSWORD`、`TEST_DB_DM_SKIP=false`。真实连接信息应放在仓库外的 `config/e2e.env` 或本机 `.env.local` 中；不要写入文档、测试代码或 `.env.example`。环境变量存在但值为空字符串时会被视为有意设置为空。
+数据库连接键名格式为 `TEST_DB_<TYPE>_<FIELD>`，例如 `TEST_DB_MYSQL_HOST`、`TEST_DB_MYSQL_PASSWORD`、`TEST_DB_DM_SKIP=false`。真实连接信息统一维护在主仓根 `config/e2e.env`（唯一权威明文配置，实验环境经负责人批准入库）；不要在测试代码或本目录另存第二份。环境变量存在但值为空字符串时会被视为有意设置为空。
+
+### 深度真实库门（52/53/54）与 percona 预备
+
+`52-mysql-object-lifecycle-real` / `53-mysql-data-tools-real` / `54-mysql-ops-real` 三个 spec 被
+`testIgnore` 默认排除，且 spec 内部还有第二道开关；必须同时开两个环境变量才会真实执行：
+
+```bash
+INCLUDE_DEEP_REAL_SPECS=1 ENABLE_REAL_DB_TESTS=1 TEST_HEADLESS=1 \
+  npx playwright test 52-mysql-object-lifecycle-real --project=chromium
+```
+
+它们**只复用持久化数据源**（不落测试连接），要求后端已存在与严格清单
+`config/datasources.test-server.json` 中 `test-server-percona` 逐字段匹配的连接
+（名称、dbType、host、port、database、username 全部一致），否则整条 RUNTIME BLOCKED 跳过。
+新环境一次性预备（凭据取自 `config/e2e.env` 的 `MAGIC_TEST_SERVER_PERCONA_PASSWORD`）：
+
+```bash
+# 1. 建持久化连接（须在 global-setup 完成本地账号登录、后端 18080 就绪后）
+curl -s -X POST http://localhost:18080/api/datasource -H "Content-Type: application/json" \
+  -d '{"name":"test-server-percona","dbType":"Percona Server for MySQL","host":"<private-MySQL-host>",
+       "port":13311,"databaseName":"magic_test","username":"magic","password":"<MAGIC_TEST_SERVER_PERCONA_PASSWORD>"}'
+
+# 2. 54 的慢查询监控需要 magic 账号有 performance_schema 只读授权
+#    （root 口令同容器配方，临时连接执行后即删）
+GRANT SELECT ON performance_schema.* TO 'magic'@'%';
+```
+
+配套产品要求已就位：后端能力清单/监控/迁移评估均按 MySQL 家族放行 Percona
+（`DbTypeEnum.fromName` 规范化），前端 `MYSQL_ROUTINE_TYPES` 含其显示名归一形态。
 
 ## 测试覆盖范围
 
@@ -225,7 +255,7 @@ npx playwright test
 
 ## 数据库配置修改
 
-不要在 `e2e/config/databases.ts` 中写真实连接信息。复制 `.env.example` 到仓库外的 `config/e2e.env`，填写所需 `TEST_DB_*` 变量；默认关闭的数据库在连通性确认后再设置对应的 `_SKIP=false`。
+不要在 `e2e/config/databases.ts` 中写真实连接信息。需要新增或调整数据库时，编辑主仓根的 `config/e2e.env`（唯一权威口径），填写所需 `TEST_DB_*` 变量并提交；默认关闭的数据库在连通性确认后再设置对应的 `_SKIP=false`。
 
 ```powershell
 $env:MAGIC_DB_PRIVATE_ROOT = "<absolute-private-root>"

@@ -563,6 +563,29 @@ class MigrationAssessmentServiceImplTest {
     }
 
     @Test
+    void perconaDisplayNameStillProbesSourceVersion() {
+        // 持久化 dbType 是显示名（"Percona Server for MySQL"），版本探测按
+        // MySQL 家族放行 SELECT VERSION()，否则 meta.sourceVersion 为 null、54 真实门失败。
+        DataSource percona = mysqlDataSource();
+        percona.setDbType("Percona Server for MySQL");
+        when(dataSourceService.getById(1L)).thenReturn(percona);
+        stubColumns(column("orders", "id", "int"));
+
+        MigrationAssessmentReportVO report = assess("DM", "8.1");
+
+        assertEquals("8.0.32", report.getMeta().getSourceVersion(),
+                "Percona 显示名应走 MySQL 家族版本探测");
+        assertAll(
+                () -> assertEquals(1, report.getMeta().getTableCount(),
+                        "Percona 列扫描不得降级为空结果"),
+                () -> assertEquals(false, report.getPartial(),
+                        "列/对象扫描支持 Percona，报告不得标记 partial"),
+                () -> assertTrue(report.getScanWarnings().stream()
+                                .noneMatch(w -> w.contains("Percona")),
+                        "不应再出现 Percona 不支持扫描的降级告警: " + report.getScanWarnings()));
+    }
+
+    @Test
     void blankTargetVersionIsNormalizedToNullInMeta() {
         stubColumns(column("orders", "id", "int"));
         MigrationAssessmentDTO dto = dto("DM", "   ");

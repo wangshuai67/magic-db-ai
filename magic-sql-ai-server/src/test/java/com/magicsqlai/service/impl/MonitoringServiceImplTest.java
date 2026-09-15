@@ -204,6 +204,21 @@ class MonitoringServiceImplTest {
     }
 
     @Test
+    void getProcessList_perconaDisplayName_routesToMysqlFamily() throws Exception {
+        // 持久化 dbType 是显示名；直接 toUpperCase 会错过家族集合并误报"暂不支持活动进程监控"。
+        stubDataSource("Percona Server for MySQL");
+        ProcessListItem item = new ProcessListItem();
+        item.setId("7");
+        when(jt.execute(any(ConnectionCallback.class))).thenReturn(List.of(item));
+
+        List<ProcessListItem> list = service.getProcessList(1L);
+
+        assertEquals(1, list.size());
+        assertEquals("7", list.get(0).getId());
+        verify(jt).execute(any(ConnectionCallback.class));
+    }
+
+    @Test
     void getProcessList_sqlite_throwsBusinessException() {
         stubDataSource("SQLITE");
 

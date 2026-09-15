@@ -38,6 +38,32 @@ class PromptTemplateServiceImplUnitTest {
     }
 
     @Test
+    void buildDesignTablePrompt_restrictsOracleTo11gCompatibleSingleStatement() {
+        String prompt = service.buildDesignTablePrompt("设计订单表", "Oracle");
+        assertTrue(prompt.contains("数据库类型：Oracle"), "应包含数据库类型");
+        assertTrue(prompt.contains("【Oracle方言（默认按 Oracle 11g 兼容语法）】"), "应默认 Oracle 11g 兼容");
+        assertTrue(prompt.contains("不要使用 IDENTITY 或 GENERATED AS IDENTITY"), "11g 不支持 IDENTITY，应明确禁止");
+        assertTrue(prompt.contains("VARCHAR2"), "应提示 VARCHAR2 类型");
+        assertTrue(prompt.contains("30 个字符"), "应提示标识符 30 字符上限");
+        assertTrue(prompt.contains("ROWNUM"), "11g 分页应使用 ROWNUM");
+        assertTrue(prompt.contains("【Oracle 设计表专项约束"), "设计表 prompt 应包含 Oracle 专项约束");
+        assertTrue(prompt.contains("只输出一条可直接通过 JDBC 执行的 CREATE TABLE"), "应限定单条可执行 CREATE TABLE");
+        assertTrue(prompt.contains("CREATE INDEX"), "应禁止附加 CREATE INDEX");
+        assertTrue(prompt.contains("COMMENT ON"), "应禁止附加 COMMENT ON 语句");
+        assertTrue(prompt.contains("AUTO_INCREMENT"), "应禁止混入 MySQL 自增语法");
+    }
+
+    @Test
+    void buildFixSqlPrompt_usesOracle11gGuidance_withoutDesignTableConstraints() {
+        String prompt = service.buildFixSqlPrompt(
+                "SELECT name FROM t FETCH FIRST 10 ROWS ONLY", "ORA-00933", "Oracle", null);
+        assertTrue(prompt.contains("【Oracle方言（默认按 Oracle 11g 兼容语法）】"), "修复 prompt 应包含 11g 方言指导");
+        assertTrue(prompt.contains("ROWNUM"), "应提示 11g 分页语法 ROWNUM");
+        assertTrue(prompt.contains("不要使用 IDENTITY 或 GENERATED AS IDENTITY"), "应禁止 12c IDENTITY 语法");
+        assertFalse(prompt.contains("【Oracle 设计表专项约束"), "修复 prompt 不应包含设计表专项约束");
+    }
+
+    @Test
     void buildDesignTablePrompt_fallsBackToGenericSql_whenDbTypeEmpty() {
         String prompt = service.buildDesignTablePrompt("设计用户和角色表", "");
         assertTrue(prompt.contains("数据库类型：通用 SQL"), "空数据库类型时应回退到通用 SQL");

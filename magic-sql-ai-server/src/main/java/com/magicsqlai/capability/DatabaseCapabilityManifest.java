@@ -172,7 +172,9 @@ public final class DatabaseCapabilityManifest {
         register(result, DbTypeEnum.MATERIALIZE, DatabaseCapabilityDialectFamily.POSTGRESQL, DatabaseCapabilityIdentifierQuote.DOUBLE_QUOTE, DatabaseCapabilityIdentifierCase.LOWER, false, false, true, false, false, true, false, false, false, true);
         register(result, DbTypeEnum.CRATEDB, DatabaseCapabilityDialectFamily.POSTGRESQL, DatabaseCapabilityIdentifierQuote.DOUBLE_QUOTE, DatabaseCapabilityIdentifierCase.LOWER, false, false, true, false, false, true, false, false, false, true);
         register(result, DbTypeEnum.AURORA_POSTGRESQL, DatabaseCapabilityDialectFamily.POSTGRESQL, DatabaseCapabilityIdentifierQuote.DOUBLE_QUOTE, DatabaseCapabilityIdentifierCase.LOWER, false, false, true, false, false, true, false, false, false, true);
-        register(result, DbTypeEnum.PERCONA, DatabaseCapabilityDialectFamily.MYSQL, DatabaseCapabilityIdentifierQuote.BACKTICK, DatabaseCapabilityIdentifierCase.PRESERVE, true, true, true, false, false, true, false, false, false, true);
+        // Percona Server for MySQL 与 MySQL 协议/功能完全兼容，且已有常驻实测实例
+        // （测试服务器 13311，严格清单 writeFixture），52/53/54 真实闭环 spec 按全量档验证。
+        register(result, DbTypeEnum.PERCONA, DatabaseCapabilityDialectFamily.MYSQL, DatabaseCapabilityIdentifierQuote.BACKTICK, DatabaseCapabilityIdentifierCase.PRESERVE, true, true, true, true, true, true, true, true, true, true);
         register(result, DbTypeEnum.MATRIXONE, DatabaseCapabilityDialectFamily.MYSQL, DatabaseCapabilityIdentifierQuote.BACKTICK, DatabaseCapabilityIdentifierCase.PRESERVE, false, false, true, false, false, true, false, false, false, true);
         register(result, DbTypeEnum.GREPTIMEDB, DatabaseCapabilityDialectFamily.MYSQL, DatabaseCapabilityIdentifierQuote.BACKTICK, DatabaseCapabilityIdentifierCase.PRESERVE, false, false, true, false, false, true, false, false, false, true);
         register(result, DbTypeEnum.AURORA_MYSQL, DatabaseCapabilityDialectFamily.MYSQL, DatabaseCapabilityIdentifierQuote.BACKTICK, DatabaseCapabilityIdentifierCase.PRESERVE, false, false, true, false, false, true, false, false, false, true);

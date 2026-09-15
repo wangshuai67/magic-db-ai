@@ -78,6 +78,17 @@
           >
             {{ prompt }}
           </el-button>
+          <el-button
+            size="small"
+            type="primary"
+            plain
+            :disabled="!canGenerateNextQuery"
+            :loading="nextQueryLoading"
+            class="next-query-btn"
+            @click="generateNextQuery"
+          >
+            下一步 SQL
+          </el-button>
         </div>
       </section>
 
@@ -90,6 +101,23 @@
         </div>
         <div v-if="loading && !answerText" class="answer-placeholder">正在分析当前结果集…</div>
         <div v-else class="answer-content markdown-body" v-html="renderedAnswer"></div>
+      </section>
+
+      <section v-if="nextQueryLoading || nextQueryCandidates?.length" class="next-query-section">
+        <div class="answer-header">
+          <span>下一步 SQL 候选</span>
+          <el-tag v-if="nextQueryCandidates?.length" size="small" type="info" effect="plain">
+            {{ nextQueryCandidates.length }} 条
+          </el-tag>
+        </div>
+        <div v-if="nextQueryLoading && !nextQueryCandidates?.length" class="answer-placeholder">正在生成下一步 SQL…</div>
+        <div v-for="(candidate, index) in nextQueryCandidates" :key="index" class="next-query-item">
+          <pre class="next-query-sql">{{ candidate.sql }}</pre>
+          <p v-if="candidate.explanation" class="next-query-explanation">{{ candidate.explanation }}</p>
+          <el-button size="small" type="primary" plain @click="emit('open-next-sql', candidate.sql)">
+            在新查询页打开
+          </el-button>
+        </div>
       </section>
     </div>
 
@@ -128,13 +156,17 @@ const props = defineProps<{
   answer?: string | AiResponseDocument
   error?: string
   loading?: boolean
+  nextQueryCandidates?: Array<{ sql: string; explanation?: string }>
+  nextQueryLoading?: boolean
 }>()
 
 const emit = defineEmits<{
   'update:modelValue': [value: boolean]
   'result-ai-submit': [payload: { question: string; context: AiContextSnapshot }]
+  'generate-next-query': [payload: { intent: string; context: AiContextSnapshot }]
   copy: [text: string]
   'open-sql': [sql: string]
+  'open-next-sql': [sql: string]
 }>()
 
 const RESULT_AI_MAX_SAMPLE_ROWS = 20
@@ -278,7 +310,15 @@ function submit() {
     return
   }
   if (!canSubmit.value) return
-  const context: AiContextSnapshot = {
+  emit('result-ai-submit', {
+    question: question.value.trim(),
+    context: buildSubmitContext()
+  })
+}
+
+/** 与问数提交同一套列/样例裁剪口径，供下一步 SQL 复用。 */
+function buildSubmitContext(): AiContextSnapshot {
+  return {
     ...props.context,
     columns: props.context.columns?.filter(c => selectedColumns.value.includes(c.name)),
     sampleRows: props.context.sampleRows?.map(row => {
@@ -289,10 +329,16 @@ function submit() {
       return filtered
     }).slice(0, Math.min(selectedSampleRows.value, RESULT_AI_MAX_SAMPLE_ROWS))
   }
-  emit('result-ai-submit', {
-    question: question.value.trim(),
-    context
-  })
+}
+
+const canGenerateNextQuery = computed(() =>
+  Boolean(props.context.executedSql?.trim()) && !props.nextQueryLoading)
+
+function generateNextQuery() {
+  if (!canGenerateNextQuery.value) return
+  // intent 是后端必填项：用户没写问题时给一个明确的分析意图
+  const intent = question.value.trim() || '基于当前结果生成下一步分析 SQL'
+  emit('generate-next-query', { intent, context: buildSubmitContext() })
 }
 </script>
 
@@ -431,8 +477,7 @@ function submit() {
   border-color: var(--el-color-success-light-5);
 }
 
-.answer-placeholder {
-  min-height: 72px;
+.answer-placeholder {  min-height: 72px;
   padding: 12px;
   border: 1px dashed var(--el-border-color);
   border-radius: 6px;
@@ -538,5 +583,35 @@ function submit() {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
+}
+.next-query-section {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--el-border-color);
+}
+
+.next-query-item {
+  margin-top: 10px;
+  padding: 8px;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 6px;
+  background: var(--el-fill-color-extra-light);
+}
+
+.next-query-sql {
+  margin: 0;
+  padding: 8px;
+  border-radius: 4px;
+  background: var(--el-fill-color-dark);
+  font-family: var(--el-font-family-mono, monospace);
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.next-query-explanation {
+  margin: 6px 0;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
 }
 </style>

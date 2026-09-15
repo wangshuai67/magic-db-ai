@@ -11,6 +11,7 @@ export default {
     workspace: '工作台',
     connections: '连接中心',
     sqlHistory: '执行历史',
+    aiHistory: 'AI 历史',
     driverCenter: '驱动中心',
     tools: '插件市场',
     askData: 'AI 问数',

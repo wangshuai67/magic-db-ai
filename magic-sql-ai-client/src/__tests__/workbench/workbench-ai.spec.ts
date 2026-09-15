@@ -900,7 +900,10 @@ describe('WorkbenchView AI integration', () => {
 
   it('routes SQL risk and rewrite actions through structured APIs and closes quick loading', () => {
     const source = readFileSync(resolve(__dirname, '../../views/WorkbenchView.vue'), 'utf8')
-    expect(source).toContain("import { generateSql, generateSqlStream, explainSqlStream, fixSql, optimizeSql, designTable, executeWithSnapshot, rewriteSql, riskCheckSql } from '../api/ai'")
+    expect(source).toContain("import { generateSql, generateSqlStream, explainSqlStream, fixSql, optimizeSql, designTable, executeWithSnapshot, rewriteSql, riskCheckSql, generateNextQuery } from '../api/ai'")
+    // 下一步 SQL 的 UI 接线：handler 存在并绑定到结果面板
+    expect(source).toContain('async function handleGenerateNextQueryFromOutput')
+    expect(source).toContain(':result-ai-next-query-handler="handleGenerateNextQueryFromOutput"')
     expect(source).toContain('async function handleRewriteSqlQuick(sql: string)')
     expect(source).toContain("rewriteType: 'FORMAT'")
     expect(source).toContain('async function handleRiskCheckSqlQuick(sql: string)')
@@ -964,7 +967,9 @@ describe('WorkbenchView AI integration', () => {
     expect(hoisted.optimizeSqlMock).toHaveBeenCalledWith({
       sql: 'select * from users',
       dbType: 'MYSQL',
-      schemaContext: expect.any(String)
+      schemaContext: expect.any(String),
+      // 快捷「优化」必须与 AI 面板同口径转发用户选择的默认 Provider
+      modelProvider: 'gpt-4.1'
     })
 
     const source = readFileSync(resolve(__dirname, '../../views/WorkbenchView.vue'), 'utf8')

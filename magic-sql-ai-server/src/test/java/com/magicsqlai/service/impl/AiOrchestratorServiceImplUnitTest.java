@@ -170,4 +170,69 @@ class AiOrchestratorServiceImplUnitTest {
         m.setAccessible(true);
         m.invoke(service, result, ddl);
     }
+
+    /** 构造带 mock 依赖的 orchestrator：executeWithSnapshot 各分支的 schemaContext 传递测试共用。 */
+    private AiOrchestratorServiceImpl orchestratorWithMocks(
+            LlmGatewayService llmGatewayService, PromptTemplateService promptTemplateService) {
+        return new AiOrchestratorServiceImpl(
+                llmGatewayService, promptTemplateService, mock(SqlSafetyGuardService.class), new ObjectMapper(),
+                mock(AiMetricsService.class), mock(AiChatHistoryService.class));
+    }
+
+    @Test
+    void executeWithSnapshot_fixBranch_passesSchemaContextToPrompt() {
+        LlmGatewayService llmGatewayService = mock(LlmGatewayService.class);
+        PromptTemplateService promptTemplateService = mock(PromptTemplateService.class);
+        AiOrchestratorServiceImpl orchestrator = orchestratorWithMocks(llmGatewayService, promptTemplateService);
+        when(promptTemplateService.getFixSqlSystemPrompt()).thenReturn("fix-system");
+        when(promptTemplateService.buildFixSqlPrompt(any(), any(), any(), any())).thenReturn("fix-user");
+        when(llmGatewayService.chatWithUsage(eq("fix-system"), eq("fix-user"), isNull()))
+                .thenReturn(new LlmGatewayService.ChatResult("```sql\nSELECT 1\n```", null));
+
+        com.magicsqlai.dto.AiContextSnapshot snapshot = new com.magicsqlai.dto.AiContextSnapshot();
+        snapshot.setSelectedSql("SELECT 1 ,");
+        snapshot.setErrorMessage("syntax error");
+        snapshot.setSchemaContext("CREATE TABLE t (id INT)");
+        orchestrator.executeWithSnapshot(snapshot);
+
+        verify(promptTemplateService).buildFixSqlPrompt(
+                "SELECT 1 ,", "syntax error", null, "CREATE TABLE t (id INT)");
+    }
+
+    @Test
+    void executeWithSnapshot_optimizeBranch_passesSchemaContextToPrompt() {
+        LlmGatewayService llmGatewayService = mock(LlmGatewayService.class);
+        PromptTemplateService promptTemplateService = mock(PromptTemplateService.class);
+        AiOrchestratorServiceImpl orchestrator = orchestratorWithMocks(llmGatewayService, promptTemplateService);
+        when(promptTemplateService.getOptimizeSqlSystemPrompt()).thenReturn("opt-system");
+        when(promptTemplateService.buildOptimizeSqlPrompt(any(), any(), any(), any())).thenReturn("opt-user");
+        when(llmGatewayService.chatWithUsage(eq("opt-system"), eq("opt-user"), isNull()))
+                .thenReturn(new LlmGatewayService.ChatResult("```sql\nSELECT id FROM t\n```", null));
+
+        com.magicsqlai.dto.AiContextSnapshot snapshot = new com.magicsqlai.dto.AiContextSnapshot();
+        snapshot.setSelectedSql("SELECT * FROM t");
+        snapshot.setExplainPlan("全表扫描");
+        snapshot.setSchemaContext("CREATE TABLE t (id INT)");
+        orchestrator.executeWithSnapshot(snapshot);
+
+        verify(promptTemplateService).buildOptimizeSqlPrompt(
+                "SELECT * FROM t", null, "全表扫描", "CREATE TABLE t (id INT)");
+    }
+
+    @Test
+    void executeWithSnapshot_explainFallbackBranch_passesSchemaContextToPrompt() {
+        LlmGatewayService llmGatewayService = mock(LlmGatewayService.class);
+        PromptTemplateService promptTemplateService = mock(PromptTemplateService.class);
+        AiOrchestratorServiceImpl orchestrator = orchestratorWithMocks(llmGatewayService, promptTemplateService);
+        when(promptTemplateService.getExplainSqlSystemPrompt()).thenReturn("explain-system");
+        when(promptTemplateService.buildExplainSqlPrompt(any(), any())).thenReturn("explain-user");
+        when(llmGatewayService.chat(eq("explain-system"), eq("explain-user"), isNull())).thenReturn("解释文本");
+
+        com.magicsqlai.dto.AiContextSnapshot snapshot = new com.magicsqlai.dto.AiContextSnapshot();
+        snapshot.setSelectedSql("SELECT 1");
+        snapshot.setSchemaContext("CREATE TABLE t (id INT)");
+        orchestrator.executeWithSnapshot(snapshot);
+
+        verify(promptTemplateService).buildExplainSqlPrompt("SELECT 1", "CREATE TABLE t (id INT)");
+    }
 }

@@ -3,6 +3,7 @@ package com.magicsqlai.service.impl;
 import com.magicsqlai.common.BusinessException;
 import com.magicsqlai.config.DynamicDataSource;
 import com.magicsqlai.entity.DataSource;
+import com.magicsqlai.enums.DbTypeEnum;
 import com.magicsqlai.mapper.DataSourceMapper;
 import com.magicsqlai.service.DataSourcePasswordCrypto;
 import com.magicsqlai.service.MonitoringService;
@@ -53,7 +54,7 @@ public class MonitoringServiceImpl implements MonitoringService {
     public ServerStatusVO getServerStatus(Long dataSourceId, String databaseName) throws SQLException {
         DataSource ds = getDataSource(dataSourceId);
         JdbcTemplate jt = getJdbcTemplate(ds);
-        String dbType = ds.getDbType().toUpperCase();
+        String dbType = canonicalDbType(ds);
 
         ServerStatusVO vo = new ServerStatusVO();
         vo.setDbType(ds.getDbType());
@@ -87,7 +88,7 @@ public class MonitoringServiceImpl implements MonitoringService {
     public List<ProcessListItem> getProcessList(Long dataSourceId) throws SQLException {
         DataSource ds = getDataSource(dataSourceId);
         JdbcTemplate jt = getJdbcTemplate(ds);
-        String dbType = ds.getDbType().toUpperCase();
+        String dbType = canonicalDbType(ds);
 
         if (isSQLite(dbType)) {
             throw new BusinessException("SQLite 不支持活动进程监控");
@@ -114,7 +115,7 @@ public class MonitoringServiceImpl implements MonitoringService {
     public boolean killProcess(Long dataSourceId, String processId) throws SQLException {
         DataSource ds = getDataSource(dataSourceId);
         JdbcTemplate jt = getJdbcTemplate(ds);
-        String dbType = ds.getDbType().toUpperCase();
+        String dbType = canonicalDbType(ds);
 
         final long numericProcessId;
         try {
@@ -262,7 +263,7 @@ public class MonitoringServiceImpl implements MonitoringService {
     public Map<String, String> getVariables(Long dataSourceId, String like) throws SQLException {
         DataSource ds = getDataSource(dataSourceId);
         JdbcTemplate jt = getJdbcTemplate(ds);
-        String dbType = ds.getDbType().toUpperCase();
+        String dbType = canonicalDbType(ds);
 
         String sql;
         if (isMySQLFamily(dbType)) {
@@ -303,7 +304,7 @@ public class MonitoringServiceImpl implements MonitoringService {
     public List<SlowQueryItem> getSlowQueries(Long dataSourceId, String databaseName, int limit) throws SQLException {
         DataSource ds = getDataSource(dataSourceId);
         JdbcTemplate jt = getJdbcTemplate(ds);
-        String dbType = ds.getDbType().toUpperCase();
+        String dbType = canonicalDbType(ds);
 
         if (isMySQLFamily(dbType)) {
             StringBuilder sb = new StringBuilder("SELECT DIGEST_TEXT, MAX_TIMER_WAIT/1000000000 AS exec_ms, SUM_ROWS_EXAMINED, SUM_ROWS_SENT, " +
@@ -640,6 +641,19 @@ public class MonitoringServiceImpl implements MonitoringService {
     private boolean isMySQLFamily(String dbType) {
         return Set.of("MYSQL", "MARIADB", "TIDB", "OCEANBASE", "DORIS", "STARROCKS", "GBASE8A",
                 "PERCONA", "MATRIXONE", "GREPTIMEDB", "AURORA_MYSQL").contains(dbType);
+    }
+
+    /**
+     * 家族分派用枚举规范码比对：持久化的 dbType 可能是显示名
+     * （如 "Percona Server for MySQL"），直接 toUpperCase 会错过家族集合。
+     * 未注册类型回退原大写值，由调用处按不支持类型报错。
+     */
+    private String canonicalDbType(DataSource ds) {
+        try {
+            return DbTypeEnum.fromName(ds.getDbType()).name();
+        } catch (IllegalArgumentException unknownType) {
+            return ds.getDbType().toUpperCase();
+        }
     }
 
     private boolean isPGFamily(String dbType) {

@@ -274,7 +274,10 @@ public class AiController {
                 "MYSQL", "MARIADB", "POSTGRESQL", "POSTGRES", "SQLITE", "H2", "ORACLE", "SQLSERVER", "MSSQL",
                 "DB2", "CLICKHOUSE", "HIVE", "DORIS", "STARROCKS", "DUCKDB", "OCEANBASE", "OPENGAUSS",
                 "GAUSSDB", "KINGBASE", "DM", "DAMENG", "GBASE", "TIDB", "REDSHIFT", "PRESTO", "TRINO",
-                "BIGQUERY", "KYLIN", "TDENGINE", "INFORMIX", "COCKROACH"
+                "BIGQUERY", "KYLIN", "TDENGINE", "INFORMIX", "COCKROACH",
+                // MySQL 家族变体：清单严格身份匹配要求存储显示名（如 Percona Server for MySQL），
+                // 规范化后与规范码（PERCONA）都放行
+                "PERCONA", "PERCONASERVERFORMYSQL"
         );
         return sqlTypes.contains(normalized);
     }

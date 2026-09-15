@@ -41,6 +41,15 @@ describe('dbObjectCapabilities', () => {
       expect(getDbObjectCapabilities(dbType), dbType).toEqual(getDbObjectCapabilities('MYSQL'))
     }
 
+    // Percona 已晋升为 MySQL 全量家族（真实闭环 spec 验证），规范码与显示名归一形态都必须命中。
+    for (const dbType of ['PERCONA', 'Percona Server for MySQL']) {
+      expect(getDbObjectCapabilities(dbType), dbType).toEqual(getDbObjectCapabilities('MYSQL'))
+      expect(isDbObjectFolderSupported(dbType, 'procedures'), dbType).toBe(true)
+      expect(isDbObjectFolderSupported(dbType, 'functions'), dbType).toBe(true)
+      expect(isDbObjectFolderSupported(dbType, 'triggers'), dbType).toBe(true)
+      expect(isDbObjectActionSupported(dbType, 'procedure', 'invoke'), dbType).toBe(true)
+    }
+
     for (const dbType of ['SELECTDB', 'KWDB', 'QUESTDB', 'TRINO', 'SPARK']) {
       expect(isDbObjectActionSupported(dbType, 'table', 'openData'), dbType).toBe(true)
       expect(isDbObjectActionSupported(dbType, 'table', 'create'), dbType).toBe(false)

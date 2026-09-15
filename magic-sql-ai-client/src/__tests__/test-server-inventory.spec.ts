@@ -1,4 +1,4 @@
-import { readFile } from 'node:fs/promises'
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import {
@@ -235,6 +235,46 @@ describe('test server inventory loader', () => {
     expect(entries).toHaveLength(1)
     expect(entries[0].password).toBe('runtime-only-secret')
     expect(source).toContain('${TEST_SERVER_PASSWORD}')
+  })
+
+  it('falls back to the committed config/e2e.env when MAGIC_TEST_CONFIG_FILE is unset', async () => {
+    const configPath = resolve(process.cwd(), '.tmp', 'test-server-inventory-fallback.json')
+    await mkdir(resolve(process.cwd(), '.tmp'), { recursive: true })
+    await writeFile(configPath, JSON.stringify({
+      inventoryMode: 'strict',
+      databases: [database('${MAGIC_TEST_SERVER_KINGBASEES_PASSWORD}')],
+    }), 'utf8')
+
+    try {
+      const entries = await loadTestServerInventory({ configPath, environment: {} })
+
+      expect(entries[0].password).toBe('Admin@130')
+    } finally {
+      await rm(configPath, { force: true })
+    }
+  })
+
+  it('still prefers an explicitly configured MAGIC_TEST_CONFIG_FILE over the fallback', async () => {
+    const envPath = resolve(process.cwd(), '.tmp', 'test-server-inventory-explicit.env')
+    const configPath = resolve(process.cwd(), '.tmp', 'test-server-inventory-explicit.json')
+    await mkdir(resolve(process.cwd(), '.tmp'), { recursive: true })
+    await writeFile(envPath, 'MAGIC_TEST_SERVER_KINGBASEES_PASSWORD=explicit-file-value\n', 'utf8')
+    await writeFile(configPath, JSON.stringify({
+      inventoryMode: 'strict',
+      databases: [database('${MAGIC_TEST_SERVER_KINGBASEES_PASSWORD}')],
+    }), 'utf8')
+
+    try {
+      const entries = await loadTestServerInventory({
+        configPath,
+        environment: { MAGIC_TEST_CONFIG_FILE: envPath },
+      })
+
+      expect(entries[0].password).toBe('explicit-file-value')
+    } finally {
+      await rm(envPath, { force: true })
+      await rm(configPath, { force: true })
+    }
   })
 
   it('can preserve unresolved references only when a read-only caller explicitly opts in', () => {
